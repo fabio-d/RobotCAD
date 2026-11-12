@@ -375,6 +375,8 @@ void MainWindow::refreshOutline() {
             it->setData(0, Qt::UserRole, q(id));
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
             it->setCheckState(0, Qt::Checked);
+        } else {
+            it->setFlags(it->flags() & ~Qt::ItemIsUserCheckable);
         }
         parent->addChild(it);
         return it;
@@ -453,7 +455,10 @@ void MainWindow::applyVisibility() {
     if (!t) return;
     std::set<std::string> hidden;
     std::function<void(QTreeWidgetItem*, bool)> walk = [&](QTreeWidgetItem* it, bool parentHidden) {
-        bool h = parentHidden || (it->flags() & Qt::ItemIsUserCheckable && it->checkState(0) == Qt::Unchecked);
+        // Only rows that show a checkbox count. QTreeWidgetItem is user-checkable by default, and a row
+        // without check-state data reports Unchecked, which would hide everything below a group row.
+        bool hasCheckbox = it->data(0, Qt::CheckStateRole).isValid();
+        bool h = parentHidden || (hasCheckbox && it->checkState(0) == Qt::Unchecked);
         std::string id = it->data(0, Qt::UserRole).toString().toStdString();
         if (h && !id.empty()) hidden.insert(id);
         for (int i = 0; i < it->childCount(); ++i) walk(it->child(i), h);
