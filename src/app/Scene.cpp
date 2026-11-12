@@ -1,0 +1,90 @@
+#include "app/Scene.h"
+
+#include "eval/Anchors.h"
+#include "eval/Loops.h"
+
+namespace rc::app {
+
+Scene buildScene(const Project& project, const std::string& qn, std::vector<Problem>& problems) {
+    Scene scene;
+    const Component* comp = project.component(qn);
+    if (!comp) return scene;
+    try {
+        eval::ComponentSystem cs(project, *comp, project.resolvedFor(qn));
+        auto built = geom::build(project, cs);
+        for (auto& p : built.problems) problems.push_back(p);
+        for (auto& b : built.bodies) {
+            SceneBody sb;
+            sb.id = "layer:" + b.layer;
+            const Layer* layer = comp->layer(b.layer);
+            std::string what = b.construction ? "Construction body" : "Part";
+            sb.label = what + " `" + b.name + "` in layer `" + b.layer + "`";
+            if (!b.material.empty()) sb.label += ", material " + b.material;
+            sb.label += "\nComponent " + qn;
+            if (!b.features.empty()) {
+                sb.label += "\nmade by feature";
+                for (auto& f : b.features) sb.label += " `" + f + "`";
+            }
+            if (layer && !layer->doc.empty()) sb.label += "\n" + layer->doc;
+            sb.colour = QColor(QString::fromStdString(b.colour));
+            sb.construction = b.construction;
+            sb.mesh = std::move(b.mesh);
+            scene.bodies.push_back(std::move(sb));
+        }
+        eval::AnchorEvaluator ae(cs);
+        auto geometry = cs.sketchGeometry();
+        for (auto& s : comp->sketches) {
+            if (!geometry.count(s.name)) continue;
+            eval::Placement plane;
+            try { plane = ae.sketchPlane(s.name); } catch (const Rejection& r) { problems.push_back(r.problem); continue; }
+            for (auto& g : geometry[s.name]) {
+                const SketchEntity* e = s.entity(g.name);
+                SceneCurve c;
+                c.id = "entity:" + s.name + "." + g.name;
+                c.label = std::string("Sketch entity `") + s.name + "." + g.name + "` (" + entityKindName(g.kind) + ")";
+                if (e && !e->doc.empty()) c.label += "\n" + e->doc;
+                c.construction = g.construction;
+                std::vector<std::pair<double, double>> pts;
+                if (g.kind == EntityKind::Point) {
+                    double d = 0.6;
+                    pts = {{g.v[0] - d, g.v[1]}, {g.v[0] + d, g.v[1]}, {g.v[0], g.v[1]}, {g.v[0], g.v[1] - d}, {g.v[0], g.v[1] + d}};
+                } else pts = eval::samplePolyline(g, 64);
+                for (auto [u, v] : pts) {
+                    auto w = plane.toWorld(u, v);
+                    c.points.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
+                }
+                scene.curves.push_back(std::move(c));
+            }
+        }
+        auto toQ = [](const Eigen::Vector3d& v) { return QVector3D(float(v.x()), float(v.y()), float(v.z())); };
+        SceneAnchor origin;
+        origin.id = "anchor:origin";
+        origin.label = "Anchor `origin` (frame): the Component's own frame";
+        origin.type = "frame";
+        origin.x = {1, 0, 0};
+        origin.y = {0, 1, 0};
+        origin.z = {0, 0, 1};
+        scene.anchors.push_back(origin);
+        for (auto& a : comp->anchors) {
+            try {
+                auto p = ae.anchor(a.name);
+                SceneAnchor sa;
+                sa.id = "anchor:" + a.name;
+                sa.label = "Anchor `" + a.name + "` (" + a.type + ")\n" + a.doc + "\ndefinition: " + a.definition;
+                sa.type = a.type;
+                sa.origin = toQ(p.origin);
+                sa.x = toQ(p.x);
+                sa.y = toQ(p.y);
+                sa.z = toQ(p.z);
+                scene.anchors.push_back(sa);
+            } catch (const Rejection& r) {
+                problems.push_back(r.problem);
+            }
+        }
+    } catch (const Rejection& r) {
+        problems.push_back(r.problem);
+    }
+    return scene;
+}
+
+} // namespace rc::app

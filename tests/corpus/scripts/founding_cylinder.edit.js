@@ -1,0 +1,16 @@
+const C = "shapes::Cylinder";
+create_material("materials::plastics::PLA", "#E0C060", "Polylactic acid");
+create_component(C, "Right circular cylinder. Origin at the bottom centre, Z along the axis.");
+declare_dimension(C, "radius", "mm", 10, "Radius of the circular section");
+declare_dimension(C, "height", "mm", 20, "Length along the axis");
+declare_layer(C, "solid", "material", "materials::plastics::PLA", "The cylinder body");
+create_sketch(C, "section", "origin.xy");
+add_sketch_entity(C, "section", circle("outline", {centre: [0, 0]}));
+add_constraint(C, sketch("section", coincident("outline.centre", "origin")));
+add_constraint(C, sketch("section", equation("outline.radius = radius")));
+add_feature(C, extrude("body", {sketch: "section", distance: "height", layer: "solid"}));
+declare_anchor(C, "bottom_frame", "frame", analytic("origin"), "Centre of the bottom face, Z along the axis, X is the spin reference direction");
+declare_anchor(C, "top_frame", "frame", analytic("translate(origin, 0mm, 0mm, height)"), "Centre of the top face, same orientation as bottom_frame");
+declare_anchor(C, "axis", "axis", analytic("origin.z"), "Axis of revolution");
+for (const d of ["radius", "height"]) expose_dimension(C, d);
+return get_dof_report(C);

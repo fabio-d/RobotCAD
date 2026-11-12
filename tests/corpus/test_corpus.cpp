@@ -1,0 +1,92 @@
+// Regression corpus [TEST-1, TEST-2, TEST-5]: complete scripts (tests/corpus/scripts)
+// run from a starting project, asserting on DOF reports, problems, measurements and XML.
+// Milestone 1 covers the single-Component parts of the worked examples.
+#include "io/ProjectIO.h"
+#include "script/Session.h"
+
+#include <QFile>
+#include <QtTest>
+
+using namespace rc;
+
+namespace {
+QString scriptFile(const char* name) {
+    QFile f(QString(ROBOTCAD_SOURCE_DIR) + "/tests/corpus/scripts/" + name);
+    f.open(QIODevice::ReadOnly);
+    return QString::fromUtf8(f.readAll());
+}
+script::ToolReply run(script::Session& s, const char* tool, const QString& script) {
+    return s.call(tool, {{"script", script}});
+}
+script::ToolReply runFile(script::Session& s, const char* tool, const char* file) { return run(s, tool, scriptFile(file)); }
+QString txt(const script::ToolReply& r) { return QString::fromStdString(r.text); }
+} // namespace
+
+class TestCorpus : public QObject {
+    Q_OBJECT
+private slots:
+    // DESIGN_DOC 16.1, edit 1: shapes::Cylinder.
+    void foundingExampleCylinder() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // Free dimensions carry up: two design DOF, the shared radius reported once.
+        QVERIFY(txt(r).contains("\"design_dof\": 2"));
+        QVERIFY(txt(r).contains("`height` is unconstrained"));
+        QVERIFY(txt(r).contains("`radius (shared with section.outline.radius)` is unconstrained"));
+        auto& rv = ses.revisions().current().project->resolvedFor("shapes::Cylinder").values;
+        QCOMPARE(rv.at("radius"), rv.at("section.outline.radius"));   // bit-identical [DIM-4]
+
+        r = runFile(ses, "query", "founding_cylinder_verify.query.js");
+        QCOMPARE(txt(r), QString("0,1,20"));
+
+        // Moving the free height moves the analytic anchor with it.
+        r = run(ses, "edit", "set_start_value(\"shapes::Cylinder\", \"height\", 35);");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "return String(list_anchors(\"shapes::Cylinder\").find(a => a.name === \"top_frame\").origin[2]);");
+        QCOMPARE(txt(r), QString("35"));
+        // Undo restores the stored values exactly [US-48].
+        ses.call("undo", {});
+        r = run(ses, "query", "return String(list_anchors(\"shapes::Cylinder\").find(a => a.name === \"top_frame\").origin[2]);");
+        QCOMPARE(txt(r), QString("20"));
+
+        // Same script from the same start: identical files [TEST-2].
+        script::Session again(Project::newProject(""), {});
+        runFile(again, "edit", "founding_cylinder.edit.js");
+        QVERIFY(io::projectFiles(*again.revisions().current().project) ==
+                io::projectFiles(*ses.revisions().current().project));
+    }
+
+    // DESIGN_DOC 16.3, the shell's outer block (the cavity cut needs modifiers, milestone 3).
+    void uselessBoxShellOuterBlock() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "shell_outer_block.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // The sketch is fully determined by the dimensions; only the four dimensions remain free.
+        QVERIFY2(txt(r).startsWith("4\n"), r.text.c_str());
+        r = runFile(ses, "query", "shell_verify.query.js");
+        QCOMPARE(txt(r), QString("60,40"));
+        // A check that would be violated rejects the edit with the measured value [CHK-2].
+        r = run(ses, "edit", "set_start_value(\"box::Shell\", \"wall\", 0.8);");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("wall_printable") && txt(r).contains("measured"), r.text.c_str());
+    }
+
+    // DESIGN_DOC 16.3, the arm's tangent: an aborted script with candidates, then the choice written in.
+    void uselessBoxArmTangent() {
+        script::Session ses(Project::newProject(""), {});
+        QString first = scriptFile("arm_tangent.edit.js");
+        auto r = run(ses, "edit", first);
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("Proposal at line 8"), r.text.c_str());
+        QCOMPARE(int(r.images.size()), 2);
+        QCOMPARE(int(ses.revisions().all().size()), 1);   // nothing applied
+        QString second = first;
+        second.replace("tangent(\"finger_top\", \"hub_outline\")));", "tangent(\"finger_top\", \"hub_outline\")), {candidate: \"A\"});");
+        r = run(ses, "edit", second);
+        QVERIFY2(!r.isError, r.text.c_str());
+    }
+};
+
+QTEST_MAIN(TestCorpus)
+#include "test_corpus.moc"

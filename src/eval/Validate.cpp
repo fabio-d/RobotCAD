@@ -279,8 +279,13 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
         removedGeneric = std::max(removedGeneric, sys.removedBy(solver::perturbed(x0, s, 1e-3), others, bc->block));
     if (removedGeneric < nominal) {
         auto overlap = sys.redundancyOverlap(x0, others, bc->block);
-        double resid = sys.blockResidual(x0, bc->block);
-        bool consistent = resid < 1e-7;
+        // Redundant (can all hold) or conflicting (cannot): decided by solving them together,
+        // not by the residual at the start values, which only says "not satisfied yet".
+        bool consistent = sys.blockResidual(x0, bc->block) < 1e-7;
+        if (!consistent) {
+            ComponentSystem trial(withIt, after, stored);
+            consistent = trial.solve().converged;
+        }
         std::ostringstream m;
         m << q(con.name) << " (" << con.type << ") removes " << removedGeneric << " of " << nominal << " DOF; "
           << (nominal - removedGeneric) << " already fixed by " << (overlap.empty() ? "the other constraints" : blockNames(sys, overlap));

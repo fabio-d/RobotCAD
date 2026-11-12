@@ -106,6 +106,7 @@ private slots:
         add(p, con("same_height", "horizontal", {"a", "b"}));
         auto m = msgOf([&] { add(p, con("joined", "coincident", {"a", "b"})); });
         QVERIFY2(m.contains("removes 1 of 2") && m.contains("1 already fixed by `same_height`"), qPrintable(m));
+        QVERIFY2(!m.contains("conflicts"), qPrintable(m));   // they can both hold: redundant, not conflicting
     }
 
     void conflictReportedWithSet() {

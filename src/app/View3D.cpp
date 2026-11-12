@@ -1,0 +1,377 @@
+#include "app/View3D.h"
+
+#include <QHelpEvent>
+#include <QMouseEvent>
+#include <QToolTip>
+#include <QWheelEvent>
+#include <cmath>
+#include <limits>
+
+namespace rc::app {
+
+namespace {
+
+const char* kShadedVs = R"(#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+uniform mat4 mvp;
+uniform mat4 view;
+out vec3 vNormal;
+void main() {
+    vNormal = mat3(view) * normal;
+    gl_Position = mvp * vec4(position, 1.0);
+})";
+
+const char* kShadedFs = R"(#version 330 core
+in vec3 vNormal;
+uniform vec4 colour;
+out vec4 fragColour;
+void main() {
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) n = -n;
+    float light = 0.35 + 0.65 * max(dot(n, vec3(0.0, 0.0, 1.0)), 0.0);
+    fragColour = vec4(colour.rgb * light, colour.a);
+})";
+
+const char* kFlatVs = R"(#version 330 core
+layout(location = 0) in vec3 position;
+uniform mat4 mvp;
+void main() { gl_Position = mvp * vec4(position, 1.0); })";
+
+const char* kFlatFs = R"(#version 330 core
+uniform vec4 colour;
+out vec4 fragColour;
+void main() { fragColour = colour; })";
+
+bool rayTriangle(const QVector3D& o, const QVector3D& d, const QVector3D& a, const QVector3D& b, const QVector3D& c, float& t) {
+    QVector3D e1 = b - a, e2 = c - a;
+    QVector3D p = QVector3D::crossProduct(d, e2);
+    float det = QVector3D::dotProduct(e1, p);
+    if (std::fabs(det) < 1e-12f) return false;
+    float inv = 1.0f / det;
+    QVector3D s = o - a;
+    float u = QVector3D::dotProduct(s, p) * inv;
+    if (u < 0 || u > 1) return false;
+    QVector3D qv = QVector3D::crossProduct(s, e1);
+    float v = QVector3D::dotProduct(d, qv) * inv;
+    if (v < 0 || u + v > 1) return false;
+    t = QVector3D::dotProduct(e2, qv) * inv;
+    return t > 0;
+}
+
+} // namespace
+
+View3D::View3D(QWidget* parent) : QOpenGLWidget(parent) {
+    setMouseTracking(true);
+    setMinimumSize(200, 150);
+}
+
+View3D::~View3D() {
+    makeCurrent();
+    freeGpu();
+    doneCurrent();
+}
+
+void View3D::setScene(Scene scene, bool keepCamera) {
+    scene_ = std::move(scene);
+    dirty_ = true;
+    if (!keepCamera) fitAll();
+    update();
+}
+
+void View3D::setHidden(const std::set<std::string>& ids) {
+    hidden_ = ids;
+    update();
+}
+
+void View3D::setHighlighted(const std::set<std::string>& ids) {
+    highlighted_ = ids;
+    update();
+}
+
+void View3D::fitAll() {
+    QVector3D lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
+    bool any = false;
+    auto add = [&](const QVector3D& p) {
+        lo = QVector3D(std::min(lo.x(), p.x()), std::min(lo.y(), p.y()), std::min(lo.z(), p.z()));
+        hi = QVector3D(std::max(hi.x(), p.x()), std::max(hi.y(), p.y()), std::max(hi.z(), p.z()));
+        any = true;
+    };
+    for (auto& b : scene_.bodies)
+        for (size_t i = 0; i + 2 < b.mesh.positions.size(); i += 3)
+            add({b.mesh.positions[i], b.mesh.positions[i + 1], b.mesh.positions[i + 2]});
+    for (auto& c : scene_.curves)
+        for (auto& p : c.points) add(p);
+    for (auto& a : scene_.anchors) add(a.origin);
+    if (!any) {
+        target_ = {0, 0, 0};
+        distance_ = 100;
+    } else {
+        target_ = (lo + hi) / 2;
+        distance_ = std::max(10.0f, (hi - lo).length() * 1.4f);
+    }
+    update();
+}
+
+void View3D::setStandardView(const QString& name) {
+    if (name == "front") { yaw_ = 0; pitch_ = 0; }
+    else if (name == "top") { yaw_ = 0; pitch_ = 89.9f; }
+    else if (name == "right") { yaw_ = 90; pitch_ = 0; }
+    else { yaw_ = -45; pitch_ = 30; }
+    update();
+}
+
+QMatrix4x4 View3D::viewMatrix() const {
+    // Z is up. yaw about Z, pitch above the XY plane; front view looks along +Y.
+    float y = qDegreesToRadians(yaw_), p = qDegreesToRadians(pitch_);
+    QVector3D dir(std::sin(y) * std::cos(p), -std::cos(y) * std::cos(p), std::sin(p));
+    QMatrix4x4 m;
+    m.lookAt(target_ + dir * distance_, target_, QVector3D(0, 0, 1));
+    return m;
+}
+
+QMatrix4x4 View3D::projMatrix() const {
+    QMatrix4x4 m;
+    float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
+    m.perspective(35.0f, aspect, distance_ * 0.01f, distance_ * 100.0f);
+    return m;
+}
+
+void View3D::initializeGL() {
+    initializeOpenGLFunctions();
+    glReady_ = shaded_.addShaderFromSourceCode(QOpenGLShader::Vertex, kShadedVs) &&
+               shaded_.addShaderFromSourceCode(QOpenGLShader::Fragment, kShadedFs) && shaded_.link() &&
+               flat_.addShaderFromSourceCode(QOpenGLShader::Vertex, kFlatVs) &&
+               flat_.addShaderFromSourceCode(QOpenGLShader::Fragment, kFlatFs) && flat_.link();
+    lineVao_ = std::make_unique<QOpenGLVertexArrayObject>();
+    lineVao_->create();
+    lineVbo_.create();
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void View3D::resizeGL(int, int) {}
+
+void View3D::freeGpu() {
+    for (auto& g : gpu_) {
+        g.vbo.destroy();
+        g.ibo.destroy();
+        g.edgeVbo.destroy();
+    }
+    gpu_.clear();
+}
+
+void View3D::upload() {
+    freeGpu();
+    gpu_.resize(scene_.bodies.size());
+    for (size_t i = 0; i < scene_.bodies.size(); ++i) {
+        auto& m = scene_.bodies[i].mesh;
+        auto& g = gpu_[i];
+        std::vector<float> inter;
+        inter.reserve(m.positions.size() * 2);
+        for (size_t k = 0; k + 2 < m.positions.size(); k += 3) {
+            inter.insert(inter.end(), {m.positions[k], m.positions[k + 1], m.positions[k + 2]});
+            inter.insert(inter.end(), {m.normals[k], m.normals[k + 1], m.normals[k + 2]});
+        }
+        g.vao = std::make_unique<QOpenGLVertexArrayObject>();
+        g.vao->create();
+        g.vao->bind();
+        g.vbo.create();
+        g.vbo.bind();
+        g.vbo.allocate(inter.data(), int(inter.size() * sizeof(float)));
+        g.ibo.create();
+        g.ibo.bind();
+        g.ibo.allocate(m.indices.data(), int(m.indices.size() * sizeof(unsigned)));
+        g.count = int(m.indices.size());
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+        g.vao->release();
+
+        std::vector<float> edges;
+        for (auto& line : m.edges) {
+            g.edgeRanges.push_back({int(edges.size() / 3), int(line.size() / 3)});
+            edges.insert(edges.end(), line.begin(), line.end());
+        }
+        g.edgeVao = std::make_unique<QOpenGLVertexArrayObject>();
+        g.edgeVao->create();
+        g.edgeVao->bind();
+        g.edgeVbo.create();
+        g.edgeVbo.bind();
+        g.edgeVbo.allocate(edges.data(), int(edges.size() * sizeof(float)));
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+        g.edgeVao->release();
+    }
+    dirty_ = false;
+}
+
+void View3D::drawLines(const std::vector<QVector3D>& pts, const QColor& c, GLenum mode, float width) {
+    if (pts.empty()) return;
+    lineVao_->bind();
+    lineVbo_.bind();
+    lineVbo_.allocate(pts.data(), int(pts.size() * sizeof(QVector3D)));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(QVector3D), nullptr);
+    flat_.setUniformValue("colour", c);
+    glLineWidth(width);
+    glDrawArrays(mode, 0, GLsizei(pts.size()));
+    lineVao_->release();
+}
+
+void View3D::paintGL() {
+    glClearColor(0.93f, 0.94f, 0.96f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (!glReady_) return;
+    if (dirty_) upload();
+    QMatrix4x4 view = viewMatrix(), mvp = projMatrix() * view;
+
+    // Opaque bodies first, then construction bodies translucent.
+    for (int pass = 0; pass < 2; ++pass) {
+        shaded_.bind();
+        shaded_.setUniformValue("mvp", mvp);
+        shaded_.setUniformValue("view", view);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1, 1);
+        if (pass == 1) glDepthMask(GL_FALSE);
+        for (size_t i = 0; i < scene_.bodies.size(); ++i) {
+            auto& b = scene_.bodies[i];
+            if (hidden_.count(b.id) || b.construction != (pass == 1)) continue;
+            QColor c = highlighted_.count(b.id) || hoverId_ == b.id ? QColor("#E04040") : b.colour;
+            c.setAlphaF(b.construction ? 0.35f : 1.0f);
+            shaded_.setUniformValue("colour", c);
+            gpu_[i].vao->bind();
+            glDrawElements(GL_TRIANGLES, gpu_[i].count, GL_UNSIGNED_INT, nullptr);
+            gpu_[i].vao->release();
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        shaded_.release();
+    }
+    flat_.bind();
+    flat_.setUniformValue("mvp", mvp);
+    for (size_t i = 0; i < scene_.bodies.size(); ++i) {
+        if (hidden_.count(scene_.bodies[i].id)) continue;
+        flat_.setUniformValue("colour", QColor(30, 30, 30));
+        glLineWidth(1.0f);
+        gpu_[i].edgeVao->bind();
+        for (auto [first, count] : gpu_[i].edgeRanges) glDrawArrays(GL_LINE_STRIP, first, count);
+        gpu_[i].edgeVao->release();
+    }
+    for (auto& c : scene_.curves) {
+        if (hidden_.count(c.id)) continue;
+        QColor col = highlighted_.count(c.id) || hoverId_ == c.id ? QColor("#E04040")
+                     : c.construction                             ? QColor("#7090C0")
+                                                                  : QColor("#2060D0");
+        drawLines(c.points, col, GL_LINE_STRIP, 2.0f);
+    }
+    float s = distance_ * 0.05f;
+    for (auto& a : scene_.anchors) {
+        if (hidden_.count(a.id)) continue;
+        bool hi = highlighted_.count(a.id) || hoverId_ == a.id;
+        if (a.type == "frame" || a.type == "plane") {
+            drawLines({a.origin, a.origin + a.x * s}, hi ? QColor("#E04040") : QColor("#D03030"), GL_LINES, 2.5f);
+            drawLines({a.origin, a.origin + a.y * s}, hi ? QColor("#E04040") : QColor("#30A030"), GL_LINES, 2.5f);
+        }
+        if (a.type != "point")
+            drawLines({a.origin, a.origin + a.z * s}, hi ? QColor("#E04040") : QColor("#3040D0"), GL_LINES, 2.5f);
+        float d = s * 0.15f;
+        drawLines({a.origin - QVector3D(d, 0, 0), a.origin + QVector3D(d, 0, 0), a.origin - QVector3D(0, d, 0),
+                   a.origin + QVector3D(0, d, 0), a.origin - QVector3D(0, 0, d), a.origin + QVector3D(0, 0, d)},
+                  QColor("#202020"), GL_LINES, 2.0f);
+    }
+    flat_.release();
+}
+
+std::string View3D::pick(const QPoint& p, QString* text) const {
+    QMatrix4x4 inv = (projMatrix() * viewMatrix()).inverted();
+    float x = 2.0f * p.x() / std::max(1, width()) - 1, y = 1 - 2.0f * p.y() / std::max(1, height());
+    QVector3D a = inv.map(QVector3D(x, y, -1)), b = inv.map(QVector3D(x, y, 1));
+    QVector3D dir = (b - a).normalized();
+    float best = std::numeric_limits<float>::max();
+    std::string id;
+    for (auto& body : scene_.bodies) {
+        if (hidden_.count(body.id)) continue;
+        auto& m = body.mesh;
+        for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            auto V = [&](unsigned k) { return QVector3D(m.positions[3 * k], m.positions[3 * k + 1], m.positions[3 * k + 2]); };
+            float t;
+            if (rayTriangle(a, dir, V(m.indices[i]), V(m.indices[i + 1]), V(m.indices[i + 2]), t) && t < best) {
+                best = t;
+                id = body.id;
+                if (text) *text = QString::fromStdString(body.label);
+            }
+        }
+    }
+    // Curves and anchors win when the cursor is within a few pixels.
+    QMatrix4x4 mvp = projMatrix() * viewMatrix();
+    auto screen = [&](const QVector3D& w) {
+        QVector3D n = mvp.map(w);
+        return QPointF((n.x() + 1) / 2 * width(), (1 - n.y()) / 2 * height());
+    };
+    double bestPx = 6;
+    for (auto& an : scene_.anchors) {
+        if (hidden_.count(an.id)) continue;
+        double d = QLineF(screen(an.origin), p).length();
+        if (d < bestPx) { bestPx = d; id = an.id; if (text) *text = QString::fromStdString(an.label); }
+    }
+    for (auto& c : scene_.curves) {
+        if (hidden_.count(c.id)) continue;
+        for (size_t i = 0; i + 1 < c.points.size(); ++i) {
+            QPointF s0 = screen(c.points[i]), s1 = screen(c.points[i + 1]);
+            QPointF v = s1 - s0, w = QPointF(p) - s0;
+            double len2 = v.x() * v.x() + v.y() * v.y();
+            double t = len2 > 0 ? std::clamp((w.x() * v.x() + w.y() * v.y()) / len2, 0.0, 1.0) : 0;
+            double d = QLineF(s0 + v * t, p).length();
+            if (d < bestPx) { bestPx = d; id = c.id; if (text) *text = QString::fromStdString(c.label); }
+        }
+    }
+    return id;
+}
+
+void View3D::mousePressEvent(QMouseEvent* e) { lastPos_ = e->pos(); }
+
+void View3D::mouseMoveEvent(QMouseEvent* e) {
+    QPoint d = e->pos() - lastPos_;
+    lastPos_ = e->pos();
+    if (e->buttons() & Qt::LeftButton) {
+        yaw_ += d.x() * 0.4f;
+        pitch_ = std::clamp(pitch_ + d.y() * 0.4f, -89.9f, 89.9f);
+        update();
+    } else if (e->buttons() & (Qt::MiddleButton | Qt::RightButton)) {
+        QMatrix4x4 v = viewMatrix();
+        QVector3D right(v(0, 0), v(0, 1), v(0, 2)), up(v(1, 0), v(1, 1), v(1, 2));
+        float k = distance_ * 0.0015f;
+        target_ -= right * d.x() * k - up * d.y() * k;
+        update();
+    } else {
+        QString text;
+        std::string id = pick(e->pos(), &text);
+        if (id != hoverId_) {
+            hoverId_ = id;
+            emit hovered(text);
+            update();
+        }
+    }
+}
+
+void View3D::wheelEvent(QWheelEvent* e) {
+    distance_ *= std::pow(0.999f, float(e->angleDelta().y()));
+    distance_ = std::clamp(distance_, 0.1f, 1e6f);
+    update();
+}
+
+bool View3D::event(QEvent* e) {
+    if (e->type() == QEvent::ToolTip) {
+        auto* he = static_cast<QHelpEvent*>(e);
+        QString text;
+        if (!pick(he->pos(), &text).empty()) QToolTip::showText(he->globalPos(), text, this);
+        else QToolTip::hideText();
+        return true;
+    }
+    return QOpenGLWidget::event(e);
+}
+
+} // namespace rc::app

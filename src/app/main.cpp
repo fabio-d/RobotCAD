@@ -1,1 +1,73 @@
-int main() { return 0; }
+// RobotCAD: a parametric CAD program authored by an AI model through MCP.
+// The MCP server exists while this GUI application runs [MCP-1]; there is no
+// headless mode.
+//
+// Usage: robotcad [project-directory] [--port N]
+#include "app/MainWindow.h"
+#include "io/ProjectIO.h"
+#include "mcp/McpServer.h"
+#include "script/Session.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QMessageBox>
+#include <QSurfaceFormat>
+#include <QTimer>
+#include <cstdio>
+
+int main(int argc, char** argv) {
+    QSurfaceFormat fmt;
+    fmt.setVersion(3, 3);
+    fmt.setProfile(QSurfaceFormat::CoreProfile);
+    fmt.setDepthBufferSize(24);
+    fmt.setSamples(4);
+    QSurfaceFormat::setDefaultFormat(fmt);
+
+    QApplication app(argc, argv);
+    QApplication::setApplicationName("RobotCAD");
+    QApplication::setApplicationVersion("0.1.0");
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription("RobotCAD: parametric CAD driven by an AI model over MCP.");
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument("project", "Project directory (created as a new project if empty).");
+    QCommandLineOption portOpt("port", "MCP port on 127.0.0.1 (default 8765).", "port", QString::number(rc::mcp::kDefaultPort));
+    parser.addOption(portOpt);
+    QCommandLineOption shotOpt("screenshot", "Save a picture of the main window to <file> shortly after start, then quit "
+                                             "(for checking the UI without a screenshot tool).", "file");
+    parser.addOption(shotOpt);
+    QCommandLineOption openOpt("open", "Open this Component in a view at start.", "component");
+    parser.addOption(openOpt);
+    parser.process(app);
+
+    QString dir = parser.positionalArguments().value(0, QDir::currentPath());
+    QDir().mkpath(dir);
+    std::vector<rc::Problem> problems;
+    rc::Project project = rc::io::loadProject(QDir(dir).absolutePath().toStdString(), problems);
+
+    rc::script::Session session(std::move(project), problems);
+    rc::mcp::McpServer server(&session);
+    quint16 port = quint16(parser.value(portOpt).toUInt());
+    if (!server.listen(port)) {
+        QMessageBox::critical(nullptr, "RobotCAD", QString("Cannot listen for MCP on 127.0.0.1:%1. Is another RobotCAD "
+                                                           "running? Use --port.").arg(port));
+        return 1;
+    }
+    std::printf("RobotCAD: project %s\nRobotCAD: MCP server at %s\n", qPrintable(QDir(dir).absolutePath()),
+                qPrintable(server.url()));
+    std::fflush(stdout);
+
+    rc::app::MainWindow window(&session, &server);
+    window.show();
+    if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
+    if (parser.isSet(shotOpt)) {
+        QString file = parser.value(shotOpt);
+        QTimer::singleShot(2500, &window, [&window, file] {
+            window.grab().save(file);
+            QApplication::quit();
+        });
+    }
+    return app.exec();
+}

@@ -295,11 +295,13 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     }
 
     QJSValue result;
+    QStringList exceptionTrace;
     std::string watchdogReason;
     {
         Watchdog dog(engine, limits);
         // The script body runs inside a function so that `return` works; line numbers are preserved.
-        result = engine.evaluate("(function(){" + QString::fromStdString(source) + "\n})()", "script", 1);
+        // Any thrown value counts as a failure, not only Error instances.
+        result = engine.evaluate("(function(){" + QString::fromStdString(source) + "\n})()", "script", 1, &exceptionTrace);
         watchdogReason = dog.reason();
     }
     res.trace = ctx.trace;
@@ -333,13 +335,22 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         res.text = formatProblem(*ctx.failure, ctx.failureLine, fn);
         return res;
     }
-    if (result.isError()) {
+    if (result.isError() || !exceptionTrace.isEmpty()) {
         res.kind = "script_error";
         int line = result.property("lineNumber").toInt();
+        if (!line && !exceptionTrace.isEmpty()) {
+            // Frames look like "<function>:<line>:<column>:<file>", e.g. ":2:-1:file:script".
+            static const QRegularExpression lineRe("^[^:]*:(\\d+):-?\\d+:file:script$");
+            for (auto& frame : exceptionTrace) {
+                auto m = lineRe.match(frame);
+                if (m.hasMatch()) { line = m.captured(1).toInt(); break; }
+            }
+        }
         res.line = line;
         std::string msg = result.toString().toStdString();
         std::ostringstream o;
-        o << "SCRIPT ABORTED, nothing applied.\nJavaScript error at line " << line << ": " << msg;
+        o << "SCRIPT ABORTED, nothing applied.\nJavaScript error" << (line ? " at line " + std::to_string(line) : std::string())
+          << ": " << (result.isError() ? msg : "uncaught exception: " + msg);
         // [SCR-11] A mutating function in a query script is simply not defined.
         static const QRegularExpression notDefined("ReferenceError: (\\w+) is not defined");
         auto m = notDefined.match(QString::fromStdString(msg));

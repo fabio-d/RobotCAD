@@ -1,0 +1,75 @@
+// The main window, modelled on an IDE in read-only mode [UI-1..3].
+// The UI does not edit the design [PRI-1]; it saves (outside git mode) and
+// shows. Everything else (camera, visibility, favourites) is view state.
+#pragma once
+
+#include "app/MonitorWindow.h"
+#include "app/View3D.h"
+#include "mcp/McpServer.h"
+#include "script/Session.h"
+
+#include <QLabel>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QPlainTextEdit>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QToolButton>
+#include <QTreeWidget>
+
+namespace rc::app {
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    MainWindow(script::Session* session, mcp::McpServer* server, QWidget* parent = nullptr);
+
+public slots:
+    void openComponent(const QString& qn, int pinnedRevision = 0);
+
+private slots:
+    void onRevisionChanged();
+    void onTabChanged();
+    void onOutlineChanged(QTreeWidgetItem* item);
+    void onProblemClicked(QTreeWidgetItem* item);
+    void save();
+
+private:
+    struct Tab {
+        std::string component;
+        int pinnedRevision = 0;   // 0: follows the current revision
+        View3D* view = nullptr;
+        QPlainTextEdit* xml = nullptr;
+        QWidget* page = nullptr;
+    };
+    Tab* currentTab();
+    std::shared_ptr<const Project> projectFor(const Tab& t) const;
+    void refreshTree();
+    void refreshTab(Tab& t, bool keepCamera);
+    void refreshOutline();
+    void refreshProblems();
+    void refreshInspector();
+    void refreshStatus();
+    void applyVisibility();
+    void showReadMeFirst();
+
+    script::Session* session_;
+    mcp::McpServer* server_;
+    QTreeWidget* tree_ = nullptr;
+    QTreeWidget* outline_ = nullptr;
+    QListWidget* favourites_ = nullptr;
+    QToolButton* showHidden_ = nullptr;
+    QTabWidget* tabs_ = nullptr;
+    QTreeWidget* problems_ = nullptr;
+    QTableWidget* inspector_ = nullptr;
+    QLabel* dofLabel_ = nullptr;
+    QLabel* statusMcp_ = nullptr;
+    QLabel* statusRevision_ = nullptr;
+    QLabel* statusSaved_ = nullptr;
+    MonitorWindow* monitor_ = nullptr;
+    std::vector<std::unique_ptr<Tab>> tabList_;
+    std::vector<Problem> tabProblems_;
+    bool updatingOutline_ = false;
+};
+
+} // namespace rc::app

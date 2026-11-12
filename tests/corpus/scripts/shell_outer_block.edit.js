@@ -1,0 +1,28 @@
+const S = "box::Shell";
+create_material("materials::plastics::PLA", "#E0C060", "Polylactic acid");
+create_component(S, "Open-top rectangular enclosure. Origin at the centre of the outer bottom face, Z up.");
+declare_dimension(S, "outer_width",  "mm", 120, "Outer size along X");
+declare_dimension(S, "outer_depth",  "mm", 80,  "Outer size along Y");
+declare_dimension(S, "outer_height", "mm", 60,  "Outer size along Z");
+declare_dimension(S, "wall",         "mm", 3,   "Wall and floor thickness");
+declare_layer(S, "walls", "material", "materials::plastics::PLA", "The enclosure walls and floor");
+create_sketch(S, "outer_profile", "origin.xy");
+const corners = [["bottom", [-60, -40], [60, -40]], ["right", [60, -40], [60, 40]],
+                 ["top", [60, 40], [-60, 40]], ["left", [-60, 40], [-60, -40]]];
+for (const [n, a, b] of corners) add_sketch_entity(S, "outer_profile", line("outline_" + n, {from: a, to: b}));
+const P = c => sketch("outer_profile", c);
+add_constraint(S, P(coincident("outline_bottom.end", "outline_right.start")));
+add_constraint(S, P(coincident("outline_right.end", "outline_top.start")));
+add_constraint(S, P(coincident("outline_top.end", "outline_left.start")));
+add_constraint(S, P(coincident("outline_left.end", "outline_bottom.start")));
+add_constraint(S, P(horizontal("outline_bottom")));
+add_constraint(S, P(horizontal("outline_top")));
+add_constraint(S, P(vertical("outline_left")));
+add_constraint(S, P(vertical("outline_right")));
+add_constraint(S, P(symmetric("outline_bottom.start", "outline_top.start", "origin")));
+add_constraint(S, P(equation("outline_bottom.length = outer_width")));
+add_constraint(S, P(equation("outline_left.length = outer_depth")));
+add_feature(S, extrude("outer_block", {sketch: "outer_profile", distance: "outer_height", layer: "walls"}));
+declare_anchor(S, "floor_plane", "plane", analytic("offset(origin.xy, wall)"), "Inner floor surface, normal +Z");
+add_check(S, "wall_printable", "wall >= 1.2mm", "Thinner walls do not print reliably");
+return get_dof_report(S).design_dof;

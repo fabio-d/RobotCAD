@@ -33,6 +33,15 @@ private slots:
         QCOMPARE(int(ses.revisions().all().size()), 1);
     }
 
+    void throwingAnyValueRollsBack() {
+        Session ses(Project::newProject(""), {});
+        auto before = files(ses);
+        auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\nthrow \"stop here\";"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("stop here") && txt(r).contains("line 2"), qPrintable(txt(r)));
+        QVERIFY(files(ses) == before);
+    }
+
     void oneEditOneRevision() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\n"
