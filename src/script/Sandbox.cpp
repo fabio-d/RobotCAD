@@ -168,7 +168,7 @@ public:
                     auto view = render::renderComponent(ctx->project, cs, req);
                     Image img;
                     img.handle = "candidate:" + c.id;
-                    img.label = "candidate " + c.id + ": " + c.description;
+                    img.label = "candidate " + c.id + (c.branch.empty() ? "" : " (" + c.branch + ")") + ": " + c.description;
                     img.png = render::toPng(view.image);
                     img.width = view.image.width();
                     img.height = view.image.height();
@@ -184,7 +184,7 @@ public:
                 opt.title = "candidate " + c.id + " - " + p.component + " / " + sk;
                 Image img;
                 img.handle = "candidate:" + c.id;
-                img.label = "candidate " + c.id + ": " + c.description;
+                img.label = "candidate " + c.id + (c.branch.empty() ? "" : " (" + c.branch + ")") + ": " + c.description;
                 img.png = render::renderSketch(ents, opt);
                 img.width = opt.width;
                 img.height = opt.height;
@@ -313,7 +313,7 @@ std::string formatProposal(const eval::Proposal& p, int line, const std::string&
     if (!function.empty()) o << " in " << function;
     o << ": " << p.reason << "\n";
     for (auto& c : p.candidates) {
-        o << "  " << c.id << ": " << c.description << "\n";
+        o << "  " << c.id << (c.branch.empty() ? "" : " (branch: \"" + c.branch + "\")") << ": " << c.description << "\n";
         for (auto& k : c.keyPoints) o << "       " << k << "\n";
     }
     o << "To choose: " << p.how << "\nNothing is confirmed for you; choose deliberately and say why. "

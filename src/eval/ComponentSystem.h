@@ -54,6 +54,7 @@ struct BuiltConstraint {
     std::vector<int> rowsByBranch[2];
     int indicator = -1;             // node whose sign tells the branch at the start values
     std::string branchText[2];      // human description of each branch
+    std::string branchName[2];      // stable name to choose a branch up front ({branch: "..."}); empty: letters only
     std::vector<std::string> warnings;
 };
 

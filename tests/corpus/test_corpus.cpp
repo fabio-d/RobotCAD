@@ -129,7 +129,7 @@ private slots:
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("cycle") || txt(r).contains("cannot contain"), r.text.c_str());
         // A render with a ruler: projected and true distances.
-        r = run(ses, "query", "const v = render_view(\"shapes::Stack\", {views: [\"front\", \"iso\"], rulers: [{from: \"origin\", to: \"cone.apex_point\", label: \"h\"}]}); attach(v, \"stack\"); return v.rulers[0].true_mm + \",\" + v.rulers[0].projected_mm[0];");
+        r = run(ses, "query", "const v = render_view(\"shapes::Stack\", {views: [\"front\", \"iso\"], rulers: [{from: \"origin\", to: \"cone.apex_point\", label: \"h\", colour: \"#E07000\"}]}); attach(v, \"stack\"); return v.rulers[0].true_mm + \",\" + v.rulers[0].projected_mm[0];");
         QVERIFY2(!r.isError, r.text.c_str());
         QCOMPARE(txt(r), QString("35,35"));
         QCOMPARE(int(r.images.size()), 1);
@@ -167,6 +167,39 @@ private slots:
         r = run(ses, "edit", "return add_constraint(\"shapes::Stack2\", mate_angle_about_axis(\"cone.base_frame.x\", \"cyl.top_frame.x\", \"cyl.axis\", \"0deg\")).design_dof;");
         QVERIFY2(!r.isError, r.text.c_str());
         QVERIFY2(txt(r).startsWith("4"), r.text.c_str());
+    }
+
+    // Branches chosen up front by name: no proposal, and the named side is applied.
+    void namedBranches() {
+        script::Session ses(Project::newProject(""), {});
+        runFile(ses, "edit", "founding_cylinder.edit.js");
+        runFile(ses, "edit", "stack_shapes.edit.js");
+        auto r = run(ses, "edit", "create_component(\"t::B\", \"test\");\n"
+                                  "add_instance(\"t::B\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
+                                  "return add_constraint(\"t::B\", mate_coaxial(\"c.axis\", \"origin.z\"), {branch: \"opposite_direction\"}).chosen;");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("opposite_direction"), r.text.c_str());
+        r = run(ses, "query", "return String(get_instance_tree(\"t::B\")[0].z_axis[2]);");
+        QCOMPARE(txt(r), QString("-1"));
+        // An unknown name lists the names.
+        r = run(ses, "edit", "create_component(\"t::C\", \"test\");\n"
+                             "add_instance(\"t::C\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
+                             "add_constraint(\"t::C\", mate_coaxial(\"c.axis\", \"origin.z\"), {branch: \"aligned\"});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("same_direction") && txt(r).contains("opposite_direction"), r.text.c_str());
+        // Proposals show the names next to the ids.
+        r = run(ses, "edit", "create_component(\"t::D\", \"test\");\n"
+                             "add_instance(\"t::D\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
+                             "add_constraint(\"t::D\", mate_coaxial(\"c.axis\", \"origin.z\"));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("A (branch: \"same_direction\")"), r.text.c_str());
+        // Rulers need a colour of their own.
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {rulers: [{from: \"origin\", to: \"top_frame\"}]});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("needs a colour"), r.text.c_str());
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {rulers: [{from: \"origin\", to: \"top_frame\", colour: \"#E03030\"}]});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("x axes"), r.text.c_str());
     }
 
     // Mates: each removes exactly its documented DOF [17.5].

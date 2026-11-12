@@ -22,8 +22,9 @@ The tight box in C's frame: min, max and size, in mm.
   path, a layer of C, or "instance/layer". Other keys: transparency 0..1, highlight, occlude: false (draw on top).
 - `section: "origin.xz"` cuts away everything on the normal side of the plane.
 - `anchors: ["cyl.top_frame"]` draws anchors with their names.
-- `rulers: [{from: "origin", to: "cone.apex_point", label: "height"}]` draws a ruler marked only with its label (A, B,
-  ... by default). The numbers are in the reply's table, per ruler: the true 3D distance and the distance as drawn in
+- `rulers: [{from: "origin", to: "cone.apex_point", colour: "#E07000", label: "height"}]` draws a ruler in its colour,
+  marked only with its label (A, B, ... by default). Each ruler needs its own colour, distinct from the others and from
+  the red, green and blue of anchor axes; good choices: #E07000 orange, #C000C0 magenta, #008C8C teal, #8C5A00 brown. The numbers are in the reply's table, per ruler: the true 3D distance and the distance as drawn in
   each image, so foreshortening is never misread and no number hides behind geometry. The attached image's label
   repeats them ("A = 35 mm").
 - Reference instances and construction layers are ghosted.

@@ -51,6 +51,9 @@ double niceLength(double approx) {
 
 QString fmt(double v) { return QString::number(v, 'g', 5); }
 
+// Anchor axis colours; rulers should not use them.
+const QColor kAxisX(210, 40, 40), kAxisY(40, 160, 40), kAxisZ(40, 70, 220);
+
 } // namespace
 
 std::vector<std::string> standardViewNames() { return {"iso", "front", "back", "top", "bottom", "left", "right"}; }
@@ -160,6 +163,19 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         ok = pr.project(w, x, y, d);
         return QPointF(x, y);
     };
+    // Labels are placed after all lines are drawn, each where it overlaps no
+    // other label (trying positions around its point), so none hides another.
+    struct Label {
+        QPointF at;
+        QString text;
+        QColor fg, bg;
+        bool bold = false;
+    };
+    std::vector<Label> labels;
+    auto contrastBackground = [](const QColor& fg) {
+        double lum = 0.2126 * fg.red() + 0.7152 * fg.green() + 0.0722 * fg.blue();
+        return lum > 140 ? QColor(28, 28, 28, 235) : QColor(255, 255, 255, 235);
+    };
     // [RV-5] Anchors.
     double L = 0.08 * size;
     for (auto& a : anchors) {
@@ -174,15 +190,15 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
             p.drawLine(o, e);
         };
         if (a.type == "frame") {
-            arrow(a.x, QColor(210, 40, 40));
-            arrow(a.y, QColor(40, 160, 40));
-            arrow(a.z, QColor(40, 70, 220));
+            arrow(a.x, kAxisX);
+            arrow(a.y, kAxisY);
+            arrow(a.z, kAxisZ);
         } else if (a.type == "axis") {
             bool ok2, ok3;
             QPointF s = toPt(a.origin - a.z * L * 1.5, ok2), e = toPt(a.origin + a.z * L * 1.5, ok3);
-            p.setPen(QPen(QColor(40, 70, 220), 1.5, Qt::DashDotLine));
+            p.setPen(QPen(kAxisZ, 1.5, Qt::DashDotLine));
             if (ok2 && ok3) p.drawLine(s, e);
-            arrow(a.z, QColor(40, 70, 220));
+            arrow(a.z, kAxisZ);
         } else if (a.type == "plane") {
             QPolygonF poly;
             for (auto [u, v] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
@@ -197,12 +213,10 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         p.setPen(QPen(QColor(20, 20, 20), 1));
         p.setBrush(QColor(255, 255, 255));
         p.drawEllipse(o, 3, 3);
-        if (!a.label.empty()) {
-            p.setPen(QColor(20, 20, 90));
-            p.drawText(o + QPointF(6, -6), QString::fromStdString(a.label));
-        }
+        if (!a.label.empty()) labels.push_back({o, QString::fromStdString(a.label), QColor(20, 20, 90), QColor(255, 255, 255, 215), false});
     }
-    // [RV-6] Rulers: projected (parallel to the image plane) and true distances.
+    // [RV-6] Rulers, in the colour the caller chose; their numbers are in the reply's
+    // table, where no geometry can hide them. Only the label is drawn.
     for (auto& r : rulers) {
         Eigen::Vector3d d = r.b - r.a;
         r.trueDistance = d.norm();
@@ -210,22 +224,58 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         bool ok1, ok2;
         QPointF a = toPt(r.a, ok1), b = toPt(r.b, ok2);
         if (!ok1 || !ok2) continue;
-        p.setPen(QPen(r.colour, 2));
+        p.setPen(QPen(r.colour, 2.5));
         p.drawLine(a, b);
+        p.setPen(QPen(r.colour.darker(150), 1));
         p.setBrush(r.colour);
-        p.drawEllipse(a, 3, 3);
-        p.drawEllipse(b, 3, 3);
-        // Only the ruler's name: its numbers are in the reply's table, where no
-        // geometry can hide them [RV-6, RV-8].
-        QString text = QString::fromStdString(r.label);
-        QPointF mid = (a + b) / 2 + QPointF(6, -6);
-        QRectF box = p.fontMetrics().boundingRect(text);
-        box.moveBottomLeft(mid);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(255, 255, 255, 220));
-        p.drawRect(box.adjusted(-2, -1, 2, 1));
-        p.setPen(r.colour.darker(130));
-        p.drawText(mid, text);
+        p.drawEllipse(a, 3.5, 3.5);
+        p.drawEllipse(b, 3.5, 3.5);
+        labels.push_back({(a + b) / 2, QString::fromStdString(r.label), r.colour, contrastBackground(r.colour), true});
+    }
+    {
+        std::vector<QRectF> placed;
+        QFont bold = font;
+        bold.setBold(true);
+        bold.setPixelSize(13);
+        for (auto& l : labels) {
+            p.setFont(l.bold ? bold : font);
+            QRectF box = p.fontMetrics().boundingRect(l.text).adjusted(-3, -1, 3, 1);
+            QRectF chosen;
+            bool found = false;
+            // Positions around the point, nearest first, then further out.
+            for (double ring : {1.0, 2.0, 3.0}) {
+                for (auto [dx, dy] : {std::pair{8.0, -8.0}, {8.0, 8.0}, {-8.0, -8.0}, {-8.0, 8.0}, {12.0, 0.0}, {-12.0, 0.0}, {0.0, -14.0}, {0.0, 14.0}}) {
+                    QRectF r = box;
+                    QPointF off(dx * ring, dy * ring);
+                    if (dx < 0) r.moveRight(l.at.x() + off.x());
+                    else if (dx > 0) r.moveLeft(l.at.x() + off.x());
+                    else r.moveLeft(l.at.x() - r.width() / 2);
+                    if (dy < 0) r.moveBottom(l.at.y() + off.y());
+                    else if (dy > 0) r.moveTop(l.at.y() + off.y());
+                    else r.moveTop(l.at.y() - r.height() / 2);
+                    if (r.left() < 2 || r.top() < 34 || r.right() > W - 2 || r.bottom() > H - 22) continue;
+                    bool clash = false;
+                    for (auto& q : placed) clash |= q.intersects(r);
+                    if (!clash) { chosen = r; found = true; break; }
+                }
+                if (found) break;
+            }
+            if (!found) {   // crowded: keep the first position
+                chosen = box;
+                chosen.moveBottomLeft(l.at + QPointF(8, -8));
+            }
+            placed.push_back(chosen);
+            if (QLineF(l.at, chosen.center()).length() > 22) {
+                p.setPen(QPen(l.fg, 1, Qt::DotLine));
+                p.drawLine(l.at, chosen.center());
+            }
+            p.setPen(Qt::NoPen);
+            p.setBrush(l.bg);
+            p.drawRoundedRect(chosen, 2, 2);
+            p.setPen(l.fg);
+            p.drawText(chosen, Qt::AlignCenter, l.text);
+        }
+        p.setFont(font);
     }
     // Title and scale.
     p.setPen(QColor(30, 30, 30));

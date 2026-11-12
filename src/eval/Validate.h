@@ -19,6 +19,7 @@ namespace rc::eval {
 // [AMB-2, AMB-3] One branch offered to the model.
 struct Candidate {
     std::string id;                        // "A", "B", ... stable between runs [SCR-6]
+    std::string branch;                    // the branch's name, when it has one
     std::string description;
     std::vector<std::string> keyPoints;    // where key anchors end up, as text
     ResolvedValues values;
@@ -44,6 +45,7 @@ struct ProposalAbort : std::runtime_error {
 struct Choice {
     std::optional<std::string> candidate;  // candidate id
     std::optional<std::string> affinity;   // expression to minimize over the candidates [AMB-5]
+    std::optional<std::string> branch;     // a branch by name ("same_direction", "external", "positive", ...)
 };
 
 struct ChangeOutcome {

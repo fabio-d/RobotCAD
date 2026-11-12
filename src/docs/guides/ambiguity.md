@@ -20,6 +20,12 @@ script with the choice written in:
 
 Scripts are deterministic, so candidate ids are the same on every run. The written choice is your confirmation.
 
+Many branches also have a name, shown next to the candidate id ("A (branch: "same_direction")"). Choose by name up
+front, without a first run that stops: `{branch: "same_direction"}`. Names: `same_direction` / `opposite_direction`
+(coaxial, parallel axes), `same_normal` / `facing` / `opposite_normal` (planes), `external` / `internal` (two circles,
+two surfaces), `positive` / `negative` (signed distances and sides: positive is left of a line seen along its
+direction, or the side a plane's normal points to). A line tangent to a circle, and Bezier tangents, have letters only.
+
 ## Affinity
 Instead of an id you may give an expression to minimize over the candidates, e.g. {affinity: "-tip.centre.y"} keeps
 the tip high. It chooses once and is not stored.

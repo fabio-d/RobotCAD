@@ -1327,6 +1327,8 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
             bc.indicator = (ad::abs(d - ad::abs(a.v[2] - b.v[2])) - ad::abs(d - (a.v[2] + b.v[2]))).id;
             bc.branchText[0] = "external: `" + a.entity->name + "` and `" + b.entity->name + "` touch from outside";
             bc.branchText[1] = "internal: one of `" + a.entity->name + "` and `" + b.entity->name + "` lies inside the other";
+            bc.branchName[0] = "external";
+            bc.branchName[1] = "internal";
         } else {
             // General curves: a common point with parallel tangents, with the direction as branch.
             auto xv = sys_.values();
@@ -1413,6 +1415,8 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
             bc.indicator = sd.id;
             bc.branchText[0] = "`" + pn + "` lies on the left of `" + ln + "` (seen along its direction)";
             bc.branchText[1] = "`" + pn + "` lies on the right of `" + ln + "` (seen along its direction)";
+            bc.branchName[0] = "positive";
+            bc.branchName[1] = "negative";
         } else if (a.kind == ValueKind::Line && b.kind == ValueKind::Line) {
             Var sd = signedDistance(x(b, 0), x(b, 1), a.vars);
             rows0 = {(sd - v).id};
@@ -1420,6 +1424,8 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
             bc.indicator = sd.id;
             bc.branchText[0] = "`" + c.refs[1] + "` lies on the left of `" + c.refs[0] + "`";
             bc.branchText[1] = "`" + c.refs[1] + "` lies on the right of `" + c.refs[0] + "`";
+            bc.branchName[0] = "positive";
+            bc.branchName[1] = "negative";
         } else throw fail("`distance` measures between points, a point and a line, or two lines");
     } else if (T == "angle") {
         needRefs(2);
@@ -1553,11 +1559,14 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         if (c.value.empty()) throw fail(std::string("needs a value (") + what + ")");
         return scalarVar(c.value, d, "mate `" + c.name + "`");
     };
-    auto sideBranches = [&](Var indicator, const std::string& same, const std::string& opposite) {
+    auto sideBranches = [&](Var indicator, const std::string& same, const std::string& opposite,
+                            const std::string& sameName, const std::string& oppositeName) {
         bc.startBranch = true;
         bc.indicator = indicator.id;
         bc.branchText[0] = same;
         bc.branchText[1] = opposite;
+        bc.branchName[0] = sameName;
+        bc.branchName[1] = oppositeName;
     };
     const std::string a0 = c.refs.size() > 0 ? "`" + c.refs[0] + "`" : "", a1 = c.refs.size() > 1 ? "`" + c.refs[1] + "`" : "";
 
@@ -1604,7 +1613,8 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         if (c.refs.size() != 2) throw fail("takes two planes");
         SymPlacement a = anchorRef(0, {"plane"}), b = anchorRef(1, {"plane"});
         push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y)); push(rows0, dot(a.o - b.o, b.z));
-        sideBranches(dot(a.z, b.z), "normals point the same way", "normals opposed (the planes face each other)");
+        sideBranches(dot(a.z, b.z), "normals point the same way", "normals opposed (the planes face each other)",
+                     "same_normal", "facing");
         align(a, b, false);
         return;
     }
@@ -1613,7 +1623,8 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         SymPlacement a = anchorRef(0, {"axis"}), b = anchorRef(1, {"axis"});
         V3 d = a.o - b.o;
         push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y)); push(rows0, dot(d, b.x)); push(rows0, dot(d, b.y));
-        sideBranches(dot(a.z, b.z), "the axes point the same way", "the axes point opposite ways");
+        sideBranches(dot(a.z, b.z), "the axes point the same way", "the axes point opposite ways", "same_direction",
+                     "opposite_direction");
         align(a, b, false);
         return;
     }
@@ -1623,7 +1634,9 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         if (a.type != b.type) throw fail("relates two axes or two planes, not an axis and a plane");
         push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y));
         sideBranches(dot(a.z, b.z), a.type == "axis" ? "the axes point the same way" : "the normals point the same way",
-                     a.type == "axis" ? "the axes point opposite ways" : "the normals are opposed");
+                     a.type == "axis" ? "the axes point opposite ways" : "the normals are opposed",
+                     a.type == "axis" ? "same_direction" : "same_normal",
+                     a.type == "axis" ? "opposite_direction" : "opposite_normal");
         align(a, b, false);
         return;
     }
@@ -1672,6 +1685,8 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
             bc.indicator = sd.id;
             bc.branchText[0] = "the " + s.surface + " lies on the normal side of the plane";
             bc.branchText[1] = "the " + s.surface + " lies on the back side of the plane";
+            bc.branchName[0] = "positive";
+            bc.branchName[1] = "negative";
             return;
         }
         Var d;
@@ -1696,6 +1711,8 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         bc.indicator = (d - (sum + diff) * 0.5).id;
         bc.branchText[0] = "external: the surfaces touch from outside";
         bc.branchText[1] = "internal: one surface inside the other";
+        bc.branchName[0] = "external";
+        bc.branchName[1] = "internal";
         return;
     }
     if (T == "mate_symmetric") {

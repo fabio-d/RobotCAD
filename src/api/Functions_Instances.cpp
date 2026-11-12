@@ -542,7 +542,7 @@ void registerInstanceFunctions(Registry& r) {
                      "{ view?: string, views?: string[], cameras?: { anchor: string, fov?: number, offset?: [x,y,z] }[], "
                      "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
-                     "rulers?: { from: string, to: string, label?: string, colour?: string }[], section?: string }",
+                     "rulers?: { from: string, to: string, colour: string, label?: string }[], section?: string }",
                      "views: iso, front, back, top, bottom, left, right (default iso); several give one tiled image", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
@@ -552,7 +552,8 @@ void registerInstanceFunctions(Registry& r) {
                           "\"instance/layer\"; each can be recoloured, drawn as contour only, on top of everything, "
                           "transparent, highlighted or hidden [RV-3]. `section` cuts away everything on the normal "
                           "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
-                          "are drawn with only their label (A, B, ... unless you name them); their numbers are in "
+                          "are drawn in the colour you give each one (required; distinct from each other and from the red, green and "
+                          "blue of anchor axes), with only their label (A, B, ... unless you name them); their numbers are in "
                           "the reply: the true 3D distance and the distance as drawn in each image, so "
                           "foreshortening is never misread and no number is hidden by geometry [RV-6]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
@@ -560,7 +561,8 @@ void registerInstanceFunctions(Registry& r) {
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
                     "camera, in order) }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
-                      "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)"},
+                      "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)",
+                      "ruler without a colour, or with one too close to another ruler's or to an axis colour"},
            .guides = {"views"},
            .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
                     "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"The body\");\n"
@@ -568,7 +570,7 @@ void registerInstanceFunctions(Registry& r) {
                     "add_sketch_entity(\"Main\", \"base\", circle(\"rim\", {radius: 20}));\n"
                     "add_feature(\"Main\", extrude(\"disc\", {sketch: \"base\", distance: 5, layer: \"solid\"}));\n"
                     "declare_anchor(\"Main\", \"top_centre\", \"point\", \"translate(origin, 0mm, 0mm, 5mm)\", \"Centre of the top face\");",
-           .example = "const v = render_view(\"Main\", {views: [\"iso\", \"front\"], rulers: [{from: \"origin\", to: \"top_centre\", label: \"thickness\"}]});\n"
+           .example = "const v = render_view(\"Main\", {views: [\"iso\", \"front\"], rulers: [{from: \"origin\", to: \"top_centre\", label: \"thickness\", colour: \"#E07000\"}]});\n"
                       "attach(v, \"The disc\");\nreturn v.rulers;",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
@@ -629,7 +631,26 @@ void registerInstanceFunctions(Registry& r) {
                        rs.to = field(rv, "to").value_or("");
                        if (rs.from.empty() || rs.to.empty()) throw badArgument(ctx, "each ruler needs from and to (point anchors)");
                        rs.label = field(rv, "label").value_or("");
-                       if (auto c = field(rv, "colour")) rs.colour = QColor(QString::fromStdString(*c));
+                       // Each ruler has a colour of the caller's choice, distinct from the others and
+                       // from the anchors' axis colours, so lines and labels cannot be confused.
+                       auto c = field(rv, "colour");
+                       if (!c) throw badArgument(ctx, "each ruler needs a colour, e.g. {from, to, colour: \"#E07000\"}; pick one per ruler, distinct from the others");
+                       QColor col(QString::fromStdString(*c));
+                       if (!col.isValid()) throw badArgument(ctx, "ruler colour " + q(*c) + " is not a colour (write #RRGGBB)");
+                       auto dist = [](const QColor& a, const QColor& b) {
+                           return std::sqrt(std::pow(a.red() - b.red(), 2) + std::pow(a.green() - b.green(), 2) + std::pow(a.blue() - b.blue(), 2));
+                       };
+                       const std::pair<const char*, QColor> axes[] = {{"x axes (#D22828)", QColor(210, 40, 40)},
+                                                                      {"y axes (#28A028)", QColor(40, 160, 40)},
+                                                                      {"z axes (#2846DC)", QColor(40, 70, 220)}};
+                       for (auto& [what, ax] : axes)
+                           if (dist(col, ax) < 60)
+                               throw badArgument(ctx, "ruler colour " + q(*c) + " is too close to the colour of anchor " + what +
+                                                          "; choose another, e.g. #E07000 (orange), #C000C0 (magenta), #008C8C (teal)");
+                       for (auto& other : req.rulers)
+                           if (other.colour && dist(col, *other.colour) < 60)
+                               throw badArgument(ctx, "ruler colour " + q(*c) + " is too close to that of another ruler; give each ruler its own colour");
+                       rs.colour = col;
                        req.rulers.push_back(rs);
                    }
                }

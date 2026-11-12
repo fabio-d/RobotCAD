@@ -162,8 +162,8 @@ std::vector<std::string> movedFreeDimensions(const ComponentSystem& before, cons
 }
 
 std::string choiceHelp() {
-    return "rerun the script with the choice written in, e.g. add_constraint(..., {candidate: \"A\"}), or give an "
-           "affinity: {affinity: \"<expression to minimize>\"}";
+    return "rerun the script with the choice written in: add_constraint(..., {candidate: \"A\"}), or by the branch's "
+           "name when it has one: {branch: \"same_direction\"}, or an affinity: {affinity: \"<expression to minimize>\"}";
 }
 
 // Picks a candidate by id or affinity. Returns index or -1 (needs a proposal).
@@ -312,7 +312,9 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
           << (nominal - removedGeneric) << " already fixed by " << (overlap.empty() ? "the other constraints" : blockNames(sys, overlap));
         if (!consistent) m << ". It also conflicts with them: they cannot all hold at once";
         std::string hint =
-            removedGeneric == 0
+            !consistent ? "these constraints cannot all hold: change one of their values, or remove one of them "
+                          "(get_dof_report and measure show where things stand)"
+            : removedGeneric == 0
                 ? "this constraint adds no information; leave it out"
                 : "use a finer constraint that removes exactly the missing " + std::to_string(removedGeneric) +
                       " DOF (e.g. point_on_curve, distance, horizontal/vertical instead of coincident)";
@@ -333,7 +335,24 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
     std::vector<Candidate> cands;
     std::vector<std::string> failures;
     bool reconciled = false;
+    // A branch chosen up front by name: only that branch is tried, and the choice confirms it.
+    int onlyBranch = -1;
+    if (choice.branch) {
+        std::string names;
+        for (int b = 0; b < bc->branchCount; ++b)
+            if (!bc->branchName[b].empty()) names += (names.empty() ? "" : ", ") + q(bc->branchName[b]);
+        for (int b = 0; b < bc->branchCount; ++b)
+            if (bc->branchName[b] == *choice.branch) onlyBranch = b;
+        if (onlyBranch < 0)
+            throw componentRejection(qn, "unknown_branch",
+                                     names.empty() ? q(con.name) + " (" + con.type + ") has no named branches; "
+                                                         "choose among its candidates with {candidate: \"A\"}"
+                                                   : q(con.name) + " (" + con.type + ") has no branch " +
+                                                         q(*choice.branch) + "; its branches are " + names,
+                                     {}, "ambiguity", {con.name});
+    }
     for (int b = 0; b < bc->branchCount; ++b) {
+        if (onlyBranch >= 0 && b != onlyBranch) continue;
         BuildOptions opt;
         if (bc->branchCount > 1) opt.forcedBranch[con.name] = b;
         opt.alignStartFor = con.name;
@@ -352,6 +371,7 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
         Candidate c;
         // Ids follow the branch, not the order of success, so they can be chosen up front.
         c.id = std::string(1, char('A' + (bc->branchCount > 1 ? b : int(cands.size()))));
+        if (bc->branchCount > 1) c.branch = bc->branchName[b];
         c.description = bc->branchCount > 1 ? bc->branchText[b] : "the nearest solution";
         auto flips = orientationFlips(orientBefore, trial.loopOrientations());
         auto moved = movedFreeDimensions(base, trial, targets);
@@ -374,8 +394,9 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
                                  "constraints", {con.name});
     }
     // Several valid branches, or any reconciliation, need the model's explicit choice.
-    bool needsDecision = cands.size() > 1 || reconciled;
+    bool needsDecision = (cands.size() > 1 || reconciled) && onlyBranch < 0;
     int pick = 0;
+    if (onlyBranch >= 0) out.chosen = cands[0].id + " (" + cands[0].branch + ")";
     if (needsDecision) {
         pick = pickCandidate(project, qn, &con, sketch, cands, choice);
         if (pick < 0) {

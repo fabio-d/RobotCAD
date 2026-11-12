@@ -123,9 +123,10 @@ void registerConstraintFunctions(Registry& r) {
         {"perpendicular", {"line_a", "line_b"}, nullptr, "1", "Two lines perpendicular",
          "Two lines at right angles.", "return sketch(\"profile\", perpendicular(\"side_edge\", \"base_edge\"));", nullptr},
         {"tangent", {"curve_a", "curve_b"}, nullptr, "1", "Two curves tangent (has two branches)",
-         "Tangency between a line and a circle/arc, two circles/arcs (external or internal), or any curves "
-         "including Bezier curves (a common point with parallel tangents). It has two solutions; adding it stops "
-         "the script with two candidates unless you give {candidate} or {affinity} to add_constraint.",
+         "Tangency between a line and a circle/arc, two circles/arcs (branches \"external\" and \"internal\"), "
+         "or any curves including Bezier curves (a common point with parallel tangents). It has two solutions; "
+         "adding it stops the script with two candidates (A, B) unless you give {candidate}, {branch} (two "
+         "circles only) or {affinity} to add_constraint.",
          "return sketch(\"profile\", tangent(\"top_edge\", \"hub\"));", nullptr},
         {"equal", {"a", "b"}, nullptr, "1", "Two lines of equal length, or two circles/arcs of equal radius",
          "Equal lengths (lines) or equal radii (circles, arcs; then one shared unknown, bit-identical [DIM-4]).",
@@ -139,7 +140,8 @@ void registerConstraintFunctions(Registry& r) {
          "Same centre.", "return sketch(\"profile\", concentric(\"bore\", \"rim\"));", nullptr},
         {"distance", {"a", "b"}, "mm", "1", "Distance between points, point and line, or two lines",
          "Point-point: straight distance (must be positive; for zero use coincident). Point-line and line-line "
-         "(measured from b's start to line a): signed side, so there are two branches.",
+         "(measured from b's start to line a): two branches, the point on the left of the line seen along its "
+         "direction (branch \"positive\") or on the right (\"negative\").",
          "return sketch(\"profile\", distance(\"base_edge.start\", \"base_edge.end\", \"length\"));", nullptr},
         {"angle", {"line_a", "line_b"}, "deg", "1", "Angle from line a to line b, counter-clockwise",
          "Directed angle from a to b (deg by default, or text such as \"30deg\").",
@@ -175,19 +177,20 @@ void registerConstraintFunctions(Registry& r) {
          "mate_distance_along_axis then.",
          "return mate_coincident(\"peg.base_frame.origin\", \"origin.origin\");", mateSetup},
         {"mate_plane_coincident", {"a_plane", "b_plane"}, nullptr, "3", "Two planes coincide (has two branches)",
-         "The planes coincide; their normals point the same way (candidate A) or are opposed, the planes "
-         "facing each other (B). Planes of a frame: \"frame.xy\", \".xz\", \".yz\".",
+         "The planes coincide; their normals point the same way (branch \"same_normal\") or are opposed, the "
+         "planes facing each other (\"facing\"); choose up front with {branch: ...}. Planes of a frame: \"frame.xy\", \".xz\", \".yz\".",
          "return mate_plane_coincident(\"peg.base_frame.xy\", \"origin.xy\");", mateSetup},
         {"mate_coaxial", {"a_axis", "b_axis"}, nullptr, "4", "Two axes on one line (has two branches)",
-         "The axes lie on one line, pointing the same way (candidate A) or opposite ways (B); give "
-         "{candidate: \"A\"} to add_constraint to choose up front. Leaves the slide "
+         "The axes lie on one line, pointing the same way (branch \"same_direction\") or opposite ways "
+         "(\"opposite_direction\"); choose up front with add_constraint(..., {branch: \"same_direction\"}). Leaves the slide "
          "along and the spin about the axis: both are design DOF until constrained [NOAUTO-2].",
          "return mate_coaxial(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
         {"mate_point_on_line", {"point", "axis"}, nullptr, "2", "A point lies on an axis line",
          "The point lies on the (infinite) line of the axis.",
          "return mate_point_on_line(\"peg.base_frame.origin\", \"origin.z\");", mateSetup},
         {"mate_parallel", {"a", "b"}, nullptr, "2", "Two axes, or two planes, parallel (has two branches)",
-         "Directions parallel: same (candidate A) or opposite (B).",
+         "Directions parallel, two branches: for axes \"same_direction\" or \"opposite_direction\", for planes "
+         "\"same_normal\" or \"opposite_normal\" (choose up front with {branch: ...}).",
          "return mate_parallel(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
         {"mate_point_on_plane", {"point", "plane"}, nullptr, "1", "A point lies on a plane",
          "The point lies in the plane.", "return mate_point_on_plane(\"peg.base_frame.origin\", \"origin.xy\");", mateSetup},
@@ -204,8 +207,8 @@ void registerConstraintFunctions(Registry& r) {
          "return mate_angle_about_axis(\"peg.base_frame.x\", \"origin.x\", \"origin.z\", 0);", mateSetup},
         {"mate_tangent", {"a", "b"}, nullptr, "1", "A surface tangent to a plane or another surface (has two branches)",
          "Surfaces are anchors of type surface: cylinder(axis, r) or sphere(point, r). Cylinder or sphere to plane: "
-         "touching on the normal side or the back side. Two cylinders (parallel axes) or spheres: external or "
-         "internal. Cylinder tangency assumes parallel axes; make them parallel with mate_parallel.",
+         "touching on the normal side (branch \"positive\") or the back side (\"negative\"). Two cylinders "
+         "(parallel axes) or spheres: \"external\" or \"internal\". Cylinder tangency assumes parallel axes; make them parallel with mate_parallel.",
          "return mate_tangent(\"peg.side\", \"origin.xz\");", mateSetup},
         {"mate_symmetric", {"a", "b", "plane"}, nullptr, "3 (points, planes) or 4 (axes)", "b is the mirror image of a about a plane",
          "Places b at the mirror image of a: two points (3 DOF), two planes (3) or two axes (4; as lines, the "
@@ -326,8 +329,10 @@ void registerConstraintFunctions(Registry& r) {
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
                     {"constraint", "ConstraintDescription", "from a builder, wrapped in sketch(...) for sketch constraints", false},
-                    {"options", "{ candidate?: string, affinity?: string, name?: string, doc?: string }",
-                     "candidate: your choice among the candidates of an earlier aborted run; affinity: an "
+                    {"options", "{ candidate?: string, branch?: string, affinity?: string, name?: string, doc?: string }",
+                     "candidate: your choice among the candidates of an earlier aborted run; branch: a branch by "
+                     "name, chosen up front (same_direction / opposite_direction, same_normal / facing / "
+                     "opposite_normal, external / internal, positive / negative); affinity: an "
                      "expression to minimize over the candidates (e.g. \"-tip.centre.y\" keeps the tip high); it is "
                      "not stored", true}},
            .returns = "{ removed: number, design_dof: number, free?: string[], flags?: string[], chosen?: string }",
@@ -379,6 +384,7 @@ void registerConstraintFunctions(Registry& r) {
                eval::Choice ch;
                ch.candidate = field(opts, "candidate");
                ch.affinity = field(opts, "affinity");
+               ch.branch = field(opts, "branch");
                auto out = eval::addConstraint(ctx.project, comp, sketch, k, ch);
                QVariantMap m = outcomeMap(out, comp, true);
                m["name"] = QString::fromStdString(name);
