@@ -57,6 +57,28 @@ namespace {
 // Host object: the only bridge from JavaScript to the engine.
 // ---------------------------------------------------------------------------
 
+std::string jsonOf(const QJSValue& v);
+
+namespace {
+// One line for the trace table, and the full text (capped) for the detail view.
+constexpr size_t kTraceFullCap = 20000;
+std::string capped(std::string s) {
+    if (s.size() > kTraceFullCap) s = s.substr(0, kTraceFullCap) + "\n... (truncated)";
+    return s;
+}
+std::string oneLine(const QJSValue& v) {
+    if (v.isUndefined()) return "";
+    if (v.isString()) return v.toString().toStdString();
+    QJsonValue j = QJsonValue::fromVariant(v.toVariant());
+    std::string s;
+    if (j.isObject()) s = QJsonDocument(j.toObject()).toJson(QJsonDocument::Compact).toStdString();
+    else if (j.isArray()) s = QJsonDocument(j.toArray()).toJson(QJsonDocument::Compact).toStdString();
+    else s = v.toString().toStdString();
+    if (s.size() > 300) s = s.substr(0, 297) + "...";
+    return s;
+}
+} // namespace
+
 class Host : public QObject {
     Q_OBJECT
 public:
@@ -77,18 +99,27 @@ public:
         int n = args.property("length").toInt();
         for (int i = 0; i < n; ++i) a.push_back(args.property(quint32(i)));
         ctx->currentFunction = def->name;
-        TraceEntry t{def->name, api::summarizeArgs(a), {}, false};
+        TraceEntry t{def->name, api::summarizeArgs(a), {}, false, {}, {}};
+        {
+            std::string full;
+            for (size_t i = 0; i < a.size(); ++i) {
+                std::string one = jsonOf(a[i]);
+                if (a[i].isString()) one = "\"" + one + "\"";
+                full += (i ? ",\n" : "") + one;
+            }
+            t.argsFull = capped(full);
+        }
         try {
             QJSValue r = def->impl(*ctx, a);
-            if (r.isString()) t.result = r.toString().left(120).toStdString();
-            else if (r.isObject()) t.result = "{...}";
-            else t.result = r.toString().toStdString();
+            t.result = oneLine(r);
+            t.resultFull = capped(jsonOf(r));
             ctx->trace.push_back(t);
             return r;
         } catch (const Rejection& r) {
             ctx->failure = r.problem;
             t.failed = true;
             t.result = r.problem.message;
+            t.resultFull = r.problem.text();
             ctx->trace.push_back(t);
             ctx->engine->throwError(QJSValue::GenericError, QString::fromStdString("rejected: " + r.problem.message));
         } catch (const eval::ProposalAbort& p) {

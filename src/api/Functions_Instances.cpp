@@ -16,6 +16,7 @@
 #include <Eigen/Geometry>
 #include <QJSValueIterator>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 
 namespace rc::api {
@@ -551,8 +552,9 @@ void registerInstanceFunctions(Registry& r) {
                           "\"instance/layer\"; each can be recoloured, drawn as contour only, on top of everything, "
                           "transparent, highlighted or hidden [RV-3]. `section` cuts away everything on the normal "
                           "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
-                          "are drawn and listed with the distance parallel to the image and the true 3D distance, so "
-                          "foreshortening is never misread [RV-6]. Reference instances and construction layers are "
+                          "are drawn with only their label (A, B, ... unless you name them); their numbers are in "
+                          "the reply: the true 3D distance and the distance as drawn in each image, so "
+                          "foreshortening is never misread and no number is hidden by geometry [RV-6]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
@@ -650,8 +652,17 @@ void registerInstanceFunctions(Registry& r) {
                                  {"true_mm", res.rulers[0][i].trueDistance},
                                  {"projected_mm", proj}};
                    table.push_back(m);
-                   img.caption += (img.caption.empty() ? "" : "; ") + res.rulers[0][i].label + ": true " +
-                                  expr::formatNumber(res.rulers[0][i].trueDistance) + " mm";
+                   std::string cap = res.rulers[0][i].label + " = " + expr::formatNumber(res.rulers[0][i].trueDistance) + " mm";
+                   std::string drawn;
+                   for (size_t c = 0; c < res.rulers.size(); ++c)
+                       if (std::fabs(res.rulers[c][i].projected - res.rulers[0][i].trueDistance) > 1e-6 * std::max(1.0, res.rulers[0][i].trueDistance)) {
+                           std::string camName = c < req.cameras.size() ? (req.cameras[c].anchor.empty() ? req.cameras[c].view : "camera " + std::to_string(c + 1)) : "view";
+                           char buf[64];
+                           std::snprintf(buf, sizeof buf, "%.4g", res.rulers[c][i].projected);
+                           drawn += (drawn.empty() ? "" : ", ") + camName + " " + buf + " mm";
+                       }
+                   if (!drawn.empty()) cap += " (as drawn: " + drawn + ")";
+                   img.caption += (img.caption.empty() ? "" : "; ") + cap;
                }
                ctx.rendered.push_back(img);
                QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};

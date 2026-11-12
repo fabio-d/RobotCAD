@@ -8,6 +8,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -76,18 +77,37 @@ void MonitorWindow::showDetails(QListWidgetItem* item) {
         return t;
     };
     tabs->addTab(mono(entry.input), entry.tool == "query" || entry.tool == "edit" ? "Script" : "Arguments");
+    // The trace: one row per function call; the selected row's full arguments
+    // and result appear below.
+    auto* split = new QSplitter(Qt::Vertical);
     auto* trace = new QTreeWidget;
     trace->setHeaderLabels({"Function", "Arguments", "Result"});
     trace->header()->setSectionResizeMode(QHeaderView::Interactive);
-    for (auto& t : entry.trace) {
+    trace->setRootIsDecorated(false);
+    for (size_t i = 0; i < entry.trace.size(); ++i) {
+        auto& t = entry.trace[i];
         auto* it = new QTreeWidgetItem({QString::fromStdString(t.function), QString::fromStdString(t.args),
                                          QString::fromStdString(t.result)});
+        it->setData(0, Qt::UserRole, int(i));
         if (t.failed) for (int c = 0; c < 3; ++c) it->setForeground(c, QColor("#B02020"));
         trace->addTopLevelItem(it);
     }
     trace->setColumnWidth(0, 160);
-    trace->setColumnWidth(1, 360);
-    tabs->addTab(trace, QString("Trace (%1)").arg(entry.trace.size()));
+    trace->setColumnWidth(1, 300);
+    auto* detail = mono("Select a call to see its full arguments and result.");
+    auto traceCopy = entry.trace;
+    connect(trace, &QTreeWidget::currentItemChanged, detail, [detail, traceCopy](QTreeWidgetItem* cur) {
+        if (!cur) return;
+        auto& t = traceCopy[size_t(cur->data(0, Qt::UserRole).toInt())];
+        std::string text = t.function + "(\n" + (t.argsFull.empty() ? t.args : t.argsFull) + "\n)\n\n" +
+                           (t.failed ? "Failed:\n" : "Result:\n") + (t.resultFull.empty() ? t.result : t.resultFull);
+        detail->setPlainText(QString::fromStdString(text));
+    });
+    split->addWidget(trace);
+    split->addWidget(detail);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 1);
+    tabs->addTab(split, QString("Trace (%1)").arg(entry.trace.size()));
     tabs->addTab(mono(entry.reply.text), "Reply");
     if (!entry.reply.images.empty()) {
         auto* area = new QScrollArea;

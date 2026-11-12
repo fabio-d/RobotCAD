@@ -28,8 +28,10 @@ struct Image {
 struct TraceEntry {
     std::string function;
     std::string args;       // compact JSON, truncated
-    std::string result;     // short summary or error
+    std::string result;     // one line: compact JSON (truncated) or the error
     bool failed = false;
+    std::string argsFull;   // the arguments as indented JSON (capped), for the monitor's detail view
+    std::string resultFull; // the whole result as indented JSON (capped), or the error
 };
 
 // Caps on images per call and on their resolution [REP-7].

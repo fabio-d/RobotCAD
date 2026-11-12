@@ -215,9 +215,9 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         p.setBrush(r.colour);
         p.drawEllipse(a, 3, 3);
         p.drawEllipse(b, 3, 3);
-        QString text = QString::fromStdString(r.label) + ": " + fmt(r.projected) + " mm";
-        if (std::fabs(r.projected - r.trueDistance) > 1e-6 * std::max(1.0, r.trueDistance))
-            text += " (true " + fmt(r.trueDistance) + ")";
+        // Only the ruler's name: its numbers are in the reply's table, where no
+        // geometry can hide them [RV-6, RV-8].
+        QString text = QString::fromStdString(r.label);
         QPointF mid = (a + b) / 2 + QPointF(6, -6);
         QRectF box = p.fontMetrics().boundingRect(text);
         box.moveBottomLeft(mid);
