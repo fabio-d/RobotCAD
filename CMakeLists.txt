@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.24)
+project(RobotCAD VERSION 0.1.0 LANGUAGES CXX)
+
+# RobotCAD is licensed under the GNU GPL, version 3 (see LICENSE).
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Qml HttpServer Concurrent OpenGL OpenGLWidgets Test)
+find_package(OpenCASCADE REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(BISON 3.8 REQUIRED)
+find_package(FLEX 2.6 REQUIRED)
+
+# ---------------------------------------------------------------------------
+# Expression language: flex + bison (C++ skeleton)
+# ---------------------------------------------------------------------------
+set(GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${GEN_DIR}/expr)
+bison_target(ExprParser src/expr/Parser.yy ${GEN_DIR}/expr/Parser.cpp
+             DEFINES_FILE ${GEN_DIR}/expr/Parser.hpp
+             COMPILE_FLAGS "-Wall -Wno-other")
+flex_target(ExprLexer src/expr/Lexer.l ${GEN_DIR}/expr/Lexer.cpp)
+add_flex_bison_dependency(ExprLexer ExprParser)
+
+# ---------------------------------------------------------------------------
+# Engine: everything that is not the GUI. Tests link against it.
+# ---------------------------------------------------------------------------
+file(GLOB ENGINE_SOURCES CONFIGURE_DEPENDS
+  src/core/*.cpp src/core/*.h
+  src/io/*.cpp src/io/*.h
+  src/expr/*.cpp src/expr/*.h
+  src/solver/*.cpp src/solver/*.h
+  src/eval/*.cpp src/eval/*.h
+  src/geom/*.cpp src/geom/*.h
+  src/script/*.cpp src/script/*.h
+  src/api/*.cpp src/api/*.h
+  src/mcp/*.cpp src/mcp/*.h)
+
+add_library(robotcad_engine STATIC
+  ${ENGINE_SOURCES}
+  ${BISON_ExprParser_OUTPUTS}
+  ${FLEX_ExprLexer_OUTPUTS}
+  src/docs/docs.qrc)
+target_include_directories(robotcad_engine PUBLIC src ${GEN_DIR})
+target_include_directories(robotcad_engine SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
+target_link_libraries(robotcad_engine PUBLIC
+  Qt6::Core Qt6::Gui Qt6::Qml Qt6::HttpServer Qt6::Concurrent
+  Eigen3::Eigen
+  TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing)
+target_compile_options(robotcad_engine PRIVATE -Wall -Wextra -Wno-unused-parameter)
+set_source_files_properties(${FLEX_ExprLexer_OUTPUTS} PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-function")
+
+# ---------------------------------------------------------------------------
+# [API-3] The build fails if any registered function lacks a description or
+# an example. api_lint walks the registry and returns non-zero on a gap.
+# ---------------------------------------------------------------------------
+add_executable(api_lint tools/api_lint.cpp)
+target_link_libraries(api_lint PRIVATE robotcad_engine)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api_lint.stamp
+  COMMAND api_lint
+  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/api_lint.stamp
+  DEPENDS api_lint
+  COMMENT "Checking that every API function has a description and an example")
+add_custom_target(api_lint_check ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/api_lint.stamp)
+
+# ---------------------------------------------------------------------------
+# The GUI application. The MCP server lives inside it ([MCP-1]).
+# ---------------------------------------------------------------------------
+file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
+add_executable(robotcad ${APP_SOURCES})
+target_link_libraries(robotcad PRIVATE robotcad_engine Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+add_dependencies(robotcad api_lint_check)
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+enable_testing()
+file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*/*.cpp)
+foreach(src ${TEST_SOURCES})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(${name} ${src})
+  target_link_libraries(${name} PRIVATE robotcad_engine Qt6::Test)
+  target_compile_definitions(${name} PRIVATE ROBOTCAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endforeach()
