@@ -1,0 +1,854 @@
+// Component functions: create, copy, delete, text, parameters, dimensions,
+// layers, anchors, exposure, removal, outline, resolved values.
+#include "api/Common.h"
+#include "api/References.h"
+#include "eval/Anchors.h"
+#include "eval/Validate.h"
+#include "expr/Ast.h"
+#include "expr/Units.h"
+#include "io/ProjectIO.h"
+
+namespace rc::api {
+
+namespace {
+
+std::string displayUnitFor(const eval::ComponentSystem& cs, const solver::Unknown& u) {
+    if (u.role == solver::UnknownRole::Dimension)
+        if (auto d = cs.component().dimension(u.path)) return d->unit;
+    return u.angle ? "deg" : "mm";
+}
+
+double toUnit(double internal, const std::string& unit) {
+    auto u = expr::parseUnitSpec(unit);
+    return internal / (u ? u->factor : 1.0);
+}
+
+QVariantMap memberMap(const MemberBase& m) {
+    QVariantMap v;
+    v["name"] = QString::fromStdString(m.name);
+    if (!m.doc.empty()) v["doc"] = QString::fromStdString(m.doc);
+    if (!m.requires_.empty()) v["requires"] = QString::fromStdString(m.requires_);
+    if (!m.notes.empty()) v["notes"] = toVariant(m.notes);
+    return v;
+}
+
+std::string exposedAs(const Component& c, const std::string& kind, const std::string& member) {
+    std::string s;
+    for (auto& e : c.exposures)
+        if (e.kind == kind && e.member == member) s += (s.empty() ? "" : ", ") + e.as;
+    return s;
+}
+
+void requireMemberExists(script::CallContext& ctx, const Component& c, const std::string& kind, const std::string& name) {
+    bool ok = (kind == "dimension" && c.dimension(name)) || (kind == "anchor" && c.anchor(name)) ||
+              (kind == "layer" && c.layer(name));
+    if (!ok) {
+        std::vector<std::string> names;
+        if (kind == "dimension") for (auto& d : c.dimensions) names.push_back(d.name);
+        if (kind == "anchor") for (auto& d : c.anchors) names.push_back(d.name);
+        if (kind == "layer") for (auto& d : c.layers) names.push_back(d.name);
+        std::string m = ctx.currentFunction + ": " + q(c.qualifiedName) + " has no " + kind + " " + q(name);
+        if (name.find('.') != std::string::npos)
+            m += "; exposing a child instance's member needs instances, which arrive in milestone 2";
+        auto sug = expr::suggestNames(name, names);
+        if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+        throw reject("unknown_member", m, {}, "anchors");
+    }
+}
+
+Impl exposeImpl(const std::string& kind) {
+    return [kind](script::CallContext& ctx, const Args& a) {
+        std::string comp = argString(ctx, a, 0, "component");
+        std::string member = argString(ctx, a, 1, "member");
+        QJSValue opts = argObject(ctx, a, 2, "options");
+        Component& c = ctx.editComponent(comp);
+        requireMemberExists(ctx, c, kind, member);
+        Exposure e;
+        e.kind = kind;
+        e.member = member;
+        e.as = field(opts, "as").value_or(member);
+        e.requires_ = field(opts, "requires").value_or("");
+        requireIdentifier(ctx, e.as, "a public name");
+        for (auto& x : c.exposures)
+            if (x.kind == kind && x.as == e.as)
+                throw reject("duplicate_name", ctx.currentFunction + ": " + q(comp) + " already exposes a " + kind + " as " + q(e.as),
+                             "choose another public name", "anchors");
+        c.exposures.push_back(e);
+        c.sortMembers();
+        return reply(ctx, {{"ok", true}, {"exposed_as", QString::fromStdString(e.as)}});
+    };
+}
+
+} // namespace
+
+void registerComponentFunctions(Registry& r) {
+    r.add({.name = "create_component",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"name", "string", "qualified name, e.g. \"shapes::Cylinder\"; folders are created as needed", false},
+                    {"doc", "string", "what it is; where its origin is and which way its axes point", false}},
+           .returns = "{ ok: true }",
+           .summary = "Create an empty Component (a reusable definition, like a class)",
+           .description = "Creates a new, empty Component. A Component is a definition, not a physical part: it may "
+                          "hold geometry, other Components' instances, or both. Its doc must say where its origin is "
+                          "and which way its axes point.",
+           .reply = "{ ok: true }.",
+           .errors = {"name already used", "invalid qualified name", "missing doc"},
+           .guides = {"glossary", "sketches"},
+           .example = "create_component(\"shapes::Plate\", \"Flat plate. Origin at a bottom corner, Z up.\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string qn = argString(ctx, a, 0, "name");
+               std::string doc = argString(ctx, a, 1, "doc");
+               if (!isValidQualifiedName(qn))
+                   throw reject("invalid_name", "create_component: " + q(qn) + " is not a valid qualified name", {}, "glossary");
+               if (ctx.project.elementExists(qn))
+                   throw reject("duplicate_name", "create_component: an element named " + q(qn) + " already exists", {}, "glossary");
+               requireDoc(ctx, doc, "a Component");
+               Component& c = ctx.project.editComponent(qn);
+               c.qualifiedName = qn;
+               c.doc = doc;
+               ctx.touched.insert(qn);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "copy_component",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"from", "string", "qualified name of the Component to copy", false},
+                    {"to", "string", "qualified name of the new Component", false}},
+           .returns = "{ ok: true }",
+           .summary = "Copy a Component under a new name (how variants are made)",
+           .description = "Copies a Component definition and its resolved values. There is no version pinning; a "
+                          "variant is a copy under a new name.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component", "name already used"},
+           .guides = {"glossary"},
+           .example = "copy_component(\"Main\", \"MainVariant\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string from = argString(ctx, a, 0, "from");
+               std::string to = argString(ctx, a, 1, "to");
+               Component copy = ctx.component(from);
+               if (!isValidQualifiedName(to) || ctx.project.elementExists(to))
+                   throw reject("duplicate_name", "copy_component: " + q(to) + " is not a free, valid qualified name", {}, "glossary");
+               copy.qualifiedName = to;
+               ctx.project.components[to] = std::make_shared<Component>(copy);
+               ctx.project.editResolved(to) = ctx.project.resolvedFor(from);
+               ctx.touched.insert(to);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "delete_component",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"name", "string", "qualified name of the Component", false}},
+           .returns = "{ ok: true }",
+           .summary = "Delete a Component",
+           .description = "Deletes a Component and its resolved values. Refused while another Component uses it "
+                          "(instances arrive in milestone 2).",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component"},
+           .guides = {"glossary"},
+           .setup = "create_component(\"Scratch\", \"Temporary test Component\");",
+           .example = "delete_component(\"Scratch\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string qn = argString(ctx, a, 0, "name");
+               ctx.component(qn);
+               ctx.project.components.erase(qn);
+               ctx.project.resolved.erase(qn);
+               ctx.touched.insert(qn);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "get_component_text",
+           .category = "components",
+           .readOnly = true,
+           .args = {{"name", "string", "qualified name of the Component", false}},
+           .returns = "string",
+           .summary = "The XML of a Component",
+           .description = "Returns the Component's definition exactly as it is saved (design intent; resolved values "
+                          "are in a separate sidecar file).",
+           .reply = "the XML text.",
+           .errors = {"unknown Component"},
+           .guides = {"scripts"},
+           .example = "return get_component_text(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               return QJSValue(QString::fromStdString(io::componentToXml(ctx.component(argString(ctx, a, 0, "name")))));
+           }});
+
+    r.add({.name = "apply_component_text",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"name", "string", "qualified name of the Component (created if it does not exist)", false},
+                    {"xml", "string", "the whole definition, as get_component_text returns it", false}},
+           .returns = "{ ok: true, design_dof: number }",
+           .summary = "Replace a whole Component definition from XML (bulk route)",
+           .description = "Replaces the whole definition in one call [SCR-12]: the efficient route for bulk geometry "
+                          "such as many gear teeth. Stored resolved values are kept for unknowns that still exist. "
+                          "Unlike add_constraint, constraints arriving this way are not offered as candidates: each "
+                          "solves to the branch nearest its starting values. The final validation of the script "
+                          "still rejects redundant constraints, non-convergence and invalid geometry.",
+           .reply = "{ ok: true, design_dof: design DOF after solving }.",
+           .errors = {"XML problems (file, line, element, reason)", "name in the XML differs from `name`"},
+           .guides = {"scripts", "constraints"},
+           .example = "apply_component_text(\"Main\", get_component_text(\"Main\"));",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string qn = argString(ctx, a, 0, "name");
+               std::string xml = argString(ctx, a, 1, "xml");
+               std::vector<Problem> problems;
+               auto c = io::componentFromXml(xml, "(apply_component_text)", problems);
+               if (!c) {
+                   std::string m = "apply_component_text: the XML is invalid:";
+                   for (auto& p : problems) m += "\n  line " + std::to_string(p.line) + ": " + p.message;
+                   throw reject("invalid_xml", m, "start from get_component_text and change it", "scripts");
+               }
+               if (c->qualifiedName != qn)
+                   throw reject("name_mismatch", "apply_component_text: the XML declares " + q(c->qualifiedName) + ", not " + q(qn),
+                                {}, "scripts");
+               ctx.project.components[qn] = std::make_shared<Component>(*c);
+               ctx.touched.insert(qn);
+               auto out = eval::resolveComponent(ctx.project, qn);
+               return reply(ctx, {{"ok", true}, {"design_dof", out.dof.designDof}});
+           }});
+
+    r.add({.name = "declare_parameter",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "parameter name", false},
+                    {"type", "\"number\" | \"boolean\" | \"enum\" | \"enum_set\"", "the parameter's type", false},
+                    {"default", "string | number | boolean", "default: an expression over other parameters (numbers "
+                                                             "need a unit, e.g. \"4mm\"), true/false, an enum value, "
+                                                             "or a comma list for enum_set", false},
+                    {"doc", "string", "what it controls", false},
+                    {"options", "{ unit?: string, values?: string[], requires?: string }", "unit of a number; allowed "
+                                                                                             "values of an enum", true}},
+           .returns = "{ ok: true }",
+           .summary = "Declare a parameter (a template value bound at instantiation)",
+           .description = "A parameter is fixed before solving and flows down from the parent [PAR-*]. Anything that "
+                          "changes structure (whether a member exists) must be a parameter. A parameter may depend "
+                          "only on other parameters, never on a dimension [EVAL-2]. A Component with parameters is "
+                          "a Template Component.",
+           .reply = "{ ok: true }.",
+           .errors = {"duplicate name", "default depends on a dimension", "unit mismatch", "unknown enum value"},
+           .guides = {"expressions", "glossary"},
+           .example = "declare_parameter(\"Main\", \"hole_count\", \"number\", \"4\", \"Number of mounting holes\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string type = argString(ctx, a, 2, "type");
+               if (a.size() < 4) throw badArgument(ctx, "argument `default` is missing");
+               std::string def = a[3].isBool() ? (a[3].toBool() ? "true" : "false")
+                                               : a[3].isNumber() ? expr::formatNumber(a[3].toNumber())
+                                                                 : a[3].toString().toStdString();
+               std::string doc = argString(ctx, a, 4, "doc");
+               QJSValue opts = argObject(ctx, a, 5, "options");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "a parameter");
+               requireUnique(ctx, c.parameters, name, "parameter", comp);
+               if (c.dimension(name)) throw reject("duplicate_name", "declare_parameter: " + q(name) + " is already a dimension", {}, "glossary");
+               requireDoc(ctx, doc, "a parameter");
+               if (type != "number" && type != "boolean" && type != "enum" && type != "enum_set")
+                   throw badArgument(ctx, "type must be number, boolean, enum or enum_set");
+               Parameter p;
+               p.name = name;
+               p.type = type;
+               p.defaultText = def;
+               p.doc = doc;
+               p.unit = field(opts, "unit").value_or("");
+               p.values = stringListField(ctx, opts, "values");
+               p.requires_ = field(opts, "requires").value_or("");
+               if (!p.unit.empty() && !expr::parseUnitSpec(p.unit)) throw badArgument(ctx, "unknown unit " + q(p.unit));
+               if ((type == "enum" || type == "enum_set") && p.values.empty())
+                   throw badArgument(ctx, "an enum needs options.values");
+               insertSorted(c.parameters, p);
+               eval::bindParameters(c);   // cheap check: rejects bad defaults now, at the right line [SCR-4]
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "declare_dimension",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "dimension name", false},
+                    {"unit", "string", "\"mm\", \"deg\", \"mm^2\", ...", false},
+                    {"default", "number", "required default value, in `unit` [DIM-1]", false},
+                    {"doc", "string", "what it measures, from where to where", false},
+                    {"options", "{ requires?: string }", "optional `requires` condition over parameters", true}},
+           .returns = "{ ok: true }",
+           .summary = "Declare a dimension (a value with a unit, determined by solving)",
+           .description = "A dimension is an unknown of the solver with a required default, so the Component can be "
+                          "evaluated and rendered at any time [DIM-2]. If nothing constrains it, it keeps its current "
+                          "value and is reported as a design DOF [DIM-3].",
+           .reply = "{ ok: true }.",
+           .errors = {"duplicate name", "unknown unit", "missing doc"},
+           .guides = {"constraints", "expressions"},
+           .example = "declare_dimension(\"Main\", \"wall\", \"mm\", 2, \"Wall thickness of the enclosure\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string unit = argString(ctx, a, 2, "unit");
+               double def = argNumber(ctx, a, 3, "default");
+               std::string doc = argString(ctx, a, 4, "doc");
+               QJSValue opts = argObject(ctx, a, 5, "options");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "a dimension");
+               requireUnique(ctx, c.dimensions, name, "dimension", comp);
+               if (c.parameter(name)) throw reject("duplicate_name", "declare_dimension: " + q(name) + " is already a parameter", {}, "glossary");
+               requireDoc(ctx, doc, "a dimension");
+               auto u = expr::parseUnitSpec(unit);
+               if (!u) throw badArgument(ctx, "unknown unit " + q(unit) + "; known: " + expr::knownUnitsText());
+               Dimension d;
+               d.name = name;
+               d.unit = unit;
+               d.defaultValue = def * u->factor;
+               d.doc = doc;
+               d.requires_ = field(opts, "requires").value_or("");
+               insertSorted(c.dimensions, d);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_dimension_default",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "dimension name", false},
+                    {"value", "number", "new default, in the dimension's unit", false}},
+           .returns = "{ ok: true }",
+           .summary = "Change a dimension's default (not its current value)",
+           .description = "Changes the default, which is used when no resolved value is stored. It does not move the "
+                          "current value of the dimension; use set_start_value to move a free dimension, or a "
+                          "constraint to determine it.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown dimension"},
+           .guides = {"constraints"},
+           .setup = "declare_dimension(\"Main\", \"wall\", \"mm\", 2, \"Wall thickness\");",
+           .example = "set_dimension_default(\"Main\", \"wall\", 2.5);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               double v = argNumber(ctx, a, 2, "value");
+               Component& c = ctx.editComponent(comp);
+               Dimension* d = c.dimension(name);
+               if (!d) throw reject("unknown_member", "set_dimension_default: " + q(comp) + " has no dimension " + q(name), {}, "constraints");
+               auto u = expr::parseUnitSpec(d->unit);
+               d->defaultValue = v * (u ? u->factor : 1.0);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_start_value",
+           .category = "constraints",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"path", "string", "a free unknown: a dimension name or a sketch value such as "
+                                       "\"profile.tip.centre.x\" (get_resolved_values lists them)", false},
+                    {"value", "number | string", "new value: dimensions in their unit, sketch lengths in mm, angles "
+                                                 "in deg; or text with a unit such as \"12mm\"", false},
+                    {"options", "{ candidate?: string }", "confirmation, if the move needs one", true}},
+           .returns = "{ ok: true, design_dof: number }",
+           .summary = "Move a free element, the model's equivalent of dragging",
+           .description = "Moves a free dimension or sketch value and re-solves with it held, then stores the result "
+                          "[START-4]. Only stored values change, never constraints. Use it to set the value of a "
+                          "free dimension, to bring geometry near the intended branch before adding a constraint, or "
+                          "to help a solve that did not converge. Determined values cannot be moved.",
+           .reply = "{ ok: true, design_dof: design DOF afterwards }.",
+           .errors = {"unknown path (with did-you-mean)", "the value is determined by constraints",
+                      "no solution found", "proposal: the move flipped a loop or moved another free dimension"},
+           .guides = {"constraints", "ambiguity"},
+           .setup = "declare_dimension(\"Main\", \"wall\", \"mm\", 2, \"Wall thickness\");",
+           .example = "return set_start_value(\"Main\", \"wall\", 3);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string path = argString(ctx, a, 1, "path");
+               if (a.size() < 3) throw badArgument(ctx, "argument `value` is missing");
+               QJSValue opts = argObject(ctx, a, 3, "options");
+               const Component& c = ctx.component(comp);
+               ctx.touched.insert(comp);
+               std::string unit = "mm";
+               if (auto d = c.dimension(path)) unit = d->unit;
+               else if (path.find("angle") != std::string::npos) unit = "deg";
+               double v = numberIn(ctx, a[2], unit, "value");
+               eval::Choice ch;
+               ch.candidate = field(opts, "candidate");
+               auto out = eval::moveUnknown(ctx.project, comp, path, v, ch);
+               return reply(ctx, {{"ok", true}, {"design_dof", out.dof.designDof}});
+           }});
+
+    r.add({.name = "declare_layer",
+           .category = "layers",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "layer name", false},
+                    {"kind", "\"material\" | \"construction\"", "material: real parts; construction: never in the "
+                                                                "product", false},
+                    {"material_or_options", "string | { role: \"operand\" | \"keep_out\" }",
+                     "material layers: the material's qualified name; construction layers: { role }", false},
+                    {"doc", "string", "what the layer holds", false}},
+           .returns = "{ ok: true }",
+           .summary = "Declare a material or construction layer",
+           .description = "A layer is a named set of bodies in a Component [LAY-*]. Geometry added to the same layer "
+                          "fuses; different layers never fuse. A material layer's bodies are parts made of its "
+                          "material. A construction layer holds operands (for modifiers, milestone 3) or keep-out "
+                          "volumes, and never appears in the product.",
+           .reply = "{ ok: true }.",
+           .errors = {"duplicate name", "unknown material", "invalid kind or role"},
+           .guides = {"layers"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA filament\");",
+           .example = "declare_layer(\"Main\", \"body\", \"material\", \"materials::PLA\", \"The printed body\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string kind = argString(ctx, a, 2, "kind");
+               std::string doc = argString(ctx, a, 4, "doc");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "a layer");
+               requireUnique(ctx, c.layers, name, "layer", comp);
+               requireDoc(ctx, doc, "a layer");
+               Layer l;
+               l.name = name;
+               l.kind = kind;
+               l.doc = doc;
+               if (kind == "material") {
+                   l.material = argString(ctx, a, 3, "material");
+                   if (!ctx.project.material(l.material)) {
+                       std::vector<std::string> names;
+                       for (auto& [k, m] : ctx.project.materials) names.push_back(k);
+                       std::string m = "declare_layer: there is no material " + q(l.material);
+                       auto sug = expr::suggestNames(l.material, names);
+                       if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+                       throw reject("unknown_material", m, "create it with create_material", "layers");
+                   }
+               } else if (kind == "construction") {
+                   QJSValue o = argObject(ctx, a, 3, "options", false);
+                   l.role = field(o, "role").value_or("");
+                   if (l.role != "operand" && l.role != "keep_out")
+                       throw badArgument(ctx, "a construction layer needs { role: \"operand\" } or { role: \"keep_out\" }");
+               } else throw badArgument(ctx, "kind must be \"material\" or \"construction\"");
+               insertSorted(c.layers, l);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_material",
+           .category = "layers",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"layer", "string", "a material layer", false},
+                    {"material", "string", "qualified name of a material", false}},
+           .returns = "{ ok: true }",
+           .summary = "Change the material of a material layer",
+           .description = "Changes which material a material layer refers to.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown layer or material", "construction layers have no material"},
+           .guides = {"layers"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\ncreate_material(\"materials::ABS\", \"#404040\", \"ABS\");\n"
+                    "declare_layer(\"Main\", \"body\", \"material\", \"materials::PLA\", \"The printed body\");",
+           .example = "set_material(\"Main\", \"body\", \"materials::ABS\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string layer = argString(ctx, a, 1, "layer");
+               std::string mat = argString(ctx, a, 2, "material");
+               Component& c = ctx.editComponent(comp);
+               Layer* l = nullptr;
+               for (auto& x : c.layers)
+                   if (x.name == layer) l = &x;
+               if (!l) throw reject("unknown_member", "set_material: " + q(comp) + " has no layer " + q(layer), {}, "layers");
+               if (l->kind != "material") throw reject("not_material_layer", "set_material: " + q(layer) + " is a construction layer", {}, "layers");
+               if (!ctx.project.material(mat)) throw reject("unknown_material", "set_material: there is no material " + q(mat), {}, "layers");
+               l->material = mat;
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "analytic",
+           .category = "anchors",
+           .readOnly = true,
+           .args = {{"definition", "string", "an anchor expression (guide \"anchors\"), e.g. \"offset(origin.xy, wall)\"", false}},
+           .returns = "{ analytic: string }",
+           .summary = "Build an analytic anchor definition for declare_anchor",
+           .description = "Wraps an anchor expression. Analytic anchors are computed from dimensions and sketch "
+                          "entities, never from the built solid, so they survive when faces fuse away [ANC-2].",
+           .reply = "{ analytic: the definition text }.",
+           .errors = {},
+           .guides = {"anchors"},
+           .example = "return analytic(\"translate(origin, 0mm, 0mm, 10mm)\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               return reply(ctx, {{"analytic", QString::fromStdString(argString(ctx, a, 0, "definition"))}});
+           }});
+
+    r.add({.name = "declare_anchor",
+           .category = "anchors",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "anchor name: say what and where (\"top_frame\", \"mount_hole_a_axis\")", false},
+                    {"type", "\"point\" | \"axis\" | \"plane\" | \"frame\"", "the anchor's type", false},
+                    {"definition", "string | { analytic: string }", "anchor expression (guide \"anchors\")", false},
+                    {"doc", "string", "what it is for, which way it points", false},
+                    {"options", "{ requires?: string }", "optional `requires` condition", true}},
+           .returns = "{ ok: true, origin: number[3], direction?: number[3] }",
+           .summary = "Declare a named geometric reference (anchor)",
+           .description = "An anchor is a named point, axis, plane or frame used for referencing [ANC-*]. It is NOT a "
+                          "Bezier control point. Components that should be attachable expose frames (milestone 2). "
+                          "A Component with rotational symmetry must expose a frame or reference direction, not only "
+                          "its axis [ANC-7].",
+           .reply = "{ ok: true, origin: [x, y, z] in mm, direction: the axis direction or plane normal (axes and "
+                    "planes only) } at the current values.",
+           .errors = {"duplicate name", "unknown anchor in the definition (did you mean)", "definition gives a "
+                                                                                           "different type"},
+           .guides = {"anchors"},
+           .setup = "declare_dimension(\"Main\", \"height\", \"mm\", 20, \"Height of the body\");",
+           .example = "return declare_anchor(\"Main\", \"top_frame\", \"frame\", analytic(\"translate(origin, 0mm, 0mm, height)\"),\n"
+                      "                      \"Centre of the top face, Z up, X is the reference direction\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string type = argString(ctx, a, 2, "type");
+               if (a.size() < 4) throw badArgument(ctx, "argument `definition` is missing");
+               std::string def = a[3].isString() ? a[3].toString().toStdString() : field(a[3], "analytic").value_or("");
+               if (def.empty()) throw badArgument(ctx, "`definition` must be a string or analytic(\"...\")");
+               std::string doc = argString(ctx, a, 4, "doc");
+               QJSValue opts = argObject(ctx, a, 5, "options");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "an anchor");
+               requireUnique(ctx, c.anchors, name, "anchor", comp);
+               requireDoc(ctx, doc, "an anchor");
+               if (type == "curve" || type == "surface")
+                   throw reject("not_implemented", "declare_anchor: " + type + " anchors arrive with 3D mates (milestone 2)", {}, "anchors");
+               if (type != "point" && type != "axis" && type != "plane" && type != "frame")
+                   throw badArgument(ctx, "type must be point, axis, plane or frame");
+               Anchor an;
+               an.name = name;
+               an.type = type;
+               an.definition = def;
+               an.doc = doc;
+               an.requires_ = field(opts, "requires").value_or("");
+               insertSorted(c.anchors, an);
+               eval::ComponentSystem cs(ctx.project, *ctx.project.component(comp), ctx.project.resolvedFor(comp));
+               eval::AnchorEvaluator ae(cs);
+               auto pl = ae.anchor(name);
+               QVariantMap m{{"ok", true}, {"origin", QVariantList{pl.origin.x(), pl.origin.y(), pl.origin.z()}}};
+               if (type == "axis" || type == "plane") m["direction"] = QVariantList{pl.z.x(), pl.z.y(), pl.z.z()};
+               return reply(ctx, m);
+           }});
+
+    r.add({.name = "list_anchors",
+           .category = "anchors",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false}},
+           .returns = "{ name, type, definition, doc, origin, x?, y?, z? }[]",
+           .summary = "Anchors of a Component, evaluated at the current values",
+           .description = "Lists the declared anchors with their definitions and current placement. The implicit "
+                          "`origin` frame and its planes (origin.xy, origin.xz, origin.yz) and axes (origin.x, "
+                          "origin.y, origin.z) always exist and are not listed.",
+           .reply = "array of { name, type, definition, doc, origin: [x,y,z] mm, x, y, z: unit vectors of the frame "
+                    "(for an axis z is the direction, for a plane z is the normal) }.",
+           .errors = {"unknown Component", "an anchor that cannot be evaluated (named)"},
+           .guides = {"anchors"},
+           .example = "return list_anchors(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               const Component& c = ctx.component(comp);
+               eval::ComponentSystem cs(ctx.project, c, ctx.project.resolvedFor(comp));
+               eval::AnchorEvaluator ae(cs);
+               QVariantList out;
+               auto vec = [](const Eigen::Vector3d& v) { return QVariantList{v.x(), v.y(), v.z()}; };
+               for (auto& an : c.anchors) {
+                   QVariantMap m = memberMap(an);
+                   m["type"] = QString::fromStdString(an.type);
+                   m["definition"] = QString::fromStdString(an.definition);
+                   auto pl = ae.anchor(an.name);
+                   m["origin"] = vec(pl.origin);
+                   if (an.type != "point") {
+                       m["x"] = vec(pl.x);
+                       m["y"] = vec(pl.y);
+                       m["z"] = vec(pl.z);
+                   }
+                   auto ex = exposedAs(c, "anchor", an.name);
+                   if (!ex.empty()) m["exposed_as"] = QString::fromStdString(ex);
+                   out.push_back(m);
+               }
+               return ctx.toJS(out);
+           }});
+
+    r.add({.name = "expose_dimension",
+           .category = "exposure",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"member", "string", "the dimension to make public", false},
+                    {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
+           .returns = "{ ok: true, exposed_as: string }",
+           .summary = "Make a dimension public to parents (optionally renamed)",
+           .description = "Nothing is public unless exposed [EXP-1]. A parent can constrain only exposed members. "
+                          "Exposure may rename, is selective, and the same member may be exposed several times "
+                          "[EXP-3..5]. Exposing a child instance's member arrives with instances in milestone 2.",
+           .reply = "{ ok: true, exposed_as: the public name }.",
+           .errors = {"unknown dimension", "public name already used"},
+           .guides = {"anchors", "glossary"},
+           .setup = "declare_dimension(\"Main\", \"radius\", \"mm\", 10, \"Radius of the section\");",
+           .example = "expose_dimension(\"Main\", \"radius\");",
+           .impl = exposeImpl("dimension")});
+
+    r.add({.name = "expose_anchor",
+           .category = "exposure",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"member", "string", "the anchor to make public", false},
+                    {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
+           .returns = "{ ok: true, exposed_as: string }",
+           .summary = "Make an anchor public to parents (optionally renamed)",
+           .description = "Exposes an anchor so that parents can mate to it. The simplest rigid attachment is one "
+                          "fixed mate between two exposed frames [MATE-1] (mates arrive in milestone 2).",
+           .reply = "{ ok: true, exposed_as: the public name }.",
+           .errors = {"unknown anchor", "public name already used"},
+           .guides = {"anchors"},
+           .setup = "declare_anchor(\"Main\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up\");",
+           .example = "expose_anchor(\"Main\", \"base_frame\", {as: \"mount_frame\"});",
+           .impl = exposeImpl("anchor")});
+
+    r.add({.name = "expose_layer",
+           .category = "exposure",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"member", "string", "the layer to make public", false},
+                    {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
+           .returns = "{ ok: true, exposed_as: string }",
+           .summary = "Make a layer public to parents (one Component, several outputs)",
+           .description = "Exposing a construction layer lets a parent reuse it, e.g. to cut matching holes: the "
+                          "\"several outputs\" pattern (guide \"layers\").",
+           .reply = "{ ok: true, exposed_as: the public name }.",
+           .errors = {"unknown layer", "public name already used"},
+           .guides = {"layers"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"body\", \"material\", \"materials::PLA\", \"The printed body\");",
+           .example = "expose_layer(\"Main\", \"body\");",
+           .impl = exposeImpl("layer")});
+
+    r.add({.name = "unexpose",
+           .category = "exposure",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"kind", "\"dimension\" | \"anchor\" | \"layer\"", "kind of exposure", false},
+                    {"public_name", "string", "the name it is exposed as", false}},
+           .returns = "{ ok: true }",
+           .summary = "Remove an exposure",
+           .description = "Makes a member private again (under that public name).",
+           .reply = "{ ok: true }.",
+           .errors = {"no such exposure"},
+           .guides = {"anchors"},
+           .setup = "declare_dimension(\"Main\", \"radius\", \"mm\", 10, \"Radius\");\nexpose_dimension(\"Main\", \"radius\");",
+           .example = "unexpose(\"Main\", \"dimension\", \"radius\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string kind = argString(ctx, a, 1, "kind");
+               std::string as = argString(ctx, a, 2, "public_name");
+               Component& c = ctx.editComponent(comp);
+               auto it = std::find_if(c.exposures.begin(), c.exposures.end(), [&](auto& e) { return e.kind == kind && e.as == as; });
+               if (it == c.exposures.end())
+                   throw reject("unknown_member", "unexpose: " + q(comp) + " does not expose a " + kind + " as " + q(as), {}, "anchors");
+               c.exposures.erase(it);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "remove_member",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, feature, constraint or check", false},
+                    {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
+           .returns = "{ ok: true }",
+           .summary = "Remove a member (refused while anything refers to it)",
+           .description = "Removes one member. Anything that is referenced must exist [REF-1], so removal is refused "
+                          "while other members refer to it; the reply names them. Remove or change those first, in "
+                          "the same script if you like: a script is validated as a whole at its end. Removing a "
+                          "sketch removes its entities and constraints.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown member", "still referenced (the referrers are named)"},
+           .guides = {"constraints", "scripts"},
+           .setup = "declare_dimension(\"Main\", \"spare\", \"mm\", 1, \"Unused\");",
+           .example = "remove_member(\"Main\", \"dimension\", \"spare\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string kind = argString(ctx, a, 1, "kind");
+               std::string name = argString(ctx, a, 2, "name");
+               Component& c = ctx.editComponent(comp);
+               std::string sketch;
+               if (kind == "entity") {
+                   auto dot = name.find('.');
+                   if (dot == std::string::npos) throw badArgument(ctx, "write an entity as \"sketch.entity\"");
+                   sketch = name.substr(0, dot);
+                   name = name.substr(dot + 1);
+               }
+               auto refs = referrers(c, kind, name, sketch);
+               if (!refs.empty()) {
+                   std::string list;
+                   for (auto& r2 : refs) list += (list.empty() ? "" : ", ") + r2;
+                   throw reject("still_referenced",
+                                "remove_member: " + kind + " " + q(name) + " is still referred to by " + list,
+                                "remove or change those first (in the same script if needed)", "constraints", refs);
+               }
+               auto eraseNamed = [&](auto& v) {
+                   auto it = std::find_if(v.begin(), v.end(), [&](auto& m) { return m.name == name; });
+                   if (it == v.end()) return false;
+                   v.erase(it);
+                   return true;
+               };
+               bool done = false;
+               if (kind == "parameter") done = eraseNamed(c.parameters);
+               else if (kind == "dimension") done = eraseNamed(c.dimensions);
+               else if (kind == "anchor") done = eraseNamed(c.anchors);
+               else if (kind == "layer") done = eraseNamed(c.layers);
+               else if (kind == "sketch") done = eraseNamed(c.sketches);
+               else if (kind == "feature") done = eraseNamed(c.features);
+               else if (kind == "check") done = eraseNamed(c.checks);
+               else if (kind == "entity") {
+                   if (auto s = c.sketch(sketch)) done = eraseNamed(s->entities);
+               } else if (kind == "constraint") {
+                   done = eraseNamed(c.constraints);
+                   for (auto& s : c.sketches) done = done || eraseNamed(s.constraints);
+               } else throw badArgument(ctx, "unknown kind " + q(kind));
+               if (!done) throw reject("unknown_member", "remove_member: " + q(comp) + " has no " + kind + " " + q(name), {}, "glossary");
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "get_outline",
+           .category = "components",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ show_hidden?: boolean }", "show private members of child instances (milestone 2)", true}},
+           .returns = "Outline",
+           .summary = "Members of a Component with docs (what the UI outline shows)",
+           .description = "The structure of a Component: parameters, dimensions (with current values), anchors, "
+                          "layers, sketches with their entities and constraints, features, Component-level "
+                          "constraints, checks and exposures. Read this before working on a Component [INSTR-8].",
+           .reply = "{ name, doc, template, notes?, parameters[], dimensions[] (name, unit, value in that unit, "
+                    "default, doc, exposed_as?), anchors[] (name, type, definition, doc), layers[] (name, kind, "
+                    "material or role, doc), sketches[] (name, plane, entities[] (name, kind, construction?, doc?), "
+                    "constraints[] (name, type, refs, value?)), features[] (name, type, sketch, profile, distance, "
+                    "layer), constraints[], checks[] (name, expression, doc), exposures[] (kind, member, as) }.",
+           .errors = {"unknown Component"},
+           .guides = {"glossary"},
+           .example = "return get_outline(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               const Component& c = ctx.component(comp);
+               const auto& rv = ctx.project.resolvedFor(comp);
+               QVariantMap out;
+               out["name"] = QString::fromStdString(c.qualifiedName);
+               out["doc"] = QString::fromStdString(c.doc);
+               out["template"] = c.isTemplate();
+               if (!c.notes.empty()) out["notes"] = toVariant(c.notes);
+               QVariantList params, dims, anchors, layers, sketches, features, cons, checks, exps;
+               for (auto& p : c.parameters) {
+                   auto m = memberMap(p);
+                   m["type"] = QString::fromStdString(p.type);
+                   m["default"] = QString::fromStdString(p.defaultText);
+                   if (!p.unit.empty()) m["unit"] = QString::fromStdString(p.unit);
+                   if (!p.values.empty()) m["values"] = toVariant(p.values);
+                   params.push_back(m);
+               }
+               for (auto& d : c.dimensions) {
+                   auto m = memberMap(d);
+                   m["unit"] = QString::fromStdString(d.unit);
+                   m["default"] = toUnit(d.defaultValue, d.unit);
+                   auto it = rv.values.find(d.name);
+                   m["value"] = toUnit(it == rv.values.end() ? d.defaultValue : it->second, d.unit);
+                   auto ex = exposedAs(c, "dimension", d.name);
+                   if (!ex.empty()) m["exposed_as"] = QString::fromStdString(ex);
+                   dims.push_back(m);
+               }
+               for (auto& an : c.anchors) {
+                   auto m = memberMap(an);
+                   m["type"] = QString::fromStdString(an.type);
+                   m["definition"] = QString::fromStdString(an.definition);
+                   auto ex = exposedAs(c, "anchor", an.name);
+                   if (!ex.empty()) m["exposed_as"] = QString::fromStdString(ex);
+                   anchors.push_back(m);
+               }
+               for (auto& l : c.layers) {
+                   auto m = memberMap(l);
+                   m["kind"] = QString::fromStdString(l.kind);
+                   if (!l.material.empty()) m["material"] = QString::fromStdString(l.material);
+                   if (!l.role.empty()) m["role"] = QString::fromStdString(l.role);
+                   layers.push_back(m);
+               }
+               auto conMap = [](const Constraint& k) {
+                   auto m = memberMap(k);
+                   m["type"] = QString::fromStdString(k.type);
+                   if (!k.refs.empty()) m["refs"] = toVariant(k.refs);
+                   if (!k.value.empty()) m["value"] = QString::fromStdString(k.value);
+                   return m;
+               };
+               for (auto& s : c.sketches) {
+                   auto m = memberMap(s);
+                   m["plane"] = QString::fromStdString(s.plane);
+                   QVariantList ents, scons;
+                   for (auto& e : s.entities) {
+                       auto em = memberMap(e);
+                       em["kind"] = entityKindName(e.kind);
+                       if (e.construction) em["construction"] = true;
+                       ents.push_back(em);
+                   }
+                   for (auto& k : s.constraints) scons.push_back(conMap(k));
+                   m["entities"] = ents;
+                   m["constraints"] = scons;
+                   sketches.push_back(m);
+               }
+               for (auto& f : c.features) {
+                   auto m = memberMap(f);
+                   m["type"] = QString::fromStdString(f.type);
+                   m["sketch"] = QString::fromStdString(f.sketch);
+                   if (!f.profile.empty()) m["profile"] = toVariant(f.profile);
+                   if (!f.distance.empty()) m["distance"] = QString::fromStdString(f.distance);
+                   if (f.symmetric) m["symmetric"] = true;
+                   if (f.reverse) m["reverse"] = true;
+                   if (f.extent != "distance") m["extent"] = QString::fromStdString(f.extent);
+                   m["layer"] = QString::fromStdString(f.layer);
+                   features.push_back(m);
+               }
+               for (auto& k : c.constraints) cons.push_back(conMap(k));
+               for (auto& ch : c.checks) {
+                   auto m = memberMap(ch);
+                   m["expression"] = QString::fromStdString(ch.expression);
+                   checks.push_back(m);
+               }
+               for (auto& e : c.exposures)
+                   exps.push_back(QVariantMap{{"kind", QString::fromStdString(e.kind)},
+                                              {"member", QString::fromStdString(e.member)},
+                                              {"as", QString::fromStdString(e.as)}});
+               out["parameters"] = params;
+               out["dimensions"] = dims;
+               out["anchors"] = anchors;
+               out["layers"] = layers;
+               out["sketches"] = sketches;
+               out["features"] = features;
+               out["constraints"] = cons;
+               out["checks"] = checks;
+               out["exposures"] = exps;
+               return ctx.toJS(out);
+           }});
+
+    r.add({.name = "get_resolved_values",
+           .category = "constraints",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false}},
+           .returns = "{ values: { [path: string]: number }, units: string }",
+           .summary = "Current solved values of every unknown",
+           .description = "The resolved values are part of the design [START-2]: they carry the chosen branch of "
+                          "every constraint. Paths are those used by set_start_value and the DOF report.",
+           .reply = "{ values: path -> value (dimensions in their declared unit, sketch lengths in mm, angles in "
+                    "deg; curve parameters of constraints are unitless), units: a reminder of the units }.",
+           .errors = {"unknown Component"},
+           .guides = {"constraints"},
+           .example = "return get_resolved_values(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               const Component& c = ctx.component(comp);
+               eval::ComponentSystem cs(ctx.project, c, ctx.project.resolvedFor(comp));
+               QVariantMap values;
+               for (auto& u : cs.system().unknowns) {
+                   double v = u.role == solver::UnknownRole::Aux ? u.value : toUnit(u.value, displayUnitFor(cs, u));
+                   values[QString::fromStdString(u.path)] = v;
+               }
+               return reply(ctx, {{"values", values},
+                                  {"units", "dimensions in their declared unit; sketch lengths mm; angles deg"}});
+           }});
+}
+
+} // namespace rc::api

@@ -1,0 +1,25 @@
+# scripts
+Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
+
+- `query` scripts read; `edit` scripts read and change. A mutating function does not exist in a query script.
+- An edit script is one transaction: all or nothing, exactly one revision when it succeeds.
+- Cheap checks run as each function is called, so errors point at the right line. The full validation - solving,
+  references, redundancy, geometry, checks - runs at the end. Intermediate states may be invalid, which lets you change
+  a member and everything that refers to it together.
+- Errors report the script line, the function and the reason, with a hint and a guide.
+- A proposal (several solutions) aborts the script; rerun with the choice written in (guide "ambiguity").
+- Scripts are deterministic and stateless: no clock, randomness, files, network or input; nothing survives between
+  calls. The answer to "how do I do X again" is the documentation.
+- Time limit 60 s and a memory limit; a script that exceeds them is stopped and nothing changes.
+- Images are returned only when attached: attach(render_sketch(...), "label"). At most 8 per call.
+- Return summaries, not whole reports; replies over 60000 characters are cut.
+
+Advice: several small edits are better than one large one, because a failure rolls back the whole script. Finish a
+sketch before adding the feature that uses it. Always verify after editing.
+
+JavaScript: arrow functions, template strings, destructuring, array spread, for...of, classes, Map/Set and generators
+work. Not available: async/await, spread inside braces `{...a}` (use Object.assign({}, a, b)), private class fields, Date,
+Math.random, import and require. globalThis, Object.fromEntries and Array.prototype.flat are provided.
+
+Maths helpers: vec_add, vec_sub, vec_dot, vec_cross, vec_scale, vec_length, vec_normalize, fit_plane,
+distance_point_plane, max_distance_from_plane.

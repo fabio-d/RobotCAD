@@ -1,0 +1,26 @@
+# anchors
+Anchors, the anchor vocabulary, and exposure.
+
+An anchor is a named point, axis, plane or frame used for referencing. It is defined from how the geometry was
+constructed, never as a pointer into the built solid: when two bodies of the same material fuse, the face between them
+stops existing, but an analytic anchor for that plane still works.
+
+## Vocabulary (declare_anchor definitions)
+- `origin` - the Component's own frame. `origin.xy`, `origin.xz`, `origin.yz` - its planes (normals +Z, -Y, +X).
+  `origin.x`, `origin.y`, `origin.z` - its axes. `F.origin` - the point of any frame F.
+- another anchor by name, and its members the same way (`top_frame.xy`).
+- `section.outline.centre` - a sketch point, on its sketch plane.
+- `offset(plane, d)`, `translate(frame, dx, dy, dz)`, `rotate(frame, x|y|z, angle)`,
+  `frame_at(point, frame)`, `axis_through(point, axis)`, `midpoint(p, q)`.
+Lengths and angles are expressions with units and may use dimensions: `offset(origin.xy, wall)`.
+
+## Good anchors
+Name them for what and where they are (`top_frame`, `mount_hole_a_axis`), and say in the doc which way they point.
+A frame lets a parent fix all six DOF with one mate (milestone 2). A Component with rotational symmetry must expose a
+frame or a reference direction, not only its axis, or nothing can constrain its spin.
+
+## Exposure
+Nothing is public unless exposed. expose_anchor / expose_dimension / expose_layer make a member public to parents,
+optionally renamed ({as: "seam_frame"}). Exposure is selective: of two coincident anchors expose one. The same member
+may be exposed several times under different names. Exposing a child instance's member arrives with instances in
+milestone 2. Expose is not export.

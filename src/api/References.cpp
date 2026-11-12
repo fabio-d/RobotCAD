@@ -1,0 +1,173 @@
+#include "api/References.h"
+
+#include "expr/Ast.h"
+
+#include <algorithm>
+
+#include <functional>
+#include <map>
+
+namespace rc::api {
+
+namespace {
+
+bool matchesPath(const std::string& path, const std::string& prefix) {
+    return path == prefix || path.rfind(prefix + ".", 0) == 0;
+}
+
+std::string replacePrefix(const std::string& path, const std::string& from, const std::string& to) {
+    return to + path.substr(from.size());
+}
+
+// Calls `f(text, scope, owner)` for every expression text in the Component.
+// scope is the sketch name for sketch-scoped expressions, empty otherwise.
+void forEachExpression(Component& c, const std::function<void(std::string&, const std::string&, const std::string&)>& f) {
+    for (auto& p : c.parameters) { f(p.defaultText, "", "parameter `" + p.name + "`"); f(p.requires_, "", "parameter `" + p.name + "`"); }
+    for (auto& d : c.dimensions) f(d.requires_, "", "dimension `" + d.name + "`");
+    for (auto& a : c.anchors) { f(a.definition, "", "anchor `" + a.name + "`"); f(a.requires_, "", "anchor `" + a.name + "`"); }
+    for (auto& l : c.layers) f(l.requires_, "", "layer `" + l.name + "`");
+    for (auto& s : c.sketches) {
+        f(s.plane, "", "sketch `" + s.name + "` (its plane)");
+        f(s.requires_, "", "sketch `" + s.name + "`");
+        for (auto& e : s.entities) {
+            std::string owner = "entity `" + e.name + "` of sketch `" + s.name + "`";
+            f(e.xExpr, s.name, owner); f(e.yExpr, s.name, owner); f(e.tFrom, s.name, owner);
+            f(e.tTo, s.name, owner); f(e.tolerance, s.name, owner); f(e.requires_, "", owner);
+        }
+        for (auto& k : s.constraints) {
+            f(k.value, s.name, "constraint `" + k.name + "`");
+            f(k.requires_, "", "constraint `" + k.name + "`");
+        }
+    }
+    for (auto& ft : c.features) { f(ft.distance, "", "feature `" + ft.name + "`"); f(ft.requires_, "", "feature `" + ft.name + "`"); }
+    for (auto& k : c.constraints) { f(k.value, "", "constraint `" + k.name + "`"); f(k.requires_, "", "constraint `" + k.name + "`"); }
+    for (auto& ch : c.checks) { f(ch.expression, "", "check `" + ch.name + "`"); f(ch.requires_, "", "check `" + ch.name + "`"); }
+    for (auto& e : c.exposures) f(e.requires_, "", "exposure `" + e.as + "`");
+}
+
+// The name prefix that denotes the member in a given scope.
+std::vector<std::string> prefixesFor(const std::string& kind, const std::string& name, const std::string& sketch,
+                                     const std::string& scope) {
+    if (kind == "parameter" || kind == "dimension" || kind == "anchor") return {name};
+    if (kind == "entity") {
+        if (scope == sketch) return {name, sketch + "." + name};
+        return {sketch + "." + name};
+    }
+    if (kind == "sketch") return {name};
+    return {};
+}
+
+} // namespace
+
+std::vector<std::string> referrers(const Component& cIn, const std::string& kind, const std::string& name,
+                                   const std::string& sketch) {
+    Component c = cIn;
+    std::vector<std::string> out;
+    auto add = [&](const std::string& who) {
+        if (std::find(out.begin(), out.end(), who) == out.end()) out.push_back(who);
+    };
+    forEachExpression(c, [&](std::string& text, const std::string& scope, const std::string& owner) {
+        if (text.empty()) return;
+        auto r = expr::parse(text);
+        if (!r.ok()) return;
+        auto prefixes = prefixesFor(kind, name, sketch, scope);
+        for (auto& n : expr::collectNames(*r.statement))
+            for (auto& p : prefixes)
+                if (matchesPath(n, p)) add(owner);
+    });
+    for (auto& s : c.sketches)
+        for (auto& k : s.constraints)
+            for (auto& ref : k.refs) {
+                if (kind == "entity" && s.name == sketch && matchesPath(ref, name)) add("constraint `" + k.name + "`");
+            }
+    for (auto& f : c.features) {
+        if (kind == "sketch" && f.sketch == name) add("feature `" + f.name + "`");
+        if (kind == "layer" && f.layer == name) add("feature `" + f.name + "`");
+        if (kind == "entity" && f.sketch == sketch)
+            for (auto& p : f.profile)
+                if (p == name) add("feature `" + f.name + "` (its profile)");
+    }
+    for (auto& e : c.exposures)
+        if (e.kind == kind && e.member == name) add("exposure `" + e.as + "`");
+    return out;
+}
+
+void renameMember(Component& c, const std::string& kind, const std::string& from, const std::string& to,
+                  const std::string& sketch) {
+    forEachExpression(c, [&](std::string& text, const std::string& scope, const std::string&) {
+        if (text.empty()) return;
+        auto r = expr::parse(text);
+        if (!r.ok()) return;
+        auto prefixes = prefixesFor(kind, from, sketch, scope);
+        if (prefixes.empty()) return;
+        bool changed = false;
+        auto st = expr::renameNames(*r.statement, [&](const std::string& n) -> std::optional<std::string> {
+            for (auto& p : prefixes)
+                if (matchesPath(n, p)) {
+                    changed = true;
+                    std::string target = p == from ? to : (kind == "entity" ? sketch + "." + to : to);
+                    return replacePrefix(n, p, target);
+                }
+            return std::nullopt;
+        });
+        if (changed) text = expr::toText(st);
+    });
+    for (auto& s : c.sketches) {
+        if (kind == "entity" && s.name == sketch) {
+            for (auto& k : s.constraints)
+                for (auto& ref : k.refs)
+                    if (matchesPath(ref, from)) ref = replacePrefix(ref, from, to);
+            if (auto e = s.entity(from)) e->name = to;
+        }
+        if (kind == "sketch" && s.name == from) s.name = to;
+        for (auto& k : s.constraints)
+            if (kind == "constraint" && k.name == from) k.name = to;
+    }
+    for (auto& f : c.features) {
+        if (kind == "sketch" && f.sketch == from) f.sketch = to;
+        if (kind == "layer" && f.layer == from) f.layer = to;
+        if (kind == "entity" && f.sketch == sketch)
+            for (auto& p : f.profile)
+                if (p == from) p = to;
+        if (kind == "feature" && f.name == from) f.name = to;
+    }
+    auto renameIn = [&](auto& v) {
+        for (auto& m : v)
+            if (m.name == from) m.name = to;
+    };
+    if (kind == "parameter") renameIn(c.parameters);
+    if (kind == "dimension") renameIn(c.dimensions);
+    if (kind == "anchor") renameIn(c.anchors);
+    if (kind == "layer") renameIn(c.layers);
+    if (kind == "check") renameIn(c.checks);
+    if (kind == "constraint") renameIn(c.constraints);
+    for (auto& e : c.exposures)
+        if (e.kind == kind && e.member == from) e.member = to;
+    c.sortMembers();
+}
+
+void renameResolved(ResolvedValues& r, const std::string& kind, const std::string& from, const std::string& to,
+                    const std::string& sketch) {
+    std::string a, b;
+    if (kind == "dimension") { a = from; b = to; }
+    else if (kind == "entity") { a = sketch + "." + from; b = sketch + "." + to; }
+    else if (kind == "sketch") { a = from; b = to; }
+    else if (kind == "constraint") {
+        // aux unknowns: "<sketch>.<constraint>.t1" or "<constraint>.t1"
+        std::map<std::string, double> out;
+        for (auto& [k, v] : r.values) {
+            std::string key = k;
+            auto pos = key.find(from + ".");
+            if (pos != std::string::npos && (pos == 0 || key[pos - 1] == '.') && key.find('.', pos + from.size() + 1) == std::string::npos)
+                key = key.substr(0, pos) + to + key.substr(pos + from.size());
+            out[key] = v;
+        }
+        r.values = out;
+        return;
+    } else return;
+    std::map<std::string, double> out;
+    for (auto& [k, v] : r.values) out[matchesPath(k, a) ? replacePrefix(k, a, b) : k] = v;
+    r.values = out;
+}
+
+} // namespace rc::api

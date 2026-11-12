@@ -1,4 +1,27 @@
 <RCC>
   <qresource prefix="/docs">
+    <file>guides/ambiguity.md</file>
+    <file>guides/anchors.md</file>
+    <file>guides/checks.md</file>
+    <file>guides/constraints.md</file>
+    <file>guides/expressions.md</file>
+    <file>guides/glossary.md</file>
+    <file>guides/known_gaps.md</file>
+    <file>guides/layers.md</file>
+    <file>guides/problems.md</file>
+    <file>guides/redundancy.md</file>
+    <file>guides/repetition.md</file>
+    <file>guides/revisions.md</file>
+    <file>guides/scripts.md</file>
+    <file>guides/sketches.md</file>
+    <file>server_instructions.md</file>
+    <file>tools/describe_api.md</file>
+    <file>tools/edit.md</file>
+    <file>tools/get_guide.md</file>
+    <file>tools/list_api.md</file>
+    <file>tools/query.md</file>
+    <file>tools/redo.md</file>
+    <file>tools/save.md</file>
+    <file>tools/undo.md</file>
   </qresource>
 </RCC>

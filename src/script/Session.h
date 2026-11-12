@@ -1,0 +1,89 @@
+// The running session: the project in memory, its revisions, the MCP call
+// log (monitor), and the direct tools [MCP-*, REV-*, UI-MON*].
+//
+// Calls are applied one at a time, in arrival order [MCP-2]: everything goes
+// through submit(), which runs on a single worker thread. The GUI reads
+// revisions and the monitor (both thread safe) and is told about changes by
+// signals.
+#pragma once
+
+#include "core/Revisions.h"
+#include "script/Sandbox.h"
+
+#include <QDateTime>
+#include <QFuture>
+#include <QJsonObject>
+#include <QObject>
+#include <QThreadPool>
+#include <mutex>
+
+namespace rc::script {
+
+struct ToolReply {
+    std::string text;
+    std::vector<Image> images;
+    bool isError = false;
+};
+
+// One MCP call (or UI action) as the monitor shows it [UI-MON1, UI-MON2].
+struct MonitorEntry {
+    int callId = 0;
+    QDateTime time;
+    std::string tool;
+    std::string input;              // the script, or the arguments as JSON
+    ToolReply reply;
+    int revisionId = 0;             // the revision the call produced, or 0
+    int revisionBefore = 0;         // the revision the call started from
+    std::vector<TraceEntry> trace;
+    std::string source = "mcp";     // "mcp" or "ui"
+};
+
+class Session : public QObject {
+    Q_OBJECT
+public:
+    Session(Project initial, std::vector<Problem> loadProblems, QObject* parent = nullptr);
+    ~Session() override;
+
+    // Runs a tool call on the session thread; the future completes with the reply.
+    QFuture<ToolReply> submit(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp");
+    // Same, synchronously (for tests and tools that run on the session thread already).
+    ToolReply call(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp");
+
+    RevisionStack& revisions() { return revisions_; }
+    const RevisionStack& revisions() const { return revisions_; }
+    std::vector<MonitorEntry> monitor() const;
+    std::vector<Problem> loadProblems() const { return loadProblems_; }
+    bool gitMode() const;
+    bool unsaved() const { return !revisions_.isSaved(); }
+    Limits& limits() { return limits_; }
+
+    // The direct tools, with their descriptions (MCP tools/list).
+    struct ToolInfo {
+        std::string name;
+        std::string description;
+        QJsonObject inputSchema;
+        bool readOnly;
+    };
+    static std::vector<ToolInfo> tools();
+    static std::string serverInstructions();
+    static std::string guide(const std::string& topic, bool* found = nullptr);
+    static std::vector<std::string> guideTopics();
+
+signals:
+    void revisionChanged(int revisionId);
+    void monitorChanged();
+
+private:
+    ToolReply dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry);
+    ToolReply runScriptTool(const std::string& source, bool edit, MonitorEntry& entry);
+
+    RevisionStack revisions_;
+    std::vector<Problem> loadProblems_;
+    mutable std::mutex monitorMutex_;
+    std::vector<MonitorEntry> monitor_;
+    int nextCallId_ = 1;
+    QThreadPool pool_;
+    Limits limits_;
+};
+
+} // namespace rc::script

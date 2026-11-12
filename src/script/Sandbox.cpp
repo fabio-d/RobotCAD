@@ -1,0 +1,442 @@
+#include "script/Sandbox.h"
+
+#include "api/Convert.h"
+#include "api/Registry.h"
+#include "eval/Validate.h"
+#include "render/SketchImage.h"
+
+#include <QJSEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <thread>
+#include <unistd.h>
+
+namespace rc::script {
+
+const char* unsupportedJavaScript() {
+    return "async/await, spread inside braces `{...a}` (use Object.assign({}, a, b)), private class fields `#x`, "
+           "Date, Math.random, import and require. Arrow functions, template strings, destructuring, array "
+           "spread, for...of, classes, Map/Set and generators work. globalThis, Object.fromEntries and "
+           "Array.prototype.flat/flatMap are provided.";
+}
+
+// ---------------------------------------------------------------------------
+// Context helpers
+// ---------------------------------------------------------------------------
+
+const Component& CallContext::component(const std::string& qn) const {
+    if (auto c = project.component(qn)) return *c;
+    std::vector<std::string> names;
+    for (auto& [k, v] : project.components) names.push_back(k);
+    std::string m = "there is no Component `" + qn + "`";
+    if (project.material(qn)) m += "; `" + qn + "` is a material";
+    auto sug = expr::suggestNames(qn, names);
+    if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+    throw reject("unknown_component", m, "list_elements() lists the elements of the project", "glossary");
+}
+
+Component& CallContext::editComponent(const std::string& qn) {
+    component(qn);   // rejects unknown names
+    touched.insert(qn);
+    return project.editComponent(qn);
+}
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Host object: the only bridge from JavaScript to the engine.
+// ---------------------------------------------------------------------------
+
+class Host : public QObject {
+    Q_OBJECT
+public:
+    CallContext* ctx = nullptr;
+
+    Q_INVOKABLE QJSValue call(const QString& name, const QJSValue& args) {
+        const auto* def = api::Registry::instance().find(name.toStdString());
+        if (!def || (!ctx->editMode && !def->readOnly)) {
+            ctx->engine->throwError(QJSValue::ReferenceError, name + " is not defined");
+            return {};
+        }
+        if (ctx->failure || ctx->proposal) {
+            // The script already failed; a try/catch must not let it continue [SCR-6].
+            ctx->engine->throwError(QJSValue::GenericError, "the script was already stopped");
+            return {};
+        }
+        std::vector<QJSValue> a;
+        int n = args.property("length").toInt();
+        for (int i = 0; i < n; ++i) a.push_back(args.property(quint32(i)));
+        ctx->currentFunction = def->name;
+        TraceEntry t{def->name, api::summarizeArgs(a), {}, false};
+        try {
+            QJSValue r = def->impl(*ctx, a);
+            if (r.isString()) t.result = r.toString().left(120).toStdString();
+            else if (r.isObject()) t.result = "{...}";
+            else t.result = r.toString().toStdString();
+            ctx->trace.push_back(t);
+            return r;
+        } catch (const Rejection& r) {
+            ctx->failure = r.problem;
+            t.failed = true;
+            t.result = r.problem.message;
+            ctx->trace.push_back(t);
+            ctx->engine->throwError(QJSValue::GenericError, QString::fromStdString("rejected: " + r.problem.message));
+        } catch (const eval::ProposalAbort& p) {
+            ctx->proposal = p.proposal;
+            renderPreviews(p.proposal);
+            t.failed = true;
+            t.result = "proposal: " + p.proposal.reason;
+            ctx->trace.push_back(t);
+            ctx->engine->throwError(QJSValue::GenericError, QString::fromStdString("proposal: " + p.proposal.reason));
+        } catch (const std::exception& e) {
+            Problem pr;
+            pr.code = "internal_error";
+            pr.message = def->name + ": internal error: " + e.what();
+            pr.hint = "this is a bug in RobotCAD; please report the script";
+            ctx->failure = pr;
+            t.failed = true;
+            t.result = pr.message;
+            ctx->trace.push_back(t);
+            ctx->engine->throwError(QJSValue::GenericError, QString::fromStdString(pr.message));
+        }
+        return {};
+    }
+
+    // Records the script line of a failing call, from the JavaScript stack.
+    Q_INVOKABLE void where(const QString& stack) {
+        if (ctx->failureLine) return;
+        static const QRegularExpression re("file:script:(\\d+)");
+        auto m = re.match(stack);
+        if (m.hasMatch()) ctx->failureLine = m.captured(1).toInt();
+    }
+
+    void renderPreviews(const eval::Proposal& p) {
+        // [AMB-3] Each candidate comes with a preview image.
+        for (auto& c : p.candidates) {
+            if (ctx->proposalImages.size() >= size_t(kMaxImagesPerCall)) break;
+            for (auto& [sk, ents] : c.geometry) {
+                render::SketchImageOptions opt;
+                opt.width = 480;
+                opt.height = 360;
+                opt.title = "candidate " + c.id + " - " + p.component + " / " + sk;
+                Image img;
+                img.handle = "candidate:" + c.id;
+                img.label = "candidate " + c.id + ": " + c.description;
+                img.png = render::renderSketch(ents, opt);
+                img.width = opt.width;
+                img.height = opt.height;
+                ctx->proposalImages.push_back(img);
+                break;   // one image per candidate: the first sketch with geometry
+            }
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Watchdog [SBX-2, SBX-3]
+// ---------------------------------------------------------------------------
+
+long long residentBytes() {
+    std::ifstream f("/proc/self/statm");
+    long long pages = 0, resident = 0;
+    f >> pages >> resident;
+    return resident * sysconf(_SC_PAGESIZE);
+}
+
+class Watchdog {
+public:
+    Watchdog(QJSEngine& e, const Limits& l) : engine_(e), limits_(l) {
+        baseline_ = residentBytes();
+        thread_ = std::thread([this] { run(); });
+    }
+    ~Watchdog() {
+        {
+            std::lock_guard lock(m_);
+            done_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+    std::string reason() const { return reason_; }
+
+private:
+    void run() {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(limits_.timeoutMs);
+        std::unique_lock lock(m_);
+        while (!done_) {
+            cv_.wait_for(lock, std::chrono::milliseconds(10));
+            if (done_) break;
+            if (std::chrono::steady_clock::now() > deadline) {
+                reason_ = "timeout";
+                engine_.setInterrupted(true);
+                break;
+            }
+            if (residentBytes() - baseline_ > limits_.memoryGrowthBytes) {
+                reason_ = "memory";
+                engine_.setInterrupted(true);
+                break;
+            }
+        }
+    }
+    QJSEngine& engine_;
+    Limits limits_;
+    long long baseline_ = 0;
+    std::thread thread_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool done_ = false;
+    std::string reason_;
+};
+
+const char* kPrelude = R"JS(
+(function (h, g, names) {
+  for (var i = 0; i < names.length; ++i) (function (n) {
+    g[n] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      try { return h.call(n, args); }
+      catch (e) { h.where(String(new Error().stack)); throw e; }
+    };
+  })(names[i]);
+})(__host, this, __names);
+delete this.__host;
+delete this.__names;
+delete this.Date;
+Math.random = undefined;
+delete Math.random;
+this.globalThis = this;
+if (!Object.fromEntries) Object.fromEntries = function (it) {
+  var o = {};
+  for (var p of it) o[p[0]] = p[1];
+  return o;
+};
+if (!Array.prototype.flat) Object.defineProperty(Array.prototype, "flat", { value: function (d) {
+  d = d === undefined ? 1 : d;
+  var out = [];
+  (function f(a, depth) { for (var x of a) { if (Array.isArray(x) && depth > 0) f(x, depth - 1); else out.push(x); } })(this, d);
+  return out;
+}});
+if (!Array.prototype.flatMap) Object.defineProperty(Array.prototype, "flatMap", { value: function (fn, t) {
+  return Array.prototype.flat.call(this.map(fn, t), 1);
+}});
+)JS";
+
+std::string jsonOf(const QJSValue& v) {
+    if (v.isUndefined()) return "";
+    if (v.isString()) return v.toString().toStdString();
+    QVariant var = v.toVariant();
+    QJsonValue j = QJsonValue::fromVariant(var);
+    if (j.isObject()) return QJsonDocument(j.toObject()).toJson(QJsonDocument::Indented).toStdString();
+    if (j.isArray()) return QJsonDocument(j.toArray()).toJson(QJsonDocument::Indented).toStdString();
+    return v.toString().toStdString();
+}
+
+std::string formatProblem(const Problem& p, int line, const std::string& function) {
+    std::ostringstream o;
+    o << "SCRIPT ABORTED, nothing applied.\n";
+    o << "Rejected";
+    if (line) o << " at line " << line;
+    if (!function.empty()) o << " in " << function;
+    o << ": " << p.message;
+    if (!p.hint.empty()) o << "\nHint: " << p.hint;
+    if (!p.guide.empty()) o << "\nSee guide \"" << p.guide << "\".";
+    return o.str();
+}
+
+std::string formatProposal(const eval::Proposal& p, int line, const std::string& function) {
+    std::ostringstream o;
+    o << "SCRIPT ABORTED, nothing applied.\n";
+    o << "Proposal";
+    if (line) o << " at line " << line;
+    if (!function.empty()) o << " in " << function;
+    o << ": " << p.reason << "\n";
+    for (auto& c : p.candidates) {
+        o << "  " << c.id << ": " << c.description << "\n";
+        for (auto& k : c.keyPoints) o << "       " << k << "\n";
+    }
+    o << "To choose: " << p.how << "\nNothing is confirmed for you; choose deliberately and say why. "
+         "Preview images are attached (guide \"ambiguity\").";
+    return o.str();
+}
+
+} // namespace
+
+ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
+                       const Limits& limits) {
+    ScriptResult res;
+    QJSEngine engine;   // no extensions installed [SBX-1]
+    CallContext ctx;
+    ctx.engine = &engine;
+    ctx.editMode = edit;
+    ctx.project = start;
+    ctx.revisions = revisions;
+    Host host;
+    host.ctx = &ctx;
+
+    QJSValue names = engine.newArray();
+    quint32 k = 0;
+    for (auto& f : api::Registry::instance().all())
+        if (edit || f.readOnly) names.setProperty(k++, QString::fromStdString(f.name));
+    engine.globalObject().setProperty("__host", engine.newQObject(&host));
+    engine.globalObject().setProperty("__names", names);
+    QJSValue pre = engine.evaluate(QString::fromUtf8(kPrelude), "prelude", 1);
+    if (pre.isError()) {
+        res.kind = "internal";
+        res.text = "internal error setting up the interpreter: " + pre.toString().toStdString();
+        return res;
+    }
+
+    QJSValue result;
+    std::string watchdogReason;
+    {
+        Watchdog dog(engine, limits);
+        // The script body runs inside a function so that `return` works; line numbers are preserved.
+        result = engine.evaluate("(function(){" + QString::fromStdString(source) + "\n})()", "script", 1);
+        watchdogReason = dog.reason();
+    }
+    res.trace = ctx.trace;
+
+    if (!watchdogReason.empty()) {
+        res.kind = watchdogReason;
+        res.text = watchdogReason == "timeout"
+                       ? "SCRIPT ABORTED, nothing applied.\nThe script exceeded the time limit of " +
+                             std::to_string(limits.timeoutMs / 1000) + " s and was stopped. Split the work into "
+                                                                       "several smaller scripts (guide \"scripts\")."
+                       : "SCRIPT ABORTED, nothing applied.\nThe script used too much memory and was stopped "
+                         "(guide \"scripts\").";
+        return res;
+    }
+    if (ctx.proposal) {
+        res.kind = "proposal";
+        res.line = ctx.failureLine;
+        std::string fn;
+        for (auto it = ctx.trace.rbegin(); it != ctx.trace.rend(); ++it)
+            if (it->failed) { fn = it->function; break; }
+        res.text = formatProposal(*ctx.proposal, ctx.failureLine, fn);
+        res.images = ctx.proposalImages;
+        return res;
+    }
+    if (ctx.failure) {
+        res.kind = "rejected";
+        res.line = ctx.failureLine;
+        std::string fn;
+        for (auto it = ctx.trace.rbegin(); it != ctx.trace.rend(); ++it)
+            if (it->failed) { fn = it->function; break; }
+        res.text = formatProblem(*ctx.failure, ctx.failureLine, fn);
+        return res;
+    }
+    if (result.isError()) {
+        res.kind = "script_error";
+        int line = result.property("lineNumber").toInt();
+        res.line = line;
+        std::string msg = result.toString().toStdString();
+        std::ostringstream o;
+        o << "SCRIPT ABORTED, nothing applied.\nJavaScript error at line " << line << ": " << msg;
+        // [SCR-11] A mutating function in a query script is simply not defined.
+        static const QRegularExpression notDefined("ReferenceError: (\\w+) is not defined");
+        auto m = notDefined.match(QString::fromStdString(msg));
+        if (m.hasMatch()) {
+            std::string n = m.captured(1).toStdString();
+            if (auto def = api::Registry::instance().find(n); def && !def->readOnly && !edit)
+                o << "\nHint: `" << n << "` changes the design; it exists only in `edit` scripts.";
+            else if (n == "Date") o << "\nHint: scripts have no clock (guide \"scripts\").";
+            else {
+                std::vector<std::string> all;
+                for (auto& f : api::Registry::instance().all()) all.push_back(f.name);
+                auto sug = expr::suggestNames(n, all);
+                if (!sug.empty()) o << "\nHint: did you mean `" << sug[0] << "`?";
+            }
+        }
+        if (msg.find("SyntaxError") != std::string::npos)
+            o << "\nNote: unsupported here: " << unsupportedJavaScript();
+        res.text = o.str();
+        return res;
+    }
+
+    std::string value = jsonOf(result);
+    if (value.size() > 60000)
+        value = value.substr(0, 60000) + "\n... (reply truncated at 60000 characters; return a summary instead)";
+
+    if (edit) {
+        // [SCR-4] Full validation of everything the script touched.
+        std::vector<Problem> errors;
+        std::vector<std::string> warnings;
+        for (auto& qn : ctx.touched) {
+            if (!ctx.project.component(qn)) continue;
+            // Store the solved state of every touched Component (new unknowns get their values).
+            try {
+                eval::Choice none;
+                eval::resolveComponent(ctx.project, qn, none);
+            } catch (const Rejection& r) {
+                errors.push_back(r.problem);
+                continue;
+            } catch (const eval::ProposalAbort& a) {
+                Problem p;
+                p.code = "unconfirmed_change";
+                p.component = qn;
+                p.message = "at the end of the script the solve needed a decision: " + a.proposal.reason;
+                p.hint = "make the change in smaller steps, or move elements with set_start_value first";
+                p.guide = "ambiguity";
+                errors.push_back(p);
+                continue;
+            }
+            for (auto& p : eval::validateComponent(ctx.project, qn)) {
+                if (p.severity == Severity::Error) errors.push_back(p);
+                else warnings.push_back("[" + qn + "] " + p.message);
+            }
+        }
+        if (!errors.empty()) {
+            res.kind = "invalid";
+            std::ostringstream o;
+            o << "SCRIPT ABORTED, nothing applied.\nThe script ran to the end, but the final validation failed:\n";
+            for (auto& e : errors) o << "- " << e.text() << "\n";
+            res.text = o.str();
+            return res;
+        }
+        // Change report [REP-1, REP-2]: short.
+        std::ostringstream o;
+        if (!value.empty()) o << value << (value.back() == '\n' ? "" : "\n");
+        o << "---\nApplied.";
+        for (auto& qn : ctx.touched) {
+            if (!ctx.project.component(qn)) {
+                o << "\n" << qn << ": deleted";
+                continue;
+            }
+            try {
+                eval::ComponentSystem cs(ctx.project, *ctx.project.component(qn), ctx.project.resolvedFor(qn));
+                auto d = cs.dofReport();
+                o << "\n" << qn << ": design DOF " << d.designDof;
+                if (d.designDof > 0 && d.designDof <= 3)
+                    for (auto& g : d.groups) o << "; " << g.text;
+                if (d.unreliable) o << " (count unreliable here)";
+            } catch (const Rejection&) {
+            }
+        }
+        for (auto& f : ctx.flags) o << "\nflag: " << f;
+        for (auto& w : warnings) o << "\nwarning: " << w;
+        res.text = o.str();
+        res.changed.assign(ctx.touched.begin(), ctx.touched.end());
+        res.flags = ctx.flags;
+        res.project = std::move(ctx.project);
+    } else {
+        res.text = value;
+        if (!ctx.flags.empty())
+            for (auto& f : ctx.flags) res.text += "\nflag: " + f;
+    }
+    res.ok = true;
+    res.kind = "ok";
+    res.images = ctx.attached;
+    return res;
+}
+
+} // namespace rc::script
+
+#include "Sandbox.moc"

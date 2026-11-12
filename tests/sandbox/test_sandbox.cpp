@@ -1,0 +1,259 @@
+// Scripts and sandbox [SCR-*, SBX-*], replies and documentation tools.
+#include "api/Registry.h"
+#include "io/ProjectIO.h"
+#include "script/Session.h"
+
+#include <QJsonArray>
+#include <QtTest>
+
+using namespace rc;
+using namespace rc::script;
+
+namespace {
+QJsonObject s(const char* text) { return QJsonObject{{"script", QString::fromUtf8(text)}}; }
+
+std::map<std::string, std::string> files(Session& ses) { return io::projectFiles(*ses.revisions().current().project); }
+
+QString txt(const ToolReply& r) { return QString::fromStdString(r.text); }
+} // namespace
+
+class TestSandbox : public QObject {
+    Q_OBJECT
+private slots:
+    void editIsAllOrNothing() {
+        Session ses(Project::newProject(""), {});
+        auto before = files(ses);
+        auto r = ses.call("edit", s("create_component(\"shapes::A\", \"A test Component\");\n"
+                                    "declare_dimension(\"shapes::A\", \"w\", \"mm\", 1, \"Width\");\n"
+                                    "declare_dimension(\"shapes::A\", \"w\", \"mm\", 1, \"Width again\");"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("line 3"), qPrintable(txt(r)));
+        QVERIFY(txt(r).contains("nothing applied"));
+        QVERIFY(files(ses) == before);                       // byte-identical
+        QCOMPARE(int(ses.revisions().all().size()), 1);
+    }
+
+    void oneEditOneRevision() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\n"
+                                    "declare_dimension(\"Main\", \"b\", \"mm\", 2, \"B\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        QCOMPARE(int(ses.revisions().all().size()), 2);
+        QVERIFY(txt(r).contains("Main: design DOF 2"));
+        QVERIFY(txt(r).contains("(unsaved)"));
+        ses.call("undo", {});
+        QVERIFY(!ses.revisions().current().project->component("Main")->dimension("a"));
+        ses.call("redo", {});
+        QVERIFY(ses.revisions().current().project->component("Main")->dimension("a"));
+        QCOMPARE(int(ses.revisions().all().size()), 4);     // undo and redo are revisions too
+    }
+
+    void mutatingFunctionsDoNotExistInQuery() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("query", s("create_component(\"X\", \"doc\");"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("create_component is not defined") && txt(r).contains("only in `edit`"), qPrintable(txt(r)));
+        r = ses.call("query", s("return typeof add_constraint + typeof get_outline;"));
+        QCOMPARE(txt(r), QString("undefinedfunction"));
+    }
+
+    void noClockRandomFilesNetworkModules() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("query", s("return [typeof Date, typeof Math.random, typeof require, typeof Qt, typeof print,"
+                                     " typeof XMLHttpRequest, typeof console, typeof __host, typeof gc].join(',');"));
+        QCOMPARE(txt(r), QString("undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"));
+        // Every form of import [SBX-4].
+        for (const char* src : {"import x from '/etc/passwd'; return 1;", "return import('/etc/passwd');",
+                                "import('/etc/passwd').then(x => 1); return 1;", "export const a = 1;"}) {
+            r = ses.call("query", s(src));
+            QVERIFY2(r.isError, src);
+        }
+        // Reaching the global object another way gives the same closed world.
+        r = ses.call("query", s("const g = Function('return this')(); return typeof g.Date + typeof g.__host;"));
+        QCOMPARE(txt(r), QString("undefinedundefined"));
+        r = ses.call("query", s("return typeof (new Function('return Date'))();"));
+        QVERIFY(r.isError);  // ReferenceError: Date is not defined
+    }
+
+    void infiniteLoopIsStopped() {
+        Session ses(Project::newProject(""), {});
+        ses.limits().timeoutMs = 500;
+        QElapsedTimer t;
+        t.start();
+        auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\nwhile (true) {}"));
+        QVERIFY(r.isError);
+        QVERIFY(txt(r).contains("time limit"));
+        QVERIFY(t.elapsed() < 5000);
+        QCOMPARE(int(ses.revisions().all().size()), 1);
+    }
+
+    void memoryExhaustionIsStopped() {
+        Session ses(Project::newProject(""), {});
+        ses.limits().memoryGrowthBytes = 300LL * 1024 * 1024;
+        auto r = ses.call("query", s("const a = []; while (true) a.push(new Array(100000).fill(1.5)); return 0;"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("too much memory") || txt(r).contains("JavaScript error"), qPrintable(txt(r)));
+        // The application is still alive and usable.
+        r = ses.call("query", s("return 1 + 1;"));
+        QCOMPARE(txt(r), QString("2"));
+    }
+
+    void catchingARejectionDoesNotContinue() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("try { create_component(\"Main\", \"duplicate\"); } catch (e) {}\n"
+                                    "declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("line 1") && txt(r).contains("already exists"), qPrintable(txt(r)));
+        QCOMPARE(int(ses.revisions().all().size()), 1);
+    }
+
+    void javascriptErrorsHaveLines() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("query", s("const a = 1;\nconst b = 2;\nreturn undefinedThing + a;"));
+        QVERIFY(txt(r).contains("line 3"));
+        r = ses.call("query", s("return get_outlin(\"Main\");"));
+        QVERIFY2(txt(r).contains("did you mean `get_outline`"), qPrintable(txt(r)));
+    }
+
+    void javascriptFeatureMatrix() {
+        // [SBX-5] What works is recorded in the server instructions.
+        Session ses(Project::newProject(""), {});
+        auto ok = [&](const char* src, const char* expect) {
+            auto r = ses.call("query", s(src));
+            QVERIFY2(!r.isError && txt(r) == expect, qPrintable(QString(src) + " -> " + txt(r)));
+        };
+        ok("return [1, 2].map(x => x * 2).join();", "2,4");
+        ok("return `a${1 + 1}`;", "a2");
+        ok("const {a, b: [c]} = {a: 1, b: [2]}; return String(a + c);", "3");
+        ok("return String(Math.max(...[1, 5, 3]));", "5");
+        ok("let t = 0; for (const x of [1, 2, 3]) t += x; return String(t);", "6");
+        ok("return JSON.stringify(Object.fromEntries([['a', 1]]));", "{\"a\":1}");
+        ok("return String([[1], [2, [3]]].flat(2).length);", "3");
+        ok("return typeof globalThis;", "object");
+        ok("class A { constructor() { this.x = 1; } } return String(new A().x);", "1");
+        ok("return String(new Map([[1, 2]]).size);", "1");
+        ok("return JSON.stringify(Object.assign({}, {a: 1}, {b: 2}));", "{\"a\":1,\"b\":2}");
+        auto r = ses.call("query", s("return {...{a: 1}};"));
+        QVERIFY(r.isError);
+        QVERIFY(txt(r).contains("Object.assign"));   // the reply says what to use instead
+        QVERIFY(QString::fromStdString(Session::serverInstructions()).contains("spread inside braces"));
+        
+    }
+
+    void deterministicXml() {
+        const char* script =
+            "create_component(\"shapes::Plate\", \"Plate, origin at a corner\");\n"
+            "for (let i = 0; i < 4; i++) declare_dimension(\"shapes::Plate\", \"d\" + i, \"mm\", i + 1, \"Size \" + i);\n"
+            "create_sketch(\"shapes::Plate\", \"p\", \"origin.xy\");\n"
+            "add_sketch_entity(\"shapes::Plate\", \"p\", circle(\"c\", {centre: [1, 2], radius: 3}));\n"
+            "add_constraint(\"shapes::Plate\", sketch(\"p\", coincident(\"c.centre\", \"origin\")));";
+        Session a(Project::newProject(""), {}), b(Project::newProject(""), {});
+        QVERIFY(!a.call("edit", s(script)).isError);
+        QVERIFY(!b.call("edit", s(script)).isError);
+        QVERIFY(files(a) == files(b));
+    }
+
+    void imagesOnlyWhenAttached() {
+        Session ses(Project::newProject(""), {});
+        ses.call("edit", s("create_sketch(\"Main\", \"p\", \"origin.xy\");\n"
+                           "add_sketch_entity(\"Main\", \"p\", circle(\"rim\", {radius: 5}));"));
+        auto r = ses.call("query", s("for (let i = 0; i < 3; i++) render_sketch(\"Main\", \"p\"); return 'ok';"));
+        QCOMPARE(int(r.images.size()), 0);
+        r = ses.call("query", s("attach(render_sketch(\"Main\", \"p\"), \"rim\"); return 'ok';"));
+        QCOMPARE(int(r.images.size()), 1);
+        QVERIFY(r.images[0].png.startsWith("\x89PNG"));
+        r = ses.call("query", s("const h = render_sketch(\"Main\", \"p\"); for (let i = 0; i < 9; i++) attach(h, 'x');"));
+        QVERIFY(r.isError);
+        QVERIFY(txt(r).contains("REP-7"));
+        r = ses.call("query", s("render_sketch(\"Main\", \"p\", {width: 5000});"));
+        QVERIFY(r.isError);
+    }
+
+    void proposalAbortsWithImages() {
+        Session ses(Project::newProject(""), {});
+        auto setup = ses.call("edit", s(
+            "create_sketch(\"Main\", \"p\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"p\", circle(\"hub\", {radius: 10}));\n"
+            "add_sketch_entity(\"Main\", \"p\", line(\"edge\", {from: [-20, 12], to: [20, 12]}));\n"
+            "add_constraint(\"Main\", sketch(\"p\", coincident(\"hub.centre\", \"origin\")));\n"
+            "add_constraint(\"Main\", sketch(\"p\", radius(\"hub\", 10)));\n"
+            "add_constraint(\"Main\", sketch(\"p\", horizontal(\"edge\")));"));
+        QVERIFY2(!setup.isError, setup.text.c_str());
+        const char* script = "add_constraint(\"Main\", sketch(\"p\", tangent(\"edge\", \"hub\")));";
+        auto r = ses.call("edit", s(script));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("Proposal at line 1 in add_constraint") && txt(r).contains("  A: ") &&
+                     txt(r).contains("  B: "),
+                 qPrintable(txt(r)));
+        QCOMPARE(int(r.images.size()), 2);
+        auto r2 = ses.call("edit", s(script));
+        QCOMPARE(txt(r2), txt(r));   // stable candidates
+        r = ses.call("edit", s("return add_constraint(\"Main\", sketch(\"p\", tangent(\"edge\", \"hub\")), {candidate: \"A\"});"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY(txt(r).contains("\"chosen\": \"A\""));
+    }
+
+    void documentationTools() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("list_api", {});
+        QVERIFY(txt(r).contains("add_constraint  (E)"));
+        r = ses.call("describe_api", QJsonObject{{"names", "add_constraint"}});
+        QVERIFY(txt(r).startsWith("add_constraint(component: string"));
+        QVERIFY(txt(r).contains("Reply:") && txt(r).contains("Example:"));
+        r = ses.call("describe_api", QJsonObject{{"names", "add_constrant"}});
+        QVERIFY(txt(r).contains("Did you mean `add_constraint`"));
+        r = ses.call("get_guide", {});
+        QVERIFY(txt(r).contains("glossary"));
+        r = ses.call("get_guide", QJsonObject{{"topic", "reference"}});
+        QVERIFY(txt(r).contains("check_design"));
+        // Every guide named by a function exists [TEST: every rejection names a guide that exists].
+        auto topics = Session::guideTopics();
+        for (auto& f : api::Registry::instance().all())
+            for (auto& g : f.guides)
+                QVERIFY2(std::find(topics.begin(), topics.end(), g) != topics.end(), (f.name + " -> " + g).c_str());
+        // Server instructions carry the required points [INSTR-*].
+        QString instr = QString::fromStdString(Session::serverInstructions());
+        for (auto key : {"NOT a physical part", "WILL GET TERMS WRONG", "LABELS ARE YOUR MOST IMPORTANT", "ALWAYS VERIFY",
+                         "Nothing is confirmed for you", "Nothing is saved automatically", "Images come back only",
+                         "list_api", "describe_api", "get_guide"})
+            QVERIFY2(instr.contains(key), key);
+        QVERIFY(!instr.contains(" object "));
+        for (auto& t : Session::tools()) QVERIFY2(!t.description.empty(), t.name.c_str());
+    }
+
+    void guidesNamedInSourceExist() {
+        // Every `guide` string used in rejections in the engine must be a topic.
+        auto topics = Session::guideTopics();
+        QDir src(QString(ROBOTCAD_SOURCE_DIR) + "/src");
+        QRegularExpression re("\"(glossary|sketches|layers|anchors|constraints|redundancy|ambiguity|expressions|"
+                              "checks|repetition|scripts|revisions|problems|known_gaps|[a-z_]+)\"\\);?\\s*$");
+        QDirIterator it(src.path(), {"*.cpp"}, QDir::Files, QDirIterator::Subdirectories);
+        QRegularExpression guideRef("guide \\\\\"([a-z_]+)\\\\\"");
+        while (it.hasNext()) {
+            QFile f(it.next());
+            f.open(QIODevice::ReadOnly);
+            QString text = f.readAll();
+            auto m = guideRef.globalMatch(text);
+            while (m.hasNext()) {
+                std::string g = m.next().captured(1).toStdString();
+                QVERIFY2(std::find(topics.begin(), topics.end(), g) != topics.end(), (f.fileName().toStdString() + ": " + g).c_str());
+            }
+        }
+    }
+
+    void saveOutsideGit() {
+        QTemporaryDir dir;
+        Project p = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
+        Session ses(p, {});
+        ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));
+        QVERIFY(!QFile::exists(dir.filePath("Main.component.xml")));   // nothing written until save
+        QVERIFY(ses.unsaved());
+        auto r = ses.call("save", {});
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY(QFile::exists(dir.filePath("Main.component.xml")));
+        QVERIFY(!ses.unsaved());
+    }
+};
+
+QTEST_MAIN(TestSandbox)
+#include "test_sandbox.moc"

@@ -1,0 +1,63 @@
+// State of one script call (one `query` or one `edit`).
+#pragma once
+
+#include "core/Model.h"
+#include "core/Problem.h"
+#include "core/Revisions.h"
+#include "eval/Validate.h"
+
+#include <QByteArray>
+#include <QJSEngine>
+#include <QJSValue>
+#include <QVariant>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace rc::script {
+
+struct Image {
+    std::string handle;     // "image:1"
+    std::string label;
+    QByteArray png;
+    int width = 0, height = 0;
+};
+
+struct TraceEntry {
+    std::string function;
+    std::string args;       // compact JSON, truncated
+    std::string result;     // short summary or error
+    bool failed = false;
+};
+
+// Caps on images per call and on their resolution [REP-7].
+inline constexpr int kMaxImagesPerCall = 8;
+inline constexpr int kMaxImageSide = 1600;
+
+struct CallContext {
+    QJSEngine* engine = nullptr;
+    bool editMode = false;
+    Project project;                        // working copy (edit) or the revision (query)
+    std::set<std::string> touched;          // Components to validate at the end [SCR-4]
+    std::vector<TraceEntry> trace;          // functions called, in order [UI-MON2]
+    std::vector<Image> rendered;            // render handles
+    std::vector<Image> attached;            // returned to the caller [REP-6]
+    std::vector<std::string> flags;         // notices for the change report
+    std::string currentFunction;
+    std::optional<Problem> failure;         // the rejection that stopped the script
+    std::optional<eval::Proposal> proposal; // the proposal that stopped the script
+    std::vector<Image> proposalImages;
+    int failureLine = 0;
+    int nextImage = 1;
+    const RevisionStack* revisions = nullptr;
+
+    // Lookups that reject with "did you mean" [REP-5].
+    const Component& component(const std::string& qn) const;
+    // Copy-on-write access for edits; marks the Component for final validation.
+    Component& editComponent(const std::string& qn);
+
+    QJSValue toJS(const QVariant& v) const { return engine->toScriptValue(v); }
+};
+
+} // namespace rc::script

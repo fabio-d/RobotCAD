@@ -1,6 +1,7 @@
 #include "eval/Validate.h"
 
 #include "expr/Ast.h"
+#include "eval/Anchors.h"
 #include "geom/Build.h"
 
 #include <algorithm>
@@ -510,6 +511,18 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             }
         }
         for (auto& p : evaluateChecks(cs)) out.push_back(p);
+        // Anchors and sketch planes evaluate [ANC-*, SK-1].
+        {
+            AnchorEvaluator ae(cs);
+            for (auto& a : comp->anchors) {
+                if (!requiresHolds(a.requires_, *comp, cs.params())) continue;
+                try { ae.anchor(a.name); } catch (const Rejection& r) { withComponent(r.problem); }
+            }
+            for (auto& s : comp->sketches) {
+                if (!requiresHolds(s.requires_, *comp, cs.params())) continue;
+                try { ae.sketchPlane(s.name); } catch (const Rejection& r) { withComponent(r.problem); }
+            }
+        }
         // Geometry: every feature builds and every body is valid [KRN-6].
         geom::BuildOptions bo;
         bo.tessellate = false;
