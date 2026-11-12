@@ -15,11 +15,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
-#include <QSplitter>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QStyle>
 #include <QToolBar>
-#include <QToolBox>
 #include <QVBoxLayout>
 
 namespace rc::app {
@@ -62,12 +61,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root));
     resize(1400, 900);
 
-    // Left panel: project tree, outline, favourites [UI-L1..4].
-    auto* toolbox = new QToolBox;
+    // Outline on the left; project tree and favourites on the right [UI-L1..4].
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
-    toolbox->addItem(tree_, "Project");
     auto* outlineBox = new QWidget;
     auto* ol = new QVBoxLayout(outlineBox);
     ol->setContentsMargins(0, 0, 0, 0);
@@ -84,14 +81,22 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     outline_->setHeaderLabels({"Member", "Detail"});
     outline_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     ol->addWidget(outline_);
-    toolbox->addItem(outlineBox, "Outline");
     favourites_ = new QListWidget;
-    toolbox->addItem(favourites_, "Favourites");
-    toolbox->setCurrentIndex(1);
-    auto* left = new QDockWidget("Navigator");
-    left->setObjectName("navigator");
-    left->setWidget(toolbox);
-    addDockWidget(Qt::LeftDockWidgetArea, left);
+
+    auto* outlineDock = new QDockWidget("Outline");
+    outlineDock->setObjectName("outline");
+    outlineDock->setWidget(outlineBox);
+    addDockWidget(Qt::LeftDockWidgetArea, outlineDock);
+    auto* projectDock = new QDockWidget("Project");
+    projectDock->setObjectName("project");
+    projectDock->setWidget(tree_);
+    addDockWidget(Qt::RightDockWidgetArea, projectDock);
+    auto* favouritesDock = new QDockWidget("Favourites");
+    favouritesDock->setObjectName("favourites");
+    favouritesDock->setWidget(favourites_);
+    splitDockWidget(projectDock, favouritesDock, Qt::Vertical);
+    resizeDocks({projectDock, favouritesDock}, {660, 330}, Qt::Vertical);
+    resizeDocks({outlineDock, projectDock}, {340, 300}, Qt::Horizontal);
 
     // Centre: one tab per opened Component (a 3D view beside the XML).
     tabs_ = new QTabWidget;
@@ -124,7 +129,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* id = new QDockWidget("Inspector");
     id->setObjectName("inspector");
     id->setWidget(insp);
-    addDockWidget(Qt::RightDockWidgetArea, id);
+    addDockWidget(Qt::BottomDockWidgetArea, id);
+    tabifyDockWidget(pd, id);   // Problems and Inspector share the bottom area as tabs
+    pd->raise();
 
     monitor_ = new MonitorWindow(session_, this);
     connect(monitor_, &MonitorWindow::openRevision, this, [this](int rev) {
@@ -144,6 +151,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         monitor_->show();
         monitor_->raise();
     });
+    view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
+    view->addSeparator();
     view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
     for (auto [name, key] : {std::pair{"Isometric", "1"}, {"Front", "2"}, {"Top", "3"}, {"Right", "4"}})
         view->addAction(name, QKeySequence(key), this, [this, n = QString(name).toLower()] {
@@ -219,25 +228,16 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     auto tab = std::make_unique<Tab>();
     tab->component = qn.toStdString();
     tab->pinnedRevision = pinnedRevision;
-    auto* split = new QSplitter;
     tab->view = new View3D;
-    tab->xml = new QPlainTextEdit;
-    tab->xml->setReadOnly(true);
-    tab->xml->setFont(QFont("monospace"));
-    tab->xml->setLineWrapMode(QPlainTextEdit::NoWrap);
-    split->addWidget(tab->view);
-    split->addWidget(tab->xml);
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 2);
-    tab->page = split;
+    tab->page = tab->view;
     connect(tab->view, &View3D::hovered, this, [this](const QString& t) {
         statusBar()->showMessage(t.section('\n', 0, 0));
     });
     QString title = qn + (pinnedRevision ? QString(" @ #%1").arg(pinnedRevision) : QString());
     Tab* raw = tab.get();
     tabList_.push_back(std::move(tab));
-    tabs_->addTab(split, title);
-    tabs_->setCurrentWidget(split);
+    tabs_->addTab(raw->page, title);
+    tabs_->setCurrentWidget(raw->page);
     refreshTab(*raw, false);
     onTabChanged();
 }
@@ -247,12 +247,10 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera) {
     tabProblems_.clear();
     if (!project->component(t.component)) {
         t.view->setScene({}, keepCamera);
-        t.xml->setPlainText("This Component does not exist in this revision.");
         return;
     }
     Scene scene = buildScene(*project, t.component, tabProblems_);
     t.view->setScene(std::move(scene), keepCamera);
-    t.xml->setPlainText(q(io::componentToXml(*project->component(t.component))));
 }
 
 void MainWindow::onRevisionChanged() {
@@ -267,6 +265,42 @@ void MainWindow::onTabChanged() {
     refreshOutline();
     refreshProblems();
     refreshInspector();
+    refreshSource();
+}
+
+void MainWindow::showSource() {
+    if (!sourceWindow_) {
+        sourceWindow_ = new QWidget(this, Qt::Window);
+        sourceWindow_->resize(720, 640);
+        auto* l = new QVBoxLayout(sourceWindow_);
+        l->setContentsMargins(0, 0, 0, 0);
+        source_ = new QPlainTextEdit;
+        source_->setReadOnly(true);   // the UI does not edit the design [PRI-1]
+        source_->setFont(QFont("monospace"));
+        source_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        l->addWidget(source_);
+    }
+    refreshSource();
+    sourceWindow_->show();
+    sourceWindow_->raise();
+    sourceWindow_->activateWindow();
+}
+
+void MainWindow::refreshSource() {
+    if (!source_) return;
+    Tab* t = currentTab();
+    if (!t) {
+        sourceWindow_->setWindowTitle("RobotCAD - Source");
+        source_->clear();
+        return;
+    }
+    auto project = projectFor(*t);
+    QString title = q(t->component) + (t->pinnedRevision ? QString(" @ #%1").arg(t->pinnedRevision) : QString());
+    sourceWindow_->setWindowTitle("RobotCAD - Source of " + title);
+    const Component* c = project->component(t->component);
+    int scroll = source_->verticalScrollBar()->value();
+    source_->setPlainText(c ? q(io::componentToXml(*c)) : "This Component does not exist in this revision.");
+    source_->verticalScrollBar()->setValue(scroll);
 }
 
 void MainWindow::refreshTree() {

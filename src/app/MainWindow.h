@@ -39,7 +39,6 @@ private:
         std::string component;
         int pinnedRevision = 0;   // 0: follows the current revision
         View3D* view = nullptr;
-        QPlainTextEdit* xml = nullptr;
         QWidget* page = nullptr;
     };
     Tab* currentTab();
@@ -52,6 +51,8 @@ private:
     void refreshStatus();
     void applyVisibility();
     void showReadMeFirst();
+    void showSource();
+    void refreshSource();
 
     script::Session* session_;
     mcp::McpServer* server_;
@@ -67,6 +68,8 @@ private:
     QLabel* statusRevision_ = nullptr;
     QLabel* statusSaved_ = nullptr;
     MonitorWindow* monitor_ = nullptr;
+    QWidget* sourceWindow_ = nullptr;       // "View > Show source...": the XML of the open Component
+    QPlainTextEdit* source_ = nullptr;
     std::vector<std::unique_ptr<Tab>> tabList_;
     std::vector<Problem> tabProblems_;
     bool updatingOutline_ = false;
