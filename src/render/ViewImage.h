@@ -1,6 +1,7 @@
-// 3D views as images [RV-*], rendered in software (a z-buffer rasterizer on a
-// QImage). It needs no GPU and no GUI thread, so scripts and tests can render
-// anywhere, and the same input always gives the same pixels.
+// 3D views as images [RV-*]. Bodies are drawn with OpenGL into an offscreen
+// framebuffer on the GUI thread (GlSurface); anchors, rulers and labels are
+// painted on top with QPainter. Needs a display; scripts on the worker thread
+// hand the drawing to the GUI thread.
 #pragma once
 
 #include "core/Model.h"

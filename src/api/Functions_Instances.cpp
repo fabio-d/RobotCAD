@@ -553,11 +553,12 @@ void registerInstanceFunctions(Registry& r) {
                           "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
                           "are drawn and listed with the distance parallel to the image and the true 3D distance, so "
                           "foreshortening is never misread [RV-6]. Reference instances and construction layers are "
-                          "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9].",
+                          "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
+                          "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
                     "camera, in order) }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
-                      "size above the cap", "pose given (not before milestone 5)"},
+                      "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)"},
            .guides = {"views"},
            .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
                     "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"The body\");\n"

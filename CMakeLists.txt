@@ -52,11 +52,18 @@ add_library(robotcad_engine STATIC
 target_include_directories(robotcad_engine PUBLIC src ${GEN_DIR})
 target_include_directories(robotcad_engine SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(robotcad_engine PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Qml Qt6::HttpServer Qt6::Concurrent
+  Qt6::Core Qt6::Gui Qt6::OpenGL Qt6::Qml Qt6::HttpServer Qt6::Concurrent
   Eigen3::Eigen
   TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing)
 target_compile_options(robotcad_engine PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 set_source_files_properties(${FLEX_ExprLexer_OUTPUTS} PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-function")
+
+# Tests render 3D views with OpenGL, which needs an X display (no window is shown).
+if(DEFINED ENV{DISPLAY} AND NOT "$ENV{DISPLAY}" STREQUAL "")
+  set(ROBOTCAD_TEST_DISPLAY "$ENV{DISPLAY}" CACHE STRING "X display used by the tests for OpenGL")
+else()
+  set(ROBOTCAD_TEST_DISPLAY ":0" CACHE STRING "X display used by the tests for OpenGL")
+endif()
 
 # ---------------------------------------------------------------------------
 # [API-3] The build fails if any registered function lacks a description or
@@ -90,5 +97,6 @@ foreach(src ${TEST_SOURCES})
   target_link_libraries(${name} PRIVATE robotcad_engine Qt6::Test)
   target_compile_definitions(${name} PRIVATE ROBOTCAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  # Offscreen windows, but a real display for OpenGL (render_view draws with it).
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY}")
 endforeach()

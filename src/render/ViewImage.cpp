@@ -1,5 +1,8 @@
 #include "render/ViewImage.h"
 
+#include "core/Problem.h"
+#include "render/GlSurface.h"
+
 #include <QBuffer>
 #include <QFont>
 #include <QImage>
@@ -70,8 +73,6 @@ std::optional<Camera> standardCamera(const std::string& view) {
 QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnchor>& anchors, std::vector<Ruler>& rulers,
                   const Camera& camera, const ViewOptions& opt) {
     const int W = opt.width, H = opt.height;
-    QImage img(W, H, QImage::Format_RGB32);
-    img.fill(QColor(248, 248, 246));
     Projector pr;
     pr.cam = camera;
     pr.cam.forward.normalize();
@@ -109,109 +110,45 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         pr.focal = (H / 2.0) / std::tan(pr.cam.fovDeg * M_PI / 360.0);
     }
 
-    std::vector<float> zbuf(size_t(W) * size_t(H), std::numeric_limits<float>::infinity());
-    auto px = [&](int x, int y) -> QRgb& { return reinterpret_cast<QRgb*>(img.scanLine(y))[x]; };
-
-    struct V { double x, y, d; Eigen::Vector3d p, n; };
-    auto rasterize = [&](const ViewBody& b, bool transparentPass, std::vector<float>& zb) {
-        const geom::Mesh& m = *b.mesh;
-        QColor base = b.style.colour.value_or(b.colour);
-        if (b.style.highlight) base = QColor((base.red() + 255) / 2, (base.green() + 140) / 2, base.blue() / 2);
-        double alpha = 1.0 - std::clamp(b.style.transparency, 0.0, 1.0);
-        for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
-            V v[3];
-            bool ok = true;
-            for (int k = 0; k < 3; ++k) {
-                size_t i = size_t(m.indices[t + size_t(k)]) * 3;
-                v[k].p = Eigen::Vector3d(m.positions[i], m.positions[i + 1], m.positions[i + 2]);
-                v[k].n = Eigen::Vector3d(m.normals[i], m.normals[i + 1], m.normals[i + 2]);
-                ok &= pr.project(v[k].p, v[k].x, v[k].y, v[k].d);
-            }
-            if (!ok) continue;
-            double area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
-            if (std::fabs(area) < 1e-12) continue;
-            int x0 = std::max(0, int(std::floor(std::min({v[0].x, v[1].x, v[2].x}))));
-            int x1 = std::min(W - 1, int(std::ceil(std::max({v[0].x, v[1].x, v[2].x}))));
-            int y0 = std::max(0, int(std::floor(std::min({v[0].y, v[1].y, v[2].y}))));
-            int y1 = std::min(H - 1, int(std::ceil(std::max({v[0].y, v[1].y, v[2].y}))));
-            for (int y = y0; y <= y1; ++y)
-                for (int x = x0; x <= x1; ++x) {
-                    double sx = x + 0.5, sy = y + 0.5;
-                    double w0 = ((v[1].x - sx) * (v[2].y - sy) - (v[2].x - sx) * (v[1].y - sy)) / area;
-                    double w1 = ((v[2].x - sx) * (v[0].y - sy) - (v[0].x - sx) * (v[2].y - sy)) / area;
-                    double w2 = 1 - w0 - w1;
-                    if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
-                    double d = w0 * v[0].d + w1 * v[1].d + w2 * v[2].d;
-                    float& z = zb[size_t(y) * size_t(W) + size_t(x)];
-                    if (d >= z) continue;
-                    Eigen::Vector3d wp = w0 * v[0].p + w1 * v[1].p + w2 * v[2].p;
-                    if (opt.section && (wp - opt.section->point).dot(opt.section->normal) > 0) continue;
-                    Eigen::Vector3d n = (w0 * v[0].n + w1 * v[1].n + w2 * v[2].n);
-                    double nn = n.norm();
-                    double light = nn > 0 ? std::fabs(n.dot(pr.cam.forward)) / nn : 1.0;
-                    double I = 0.32 + 0.68 * light;
-                    int r = std::min(255, int(base.red() * I)), g = std::min(255, int(base.green() * I)),
-                        bl = std::min(255, int(base.blue() * I));
-                    QRgb& out = px(x, y);
-                    if (transparentPass) {
-                        r = int(r * alpha + qRed(out) * (1 - alpha));
-                        g = int(g * alpha + qGreen(out) * (1 - alpha));
-                        bl = int(bl * alpha + qBlue(out) * (1 - alpha));
-                    } else z = float(d);
-                    out = qRgb(r, g, bl);
-                }
+    // Shaded bodies and edges: OpenGL, offscreen, on the GUI thread.
+    QMatrix4x4 view, proj;
+    QVector3D f(float(pr.cam.forward.x()), float(pr.cam.forward.y()), float(pr.cam.forward.z()));
+    QVector3D u(float(pr.up.x()), float(pr.up.y()), float(pr.up.z()));
+    if (pr.cam.perspective) {
+        QVector3D eye(float(pr.cam.eye.x()), float(pr.cam.eye.y()), float(pr.cam.eye.z()));
+        view.lookAt(eye, eye + f, u);
+        double far = 0;
+        for (int i = 0; i < 8; ++i) {
+            Eigen::Vector3d c((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z());
+            far = std::max(far, (c - pr.cam.eye).dot(pr.cam.forward));
         }
-    };
-    auto drawEdges = [&](const ViewBody& b, std::vector<float>* zb, QColor colour, int thick) {
-        const geom::Mesh& m = *b.mesh;
-        double eps = 2e-3 * size + 1e-6;
-        for (auto& line : m.edges)
-            for (size_t i = 0; i + 5 < line.size(); i += 3) {
-                Eigen::Vector3d a(line[i], line[i + 1], line[i + 2]), c(line[i + 3], line[i + 4], line[i + 5]);
-                double ax, ay, ad, cx, cy, cd;
-                if (!pr.project(a, ax, ay, ad) || !pr.project(c, cx, cy, cd)) continue;
-                int steps = std::max(1, int(std::ceil(std::max(std::fabs(cx - ax), std::fabs(cy - ay)))));
-                for (int s = 0; s <= steps; ++s) {
-                    double t = double(s) / steps;
-                    Eigen::Vector3d wp = a + t * (c - a);
-                    if (opt.section && (wp - opt.section->point).dot(opt.section->normal) > 0) continue;
-                    double x = ax + t * (cx - ax), y = ay + t * (cy - ay), d = ad + t * (cd - ad);
-                    for (int oy = 0; oy < thick; ++oy)
-                        for (int ox = 0; ox < thick; ++ox) {
-                            int ix = int(x) + ox - thick / 2, iy = int(y) + oy - thick / 2;
-                            if (ix < 0 || iy < 0 || ix >= W || iy >= H) continue;
-                            if (zb && d > (*zb)[size_t(iy) * size_t(W) + size_t(ix)] + eps) continue;
-                            px(ix, iy) = colour.rgb();
-                        }
-                }
-            }
-    };
-
-    // Opaque solids, then their edges, then transparent ones, then items drawn on top.
-    std::vector<const ViewBody*> opaque, transparent, onTop;
-    for (auto& b : bodies) {
-        if (b.style.hidden || !b.mesh) continue;
-        if (!b.style.occlude) onTop.push_back(&b);
-        else if (b.style.transparency > 0.0) transparent.push_back(&b);
-        else opaque.push_back(&b);
+        proj.perspective(float(pr.cam.fovDeg), float(W) / float(H), float(std::max(1e-3 * size, 0.01)),
+                         float(std::max(far, 0.0) + size));
+    } else {
+        view.lookAt(QVector3D(0, 0, 0), f, u);
+        double dmin = 1e300, dmax = -1e300;
+        for (int i = 0; i < 8; ++i) {
+            Eigen::Vector3d c((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z());
+            dmin = std::min(dmin, c.dot(pr.cam.forward));
+            dmax = std::max(dmax, c.dot(pr.cam.forward));
+        }
+        double halfW = W / (2.0 * pr.scale), halfH = H / (2.0 * pr.scale);
+        proj.ortho(float(pr.centre.x() - halfW), float(pr.centre.x() + halfW), float(pr.centre.y() - halfH),
+                   float(pr.centre.y() + halfH), float(dmin - 0.1 * size), float(dmax + 0.1 * size));
     }
-    for (auto* b : opaque)
-        if (b->style.style != "contour") rasterize(*b, false, zbuf);
-    for (auto* b : opaque) {
-        QColor c = b->style.style == "contour" ? b->style.colour.value_or(b->colour).darker(150) : QColor(45, 45, 45);
-        if (b->style.highlight) c = QColor(230, 110, 0);
-        drawEdges(*b, &zbuf, c, b->style.highlight ? 2 : 1);
-    }
-    for (auto* b : transparent) {
-        if (b->style.style != "contour") rasterize(*b, true, zbuf);
-        drawEdges(*b, &zbuf, b->style.colour.value_or(b->colour).darker(170), 1);
-    }
-    if (!onTop.empty()) {
-        std::vector<float> topZ(size_t(W) * size_t(H), std::numeric_limits<float>::infinity());
-        for (auto* b : onTop)
-            if (b->style.style != "contour") rasterize(*b, b->style.transparency > 0, topZ);
-        for (auto* b : onTop) drawEdges(*b, nullptr, b->style.highlight ? QColor(230, 110, 0) : QColor(45, 45, 45), b->style.highlight ? 2 : 1);
-    }
+    SurfaceRequest sr;
+    sr.bodies = &bodies;
+    sr.width = W;
+    sr.height = H;
+    sr.viewProjection = proj * view;
+    sr.forward = f;
+    sr.section = opt.section;
+    std::string error;
+    auto surface = renderSurface(sr, &error);
+    if (!surface)
+        throw reject("no_opengl", "render_view: " + error,
+                     "3D views are drawn with OpenGL and need a display; run RobotCAD in a desktop session", "views");
+    QImage img = *surface;
 
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing);
