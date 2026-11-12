@@ -120,6 +120,10 @@ private slots:
         r = run(ses, "edit", "add_instance(\"shapes::Stack\", \"extra\", \"shapes::Cylinder\", {doc: \"x\"}); add_constraint(\"shapes::Stack\", mate_fixed(\"extra.missing_frame\", \"origin\"));");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("exposes no anchor `missing_frame`"), r.text.c_str());
+        // A public name used inside its own Component: the error says which inner name to use.
+        r = run(ses, "query", "return measure(\"shapes::Stack\", \"origin\", \"apex_point\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("public name") && txt(r).contains("`cone.apex_point`"), r.text.c_str());
         // A Component cycle is rejected at edit time [CMP-3].
         r = run(ses, "edit", "add_instance(\"shapes::Cylinder\", \"loop\", \"shapes::Stack\", {doc: \"x\"});");
         QVERIFY(r.isError);
@@ -135,7 +139,9 @@ private slots:
         runFile(again, "edit", "stack_shapes.edit.js");
         runFile(again, "edit", "stack.edit.js");
         run(again, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.radius = 12mm\")); return 0;");
-        QVERIFY(io::projectFiles(*again.revisions().current().project) == io::projectFiles(*ses.revisions().current().project));
+        QVERIFY(io::projectFiles(*again.revisions().current().project) == io::projectFiles(*ses.revisions().current().project));        // A frame expression declared as a point gives its origin.
+        r = run(ses, "edit", "declare_anchor(\"shapes::Cone\", \"tip_again\", \"point\", \"translate(origin, 0mm, 0mm, height)\", \"x\"); return list_anchors(\"shapes::Cone\").find(a => a.name === \"tip_again\").origin[2];");
+        QVERIFY2(!r.isError && txt(r).startsWith("15"), r.text.c_str());
     }
 
     // DESIGN_DOC 16.1: the fine-grained mates, the "removes 1 of 3" rejection and the spin DOF [RED-2, NOAUTO-2].

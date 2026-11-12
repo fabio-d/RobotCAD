@@ -7,7 +7,11 @@ stops existing, but an analytic anchor for that plane still works.
 
 ## Vocabulary (declare_anchor definitions)
 - `origin` - the Component's own frame. `origin.xy`, `origin.xz`, `origin.yz` - its planes (normals +Z, -Y, +X).
-  `origin.x`, `origin.y`, `origin.z` - its axes. `F.origin` - the point of any frame F.
+  `origin.x`, `origin.y`, `origin.z` - its axes. `F.origin` - the point of a named frame F.
+- Members (`.origin`, `.xy`, `.z`, ...) follow a name, never a function call: `translate(origin, 0mm, 0mm, h).origin`
+  is a syntax error. A frame expression can be declared directly as a point, axis or plane: declared as a point
+  it gives its origin, as an axis its z axis, as a plane its xy plane. So a tip point is
+  `declare_anchor(C, "tip_point", "point", "translate(origin, 0mm, 0mm, height)", ...)`.
 - another anchor by name, and its members the same way (`top_frame.xy`).
 - `section.outline.centre` - a sketch point, on its sketch plane.
 - `offset(plane, d)`, `translate(frame, dx, dy, dz)`, `rotate(frame, x|y|z, angle)`,

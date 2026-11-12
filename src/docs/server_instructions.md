@@ -36,8 +36,8 @@ for Components, parameters, dimensions, anchors, layers, checks and materials.
 ALWAYS VERIFY. An accepted edit is not necessarily a correct one: a constraint can
 land on the wrong branch. After every edit: read the change report, check that the
 degrees of freedom changed as you expected (get_dof_report), measure what you just
-placed (get_resolved_values, list_anchors), run check_design, then render and look
-(render_sketch + attach). Trust numbers over pictures.
+placed (measure, get_resolved_values, list_anchors), run check_design, then render
+and look (render_view or render_sketch, then attach). Trust numbers over pictures.
 
 HOW TO WORK. At the start, read get_project_notes() and the outline (get_outline)
 of the Components involved. Then: explore, plan, edit in small scripts, verify,
@@ -64,11 +64,12 @@ when work is unsaved (replies say "(unsaved)"), and save when they ask or at
 sensible points. In a git repository the project is in git mode and files are
 written only by commits (commit tools arrive in a later milestone).
 
-LIMITS (this version). Milestone 1: single Components with parameters, dimensions,
-sketches, constraints, extrude, layers, materials, anchors and checks. Instances,
-mates, 3D views, joints, modifiers and the other features come in later
-milestones; their functions do not exist yet. Contact between bodies is not
-simulated. A solver that does not converge has not proven that no solution exists.
+LIMITS (this version). Available: Components with parameters, dimensions, sketches,
+constraints, extrude and revolve, layers, materials, anchors, checks, instances,
+exposure, mates, 3D views (render_view) and measurements. Not yet: modifiers (cuts),
+fillets, joints and poses, envelopes, import, export, git; their functions do not
+exist yet (get_guide("known_gaps")). Contact between bodies is not simulated. A
+solver that does not converge has not proven that no solution exists.
 
 MORE. list_api lists functions. describe_api explains one (signature, reply fields,
 errors, example). get_guide(topic) explains a concept; get_guide() lists topics.

@@ -36,7 +36,9 @@ two points on the axis removes only 1 of 3: "removes 1 of 3; 2 already fixed by 
 ## Branches
 Coaxial, parallel and plane-coincident mates have two branches: the same direction or the opposite one. Tangent
 mates have two branches as well: which side, or external versus internal. If both branches are possible, the script
-stops with candidates and preview images; rerun with `{candidate: "A"}` or an affinity. The chosen branch is kept by
+stops with candidates and preview images; rerun with `{candidate: "A"}` or an affinity. The ids are fixed, so you
+can choose up front: for coaxial and parallel, A means the same direction and B the opposite one; for
+plane-coincident, A means normals pointing the same way and B normals opposed (planes facing each other). The chosen branch is kept by
 the stored values. When a mate is added, the moving instance may be turned to start on the requested branch.
 
 ## The spin that never shows

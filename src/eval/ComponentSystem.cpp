@@ -477,6 +477,11 @@ struct ComponentSystem::Scope {
             if (ent == "origin" || ent == "x_axis" || ent == "y_axis") return fixedSketchRef(rest);
             return entityRef(head, ent, sub, why);
         }
+        // A public name of this Component used inside it.
+        if (why && why->empty())
+            if (const Exposure* e = cs.comp_.exposure("dimension", path))
+                *why = "`" + path + "` is the public name under which " + cs.comp_.qualifiedName + " exposes `" +
+                       e->member + "` to its users; inside " + cs.comp_.qualifiedName + " write `" + e->member + "`";
         return std::nullopt;
     }
 

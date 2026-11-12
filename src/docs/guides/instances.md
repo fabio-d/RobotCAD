@@ -23,6 +23,8 @@ Naming a private member is rejected, with the call that would expose it.
 - The same member may be exposed several times under different names. It costs nothing.
 - `expose_through("Robot", "arm/wrist/servo.shaft_axis", {as: "tool_axis"})` exposes one member through every level in
   one call.
+- Public names are for users of the Component, not for the Component itself. Inside `Stack`, which exposes
+  `cyl.top_frame` as `seam_frame`, write `cyl.top_frame`; whoever contains a stack writes `stack.seam_frame`.
 - Expose frames, so that one `mate_fixed` attaches a part. A part with rotational symmetry must expose a frame or a
   reference direction, not only its axis.
 

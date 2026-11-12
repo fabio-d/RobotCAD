@@ -350,7 +350,8 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
             continue;
         }
         Candidate c;
-        c.id = std::string(1, char('A' + cands.size()));
+        // Ids follow the branch, not the order of success, so they can be chosen up front.
+        c.id = std::string(1, char('A' + (bc->branchCount > 1 ? b : int(cands.size()))));
         c.description = bc->branchCount > 1 ? bc->branchText[b] : "the nearest solution";
         auto flips = orientationFlips(orientBefore, trial.loopOrientations());
         auto moved = movedFreeDimensions(base, trial, targets);

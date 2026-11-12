@@ -4,6 +4,8 @@
 #include "expr/Ast.h"
 #include "geom/Build.h"
 
+#include <cstring>
+
 namespace rc::api {
 
 namespace {
@@ -173,18 +175,19 @@ void registerConstraintFunctions(Registry& r) {
          "mate_distance_along_axis then.",
          "return mate_coincident(\"peg.base_frame.origin\", \"origin.origin\");", mateSetup},
         {"mate_plane_coincident", {"a_plane", "b_plane"}, nullptr, "3", "Two planes coincide (has two branches)",
-         "The planes coincide; their normals are aligned or opposed (two branches, chosen like a tangent: "
-         "candidates, or the nearest from the stored values). Planes of a frame: \"frame.xy\", \".xz\", \".yz\".",
+         "The planes coincide; their normals point the same way (candidate A) or are opposed, the planes "
+         "facing each other (B). Planes of a frame: \"frame.xy\", \".xz\", \".yz\".",
          "return mate_plane_coincident(\"peg.base_frame.xy\", \"origin.xy\");", mateSetup},
         {"mate_coaxial", {"a_axis", "b_axis"}, nullptr, "4", "Two axes on one line (has two branches)",
-         "The axes lie on one line, pointing the same way or opposite ways (two branches). Leaves the slide "
+         "The axes lie on one line, pointing the same way (candidate A) or opposite ways (B); give "
+         "{candidate: \"A\"} to add_constraint to choose up front. Leaves the slide "
          "along and the spin about the axis: both are design DOF until constrained [NOAUTO-2].",
          "return mate_coaxial(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
         {"mate_point_on_line", {"point", "axis"}, nullptr, "2", "A point lies on an axis line",
          "The point lies on the (infinite) line of the axis.",
          "return mate_point_on_line(\"peg.base_frame.origin\", \"origin.z\");", mateSetup},
         {"mate_parallel", {"a", "b"}, nullptr, "2", "Two axes, or two planes, parallel (has two branches)",
-         "Directions parallel: same or opposite (two branches).",
+         "Directions parallel: same (candidate A) or opposite (B).",
          "return mate_parallel(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
         {"mate_point_on_plane", {"point", "plane"}, nullptr, "1", "A point lies on a plane",
          "The point lies in the plane.", "return mate_point_on_plane(\"peg.base_frame.origin\", \"origin.xy\");", mateSetup},
@@ -215,9 +218,18 @@ void registerConstraintFunctions(Registry& r) {
         f.name = s.name;
         f.category = "mates";
         f.readOnly = true;
-        for (size_t i = 0; i < s.refs.size(); ++i)
-            f.args.push_back({s.refs[i], "string", "an anchor: own (\"top_frame\", \"origin.xy\") or an instance's "
-                                                   "exposed one (\"cyl.top_frame\", \"cyl.top_frame.xy\")", false});
+        for (size_t i = 0; i < s.refs.size(); ++i) {
+            std::string n = s.refs[i], doc;
+            auto ends = [&](const char* suf) { return n.size() >= strlen(suf) && n.compare(n.size() - strlen(suf), strlen(suf), suf) == 0; };
+            if (ends("frame")) doc = "a frame anchor, e.g. \"cyl.top_frame\" or \"origin\"";
+            else if (ends("point")) doc = "a point anchor; a frame's point is written \"cyl.top_frame.origin\"";
+            else if (ends("axis")) doc = "an axis anchor, e.g. \"cyl.axis\", or a frame's axis \"cyl.top_frame.z\"";
+            else if (ends("direction")) doc = "an axis whose direction is used, e.g. a frame's \"cyl.top_frame.x\"";
+            else if (ends("plane")) doc = "a plane anchor, e.g. a frame's plane \"cyl.top_frame.xy\" or \"origin.xy\"";
+            else doc = "an anchor (see the description for the kinds accepted)";
+            doc += "; own, or an instance's exposed one (\"inst.anchor\")";
+            f.args.push_back({n, "string", doc, false});
+        }
         if (s.valueUnit && std::string(s.valueUnit) == "vec3")
             f.args.push_back({"offset", "[dx, dy, dz] | string", "mm or expressions, along b's axes", false});
         else if (s.valueUnit)

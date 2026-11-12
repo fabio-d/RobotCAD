@@ -210,6 +210,12 @@ SymPlacement AnchorEvaluator::nameRef(const std::string& path, const std::string
             for (auto& e : child->component().exposures)
                 if (e.kind == "anchor") names.push_back(in.name + "." + e.as);
     std::string m = what + ": unknown anchor " + q(path);
+    std::string head = path.substr(0, path.find('.'));
+    if (const Exposure* e = comp.exposure("anchor", head)) {
+        m += "; " + q(head) + " is the public name under which " + comp.qualifiedName + " exposes " + q(e->member) +
+             " to its users. Inside " + comp.qualifiedName + " write " + q(e->member + path.substr(head.size()));
+        throw reject("unknown_anchor", m, {}, "instances");
+    }
     auto sug = expr::suggestNames(path, names);
     if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
     throw reject("unknown_anchor", m, {}, "anchors");
