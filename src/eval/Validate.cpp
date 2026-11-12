@@ -1,6 +1,7 @@
 #include "eval/Validate.h"
 
 #include "expr/Ast.h"
+#include "geom/Build.h"
 
 #include <algorithm>
 #include <cmath>
@@ -509,6 +510,11 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             }
         }
         for (auto& p : evaluateChecks(cs)) out.push_back(p);
+        // Geometry: every feature builds and every body is valid [KRN-6].
+        geom::BuildOptions bo;
+        bo.tessellate = false;
+        auto built = geom::build(project, cs, bo);
+        for (auto& p : built.problems) withComponent(p);
         auto dof = cs.dofReport();
         if (dof.unreliable)
             withComponent(Problem{Severity::Warning, "dof_unreliable", dof.unreliableReason, {}, {}, "constraints"});
