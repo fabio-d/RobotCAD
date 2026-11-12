@@ -175,7 +175,10 @@ public:
             prog_->setUniformValue("lit", 1);
             prog_->setUniformValue("colour", QVector4D(float(c.redF()), float(c.greenF()), float(c.blueF()), float(alpha)));
             gl->glEnable(GL_POLYGON_OFFSET_FILL);
-            gl->glPolygonOffset(1.0f, 1.0f);
+            // Transparent bodies sit a little further back, so a ghost lying exactly on a
+            // part's face (a cavity on the floor it cut) does not fight it.
+            if (alpha < 1.0) gl->glPolygonOffset(4.0f, 16.0f);
+            else gl->glPolygonOffset(1.0f, 1.0f);
             g.fillVao->bind();
             gl->glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, nullptr);
             g.fillVao->release();

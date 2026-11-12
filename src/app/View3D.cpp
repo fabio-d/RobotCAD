@@ -242,7 +242,11 @@ void View3D::paintGL() {
         shaded_.setUniformValue("mvp", mvp);
         shaded_.setUniformValue("view", view);
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(1, 1);
+        // Construction bodies sit a little further back: where one lies exactly on a
+        // part's face (a cavity on the floor it cut), the part's face wins cleanly
+        // instead of fighting it pixel by pixel.
+        if (pass == 0) glPolygonOffset(1, 1);
+        else glPolygonOffset(4, 16);
         if (pass == 1) glDepthMask(GL_FALSE);
         for (size_t i = 0; i < scene_.bodies.size(); ++i) {
             auto& b = scene_.bodies[i];
