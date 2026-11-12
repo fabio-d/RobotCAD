@@ -168,6 +168,20 @@ std::string componentToXml(const Component& c) {
         for (auto& con : sk.constraints) writeConstraint(x, con);
         x.w.writeEndElement();
     }
+    for (auto& in : c.instances) {
+        x.w.writeStartElement("instance");
+        x.member(in);
+        x.attr("component", in.component, true);
+        if (in.reference) x.attr("reference", "true");
+        x.common(in);
+        for (auto& [param, value] : in.bindings) {
+            x.w.writeEmptyElement("bind");
+            x.attr("parameter", param, true);
+            x.attr("value", value, true);
+        }
+        x.notes(in.notes);
+        x.w.writeEndElement();
+    }
     for (auto& f : c.features) {
         x.w.writeStartElement("feature");
         x.member(f);
@@ -176,6 +190,8 @@ std::string componentToXml(const Component& c) {
         x.attr("profile", joinWords(f.profile));
         x.attr("extent", f.extent == "distance" ? std::string() : f.extent);
         x.attr("distance", f.distance);
+        x.attr("axis", f.axis);
+        x.attr("angle", f.angle);
         if (f.symmetric) x.attr("symmetric", "true");
         if (f.reverse) x.attr("reverse", "true");
         x.attr("layer", f.layer, true);
@@ -475,16 +491,35 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                 } else x.unknownElement("sketch");
             }
             c.sketches.push_back(sk);
+        } else if (el == "instance") {
+            Instance in;
+            x.attrs({"name", "component"}, {"reference", "requires", "doc"});
+            x.readMemberCommon(in);
+            in.component = x.get("component");
+            in.reference = isTrue(x.get("reference"));
+            if (!isValidQualifiedName(in.component))
+                x.problem("instance `" + in.name + "`: `" + in.component + "` is not a valid qualified name");
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("bind")) {
+                    x.attrs({"parameter", "value"}, {});
+                    in.bindings[x.get("parameter")] = x.get("value");
+                    x.r.skipCurrentElement();
+                } else if (x.r.name() == QLatin1String("note")) in.notes.push_back(x.text());
+                else x.unknownElement("instance");
+            }
+            c.instances.push_back(in);
         } else if (el == "feature") {
             Feature f;
             x.attrs({"name", "type", "sketch", "layer"},
-                    {"profile", "extent", "distance", "symmetric", "reverse", "requires", "doc"});
+                    {"profile", "extent", "distance", "axis", "angle", "symmetric", "reverse", "requires", "doc"});
             x.readMemberCommon(f);
             f.type = x.get("type");
             f.sketch = x.get("sketch");
             f.profile = splitWords(x.get("profile"));
             f.extent = x.get("extent").empty() ? "distance" : x.get("extent");
             f.distance = x.get("distance");
+            f.axis = x.get("axis");
+            f.angle = x.get("angle");
             f.symmetric = isTrue(x.get("symmetric"));
             f.reverse = isTrue(x.get("reverse"));
             f.layer = x.get("layer");

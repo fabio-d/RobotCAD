@@ -22,6 +22,7 @@ struct Image {
     std::string label;
     QByteArray png;
     int width = 0, height = 0;
+    std::string caption;    // appended to the label when attached (e.g. a ruler table)
 };
 
 struct TraceEntry {

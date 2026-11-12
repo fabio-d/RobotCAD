@@ -26,6 +26,8 @@ struct Mesh {
 };
 
 struct Body {
+    std::string instance;                    // instance path below the built Component ("" for its own bodies)
+    bool reference = false;                  // [INS-4] from a reference instance: ghosted, not product
     std::string layer;
     std::string name;                        // "<layer>" or "<layer>#2" when a layer has several bodies
     std::string material;                    // qualified name; empty for construction

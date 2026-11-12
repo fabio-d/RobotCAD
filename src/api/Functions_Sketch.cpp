@@ -274,11 +274,36 @@ void registerSketchFunctions(Registry& r) {
                return m;
            }});
 
+    r.add({.name = "revolve",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ sketch: string, axis: string, layer: string, angle?: number | string, profile?: string[] }",
+                     "axis: a line of the sketch (often a construction line) or x_axis / y_axis; angle in deg or an "
+                     "expression (default a full turn)", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a revolution of a sketch profile about an axis",
+           .description = "Turns the selected closed loops about an axis in the sketch plane [FT-1]. The profile must "
+                          "lie on one side of the axis (it may touch it). A cone is a triangle revolved about one of "
+                          "its sides.",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"sketches"},
+           .example = "return revolve(\"body\", {sketch: \"half_section\", axis: \"y_axis\", layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "revolve");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
     r.add({.name = "add_feature",
            .category = "features",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"feature", "FeatureDescription", "from extrude()", false},
+                    {"feature", "FeatureDescription", "from extrude() or revolve()", false},
                     {"options", "{ doc?: string, requires?: string }", "optional doc and condition", true}},
            .returns = "{ ok: true }",
            .summary = "Add a feature (makes geometry in a layer)",
@@ -297,11 +322,12 @@ void registerSketchFunctions(Registry& r) {
                std::string comp = argString(ctx, a, 0, "component");
                QJSValue o = argObject(ctx, a, 1, "feature", false);
                QJSValue opts = argObject(ctx, a, 2, "options");
-               if (field(o, "feature").value_or("") != "extrude")
-                   throw badArgument(ctx, "expected a feature built with extrude()");
+               std::string type = field(o, "feature").value_or("");
+               if (type != "extrude" && type != "revolve")
+                   throw badArgument(ctx, "expected a feature built with extrude() or revolve()");
                Component& c = ctx.editComponent(comp);
                Feature f;
-               f.type = "extrude";
+               f.type = type;
                f.name = field(o, "name").value_or("");
                requireIdentifier(ctx, f.name, "a feature");
                for (auto& x : c.features)
@@ -316,9 +342,21 @@ void registerSketchFunctions(Registry& r) {
                f.reverse = boolField(o, "reverse");
                f.extent = field(o, "extent").value_or("distance");
                if (f.extent != "distance" && f.extent != "through") throw badArgument(ctx, "extent is \"distance\" or \"through\"");
+               if (type == "revolve") {
+                   f.axis = field(o, "axis").value_or("");
+                   if (f.axis.empty()) throw badArgument(ctx, "a revolve needs an axis: a line of the sketch, or x_axis / y_axis");
+                   if (f.axis != "x_axis" && f.axis != "y_axis") {
+                       auto e = c.sketch(f.sketch)->entity(f.axis);
+                       if (!e || e->kind != EntityKind::Line)
+                           throw reject("unknown_member", "add_feature: the axis " + q(f.axis) + " must be a line of sketch " + q(f.sketch), {}, "sketches");
+                   }
+                   QJSValue ang = o.property("angle");
+                   if (!ang.isUndefined()) f.angle = valueText(ctx, ang, "deg", "angle");
+               } else {
                QJSValue d = o.property("distance");
                if (!d.isUndefined()) f.distance = valueText(ctx, d, "mm", "distance");
                else if (f.extent == "distance") throw badArgument(ctx, "an extrude needs a distance");
+               }
                for (auto& p : f.profile)
                    if (!c.sketch(f.sketch)->entity(p))
                        throw reject("unknown_member", "add_feature: sketch " + q(f.sketch) + " has no entity " + q(p), {}, "sketches");

@@ -1,0 +1,666 @@
+// Composition: instances, bindings, moving instances, exposing through levels,
+// the instance tree; and measuring: measure, get_bounding_box, render_view.
+#include "api/Common.h"
+#include "eval/Anchors.h"
+#include "eval/Validate.h"
+#include "expr/Ast.h"
+#include "geom/Build.h"
+#include "render/ComponentView.h"
+
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRep_Builder.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Shape.hxx>
+
+#include <Eigen/Geometry>
+#include <QJSValueIterator>
+#include <cmath>
+#include <functional>
+
+namespace rc::api {
+
+namespace {
+
+QVariantList vec(const Eigen::Vector3d& v) {
+    auto c = [](double x) { return std::fabs(x) < 1e-12 ? 0.0 : x; };
+    return QVariantList{c(v.x()), c(v.y()), c(v.z())};
+}
+
+// Does `of` contain `qn`, directly or through other Components?
+bool contains(const Project& p, const std::string& of, const std::string& qn, std::set<std::string>& seen) {
+    if (of == qn) return true;
+    if (!seen.insert(of).second) return false;
+    const Component* c = p.component(of);
+    if (!c) return false;
+    for (auto& in : c->instances)
+        if (contains(p, in.component, qn, seen)) return true;
+    return false;
+}
+
+QVariantMap exposedSummary(const Component& c) {
+    QVariantList dims, anchors, layers;
+    for (auto& e : c.exposures) {
+        QString n = QString::fromStdString(e.as);
+        if (e.kind == "dimension") dims.push_back(n);
+        else if (e.kind == "anchor") anchors.push_back(n);
+        else if (e.kind == "layer") layers.push_back(n);
+    }
+    return QVariantMap{{"dimensions", dims}, {"anchors", anchors}, {"layers", layers}};
+}
+
+std::string bindingText(script::CallContext& ctx, const Component& child, const std::string& param, const QJSValue& v) {
+    const Parameter* p = child.parameter(param);
+    if (!p) {
+        std::vector<std::string> names;
+        for (auto& x : child.parameters) names.push_back(x.name);
+        std::string m = ctx.currentFunction + ": " + child.qualifiedName + " has no parameter " + q(param);
+        auto sug = expr::suggestNames(param, names);
+        if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+        throw reject("unknown_parameter", m, {}, "instances");
+    }
+    if (p->type == "boolean" && v.isBool()) return v.toBool() ? "true" : "false";
+    if (p->type == "enum_set" && isArrayLike(v)) {
+        std::string s;
+        int n = v.property("length").toInt();
+        for (int i = 0; i < n; ++i) s += (i ? "," : "") + v.property(quint32(i)).toString().toStdString();
+        return s;
+    }
+    if (p->type == "number") return valueText(ctx, v, p->unit.empty() ? "" : p->unit.c_str(), "the binding");
+    return v.toString().toStdString();
+}
+
+QVariantMap transformMap(const Eigen::Matrix3d& R, const Eigen::Vector3d& t) {
+    Eigen::AngleAxisd aa(R);
+    QVariantList rows;
+    for (int i = 0; i < 3; ++i) rows.push_back(vec(R.row(i).transpose()));
+    return QVariantMap{{"translation", vec(t)},
+                       {"rotation", rows},
+                       {"axis", vec(aa.angle() > 1e-12 ? aa.axis() : Eigen::Vector3d::UnitZ())},
+                       {"angle_deg", aa.angle() * 180.0 / M_PI}};
+}
+
+std::string bodyKey(const geom::Body& b) { return b.instance.empty() ? b.name : b.instance + "/" + b.name; }
+
+// A measurement operand: an anchor expression, or { instance | layer | body } for bodies.
+struct Operand {
+    std::string text;
+    bool body = false;
+    std::optional<eval::Placement> anchor;
+    TopoDS_Compound shape;
+};
+
+Operand operand(script::CallContext& ctx, eval::ComponentSystem& cs, std::optional<geom::BuildResult>& built,
+                const QJSValue& v, const char* what) {
+    Operand o;
+    if (v.isString()) {
+        o.text = v.toString().toStdString();
+        o.anchor = cs.anchors().evaluate(o.text, std::string(what) + " " + q(o.text));
+        return o;
+    }
+    if (!v.isObject()) throw badArgument(ctx, std::string(what) + " must be an anchor (string) or { instance | layer | body }");
+    if (!built) {
+        geom::BuildOptions bo;
+        bo.tessellate = false;
+        built = geom::build(ctx.project, cs, bo);
+    }
+    std::string inst = field(v, "instance").value_or(""), layer = field(v, "layer").value_or(""),
+                body = field(v, "body").value_or("");
+    o.body = true;
+    o.text = !body.empty() ? body : !inst.empty() ? inst : layer;
+    BRep_Builder bb;
+    bb.MakeCompound(o.shape);
+    int n = 0;
+    for (auto& b : built->bodies) {
+        bool hit = (!body.empty() && bodyKey(b) == body) ||
+                   (!inst.empty() && (b.instance == inst || b.instance.rfind(inst + "/", 0) == 0) &&
+                    (layer.empty() || b.layer == layer)) ||
+                   (inst.empty() && body.empty() && !layer.empty() && b.instance.empty() && b.layer == layer);
+        if (hit && b.shape) {
+            bb.Add(o.shape, *b.shape);
+            ++n;
+        }
+    }
+    if (n == 0) {
+        std::string list;
+        for (auto& b : built->bodies) list += (list.empty() ? "" : ", ") + q(bodyKey(b));
+        throw reject("unknown_item", ctx.currentFunction + ": no body matches " + q(o.text) + "; the bodies are " +
+                                         (list.empty() ? std::string("none") : list),
+                     {}, "views");
+    }
+    return o;
+}
+
+} // namespace
+
+void registerInstanceFunctions(Registry& r) {
+    r.add({.name = "add_instance",
+           .category = "instances",
+           .readOnly = false,
+           .args = {{"component", "string", "the Component that will contain the instance", false},
+                    {"name", "string", "instance name: what this part is here (\"left_wheel\", \"cyl\")", false},
+                    {"of", "string", "qualified name of the Component to instantiate", false},
+                    {"options", "{ doc: string, bind?: { [parameter]: number | string | boolean }, reference?: boolean, requires?: string }",
+                     "doc (required): what the instance is for; bind: parameter values, as expressions over this "
+                     "Component's parameters; reference: shown and measurable but not part of the product", false}},
+           .returns = "{ ok: true, design_dof_added: 6, exposes: { dimensions, anchors, layers } }",
+           .summary = "Add an instance of another Component (an object of that class)",
+           .description = "Adds an instance [INS-1]. It starts at the Component's origin with six free placement DOF "
+                          "[INS-2]; mate it to place it (guide \"mates\"). Only the members the child exposes can be "
+                          "used from here [EXP-6]; the reply lists them. A Component cannot contain itself, directly "
+                          "or through others [CMP-3]. The child's free exposed dimensions become unknowns here "
+                          "[SOL-3].",
+           .reply = "{ ok: true, design_dof_added: 6, exposes: the child's public dimensions, anchors and layers }.",
+           .errors = {"unknown Component (did you mean)", "Component cycle", "duplicate name", "unknown parameter",
+                      "missing doc"},
+           .guides = {"instances", "mates"},
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+                    "declare_anchor(\"parts::Peg\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up\");\n"
+                    "expose_anchor(\"parts::Peg\", \"base_frame\");",
+           .example = "return add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string of = argString(ctx, a, 2, "of");
+               QJSValue opts = argObject(ctx, a, 3, "options", false);
+               ctx.component(comp);
+               const Component& child = ctx.component(of);
+               std::set<std::string> seen;
+               if (contains(ctx.project, of, comp, seen))
+                   throw reject("cycle", "add_instance: " + q(of) + " contains " + q(comp) +
+                                             " (directly or through other Components), so " + q(comp) +
+                                             " cannot contain it [CMP-3]",
+                                {}, "instances");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "an instance");
+               requireUnique(ctx, c.instances, name, "instance", comp);
+               if (c.sketch(name))
+                   throw reject("duplicate_name", "add_instance: " + q(comp) + " has a sketch named " + q(name) +
+                                                      "; an instance needs a different name, since both are written "
+                                                      "`name.member`",
+                                {}, "instances");
+               Instance in;
+               in.name = name;
+               in.component = of;
+               in.doc = field(opts, "doc").value_or("");
+               requireDoc(ctx, in.doc, "an instance");
+               in.reference = boolField(opts, "reference");
+               in.requires_ = field(opts, "requires").value_or("");
+               QJSValue bind = opts.property("bind");
+               if (bind.isObject()) {
+                   QJSValueIterator it(bind);
+                   while (it.hasNext()) {
+                       it.next();
+                       std::string p = it.name().toStdString();
+                       in.bindings[p] = bindingText(ctx, child, p, it.value());
+                   }
+               }
+               insertSorted(c.instances, in);
+               QVariantMap m{{"ok", true}, {"design_dof_added", 6}, {"exposes", exposedSummary(child)}};
+               if (in.reference) m["note"] = "a reference instance: drawn ghosted, not part of the product";
+               return reply(ctx, m);
+           }});
+
+    r.add({.name = "set_binding",
+           .category = "instances",
+           .readOnly = false,
+           .args = {{"component", "string", "the Component that contains the instance", false},
+                    {"instance", "string", "instance name", false},
+                    {"parameter", "string", "a parameter of the instantiated Component", false},
+                    {"value", "number | string | boolean | null", "an expression over this Component's parameters, "
+                                                                    "an enum value; null removes the binding", false}},
+           .returns = "{ ok: true }",
+           .summary = "Bind (or unbind) a parameter of an instance",
+           .description = "Parameters flow down [EVAL-1]: an instance's parameter is bound from the containing "
+                          "Component's parameters, never from dimensions [EVAL-2]. Unbound parameters take their "
+                          "default.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown instance or parameter", "a binding that refers to a dimension"},
+           .guides = {"instances", "expressions"},
+           .setup = "create_component(\"parts::Spacer\", \"A spacer. Origin at the bottom centre, Z up.\");\n"
+                    "declare_parameter(\"parts::Spacer\", \"length\", \"number\", 10, \"Length\", {unit: \"mm\"});\n"
+                    "add_instance(\"Main\", \"spacer\", \"parts::Spacer\", {doc: \"Spacer under the plate\"});",
+           .example = "set_binding(\"Main\", \"spacer\", \"length\", 12);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string inst = argString(ctx, a, 1, "instance");
+               std::string param = argString(ctx, a, 2, "parameter");
+               Component& c = ctx.editComponent(comp);
+               Instance* in = c.instance(inst);
+               if (!in) throw reject("unknown_instance", "set_binding: " + q(comp) + " has no instance " + q(inst), {}, "instances");
+               const Component& child = ctx.component(in->component);
+               if (a.size() < 4) throw badArgument(ctx, "argument `value` is missing");
+               if (a[3].isNull()) in->bindings.erase(param);
+               else in->bindings[param] = bindingText(ctx, child, param, a[3]);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "move_instance",
+           .category = "instances",
+           .readOnly = false,
+           .args = {{"component", "string", "the Component that contains the instance", false},
+                    {"instance", "string", "instance name", false},
+                    {"move", "{ translate?: [x, y, z], rotate?: { axis: [x, y, z], angle: number | string } }",
+                     "shift in mm and turn about the instance's origin (deg), in this Component's frame", false},
+                    {"options", "{ candidate?: string }", "confirmation of an earlier proposal", true}},
+           .returns = "{ design_dof: number, free?: string[], chosen?: string }",
+           .summary = "Move a free instance (change its starting placement)",
+           .description = "The model's equivalent of dragging [START-4]: changes only the instance's stored "
+                          "placement, then solves to the nearest solution, so directions fixed by mates snap back. "
+                          "Use it to bring an instance near the intended branch before a mate, or to set the value of "
+                          "a placement DOF you leave free on purpose. If the solve moves anything else, it needs "
+                          "confirmation [AMB-6].",
+           .reply = "{ design_dof, free: remaining freedom, chosen }.",
+           .errors = {"unknown instance", "not free (its mates fix the moved directions)", "no solution found",
+                      "proposal (script aborted)"},
+           .guides = {"instances", "ambiguity"},
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+                    "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
+           .example = "return move_instance(\"Main\", \"peg\", {translate: [0, 0, 10], rotate: {axis: [0, 0, 1], angle: 90}});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string inst = argString(ctx, a, 1, "instance");
+               QJSValue mv = argObject(ctx, a, 2, "move", false);
+               QJSValue opts = argObject(ctx, a, 3, "options");
+               ctx.component(comp);
+               ctx.touched.insert(comp);
+               auto vec3 = [&](const QJSValue& v, const char* what) {
+                   if (!isArrayLike(v) || v.property("length").toInt() != 3)
+                       throw badArgument(ctx, std::string(what) + " must be [x, y, z]");
+                   return Eigen::Vector3d(v.property(0).toNumber(), v.property(1).toNumber(), v.property(2).toNumber());
+               };
+               Eigen::Vector3d tr = Eigen::Vector3d::Zero();
+               if (!mv.property("translate").isUndefined()) tr = vec3(mv.property("translate"), "translate");
+               Eigen::Quaterniond rot = Eigen::Quaterniond::Identity();
+               QJSValue rv = mv.property("rotate");
+               if (!rv.isUndefined()) {
+                   Eigen::Vector3d axis = vec3(rv.property("axis"), "rotate.axis");
+                   if (axis.norm() < 1e-12) throw badArgument(ctx, "rotate.axis must not be zero");
+                   double ang = numberIn(ctx, rv.property("angle"), "deg", "rotate.angle");
+                   rot = Eigen::Quaterniond(Eigen::AngleAxisd(ang, axis.normalized()));
+               }
+               eval::Choice ch;
+               ch.candidate = field(opts, "candidate");
+               auto out = eval::moveInstance(ctx.project, comp, inst, tr, rot, ch);
+               QVariantMap m{{"design_dof", out.dof.designDof}};
+               if (out.dof.designDof > 0) {
+                   QVariantList free;
+                   for (auto& g : out.dof.groups) free.push_back(QString::fromStdString(g.text));
+                   m["free"] = free;
+               }
+               if (!out.chosen.empty()) m["chosen"] = QString::fromStdString(out.chosen);
+               return reply(ctx, m);
+           }});
+
+    r.add({.name = "expose_through",
+           .category = "exposure",
+           .readOnly = false,
+           .args = {{"component", "string", "the top Component", false},
+                    {"path", "string", "instance path and member: \"stack/cyl.radius\" (instances separated by /)", false},
+                    {"options", "{ as?: string, kind?: \"dimension\" | \"anchor\" | \"layer\" }",
+                     "public name at every level (default: the member's name); kind when the name is ambiguous", true}},
+           .returns = "{ ok: true, exposed: string[] }",
+           .summary = "Expose a deep member through several levels in one call",
+           .description = "Encapsulation costs one exposure per level; this does them all [EXP-8]: it exposes the "
+                          "member in its own Component (if not yet), then in every Component on the path, under the "
+                          "same public name. Exposures that already exist with that name are kept.",
+           .reply = "{ ok: true, exposed: \"Component: member as name\" for each exposure made }.",
+           .errors = {"unknown instance on the path", "unknown member", "public name used for another member"},
+           .guides = {"instances"},
+           .setup = "create_component(\"parts::Pin\", \"A pin. Origin at its base, Z along it.\");\n"
+                    "declare_dimension(\"parts::Pin\", \"length\", \"mm\", 8, \"Pin length\");\n"
+                    "create_component(\"parts::Holder\", \"Holds a pin. Origin at the base.\");\n"
+                    "add_instance(\"parts::Holder\", \"pin\", \"parts::Pin\", {doc: \"The held pin\"});\n"
+                    "add_instance(\"Main\", \"holder\", \"parts::Holder\", {doc: \"The pin holder\"});",
+           .example = "return expose_through(\"Main\", \"holder/pin.length\", {as: \"pin_length\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string path = argString(ctx, a, 1, "path");
+               QJSValue opts = argObject(ctx, a, 2, "options");
+               auto dot = path.rfind('.');
+               if (dot == std::string::npos) throw badArgument(ctx, "write the path as \"instance/instance.member\"");
+               std::string instPath = path.substr(0, dot), member = path.substr(dot + 1);
+               std::vector<std::string> insts;
+               for (size_t s = 0;;) {
+                   auto sl = instPath.find('/', s);
+                   insts.push_back(instPath.substr(s, sl == std::string::npos ? std::string::npos : sl - s));
+                   if (sl == std::string::npos) break;
+                   s = sl + 1;
+               }
+               // The chain of Components from the top down.
+               std::vector<std::string> chain{comp};
+               for (auto& i : insts) {
+                   const Component& c = ctx.component(chain.back());
+                   const Instance* in = c.instance(i);
+                   if (!in) throw reject("unknown_instance", "expose_through: " + q(chain.back()) + " has no instance " + q(i), {}, "instances");
+                   chain.push_back(in->component);
+               }
+               const Component& leaf = ctx.component(chain.back());
+               std::string kind = field(opts, "kind").value_or("");
+               if (kind.empty()) {
+                   if (leaf.dimension(member)) kind = "dimension";
+                   else if (leaf.anchor(member)) kind = "anchor";
+                   else if (leaf.layer(member)) kind = "layer";
+                   else throw reject("unknown_member", "expose_through: " + q(chain.back()) + " has no dimension, anchor or layer " + q(member), {}, "instances");
+               }
+               std::string as = field(opts, "as").value_or(member);
+               requireIdentifier(ctx, as, "a public name");
+               QVariantList made;
+               // Bottom up: the leaf exposes its member, each parent exposes the child's.
+               std::string inner = member;
+               for (size_t lvl = chain.size(); lvl-- > 0;) {
+                   Component& c = ctx.editComponent(chain[lvl]);
+                   std::string m = lvl + 1 == chain.size() ? member : insts[lvl] + "." + inner;
+                   const Exposure* ex = c.exposure(kind, as);
+                   if (ex && ex->member != m)
+                       throw reject("duplicate_name", "expose_through: " + q(chain[lvl]) + " already exposes another " +
+                                                          kind + " as " + q(as) + " (" + ex->member + ")",
+                                    "choose another public name with {as}", "instances");
+                   if (!ex) {
+                       c.exposures.push_back(Exposure{kind, m, as, ""});
+                       c.sortMembers();
+                       made.push_back(QString::fromStdString(chain[lvl] + ": " + m + " as " + as));
+                   }
+                   inner = as;
+               }
+               return reply(ctx, {{"ok", true}, {"exposed", made}});
+           }});
+
+    r.add({.name = "get_instance_tree",
+           .category = "instances",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false}},
+           .returns = "{ name, component, reference?, origin, z_axis, x_axis, children }[]",
+           .summary = "The instances of a Component, recursively, with their placements",
+           .description = "Expands instances into the tree of [CMP-4]: every instance with its Component and its "
+                          "solved placement in the top Component's frame.",
+           .reply = "array of { name: instance path, component, reference, origin: [x,y,z] mm, x_axis, z_axis: unit "
+                    "vectors of the instance's frame, children: the same, recursively }.",
+           .errors = {"unknown Component", "the Component cannot be evaluated (named)"},
+           .guides = {"instances"},
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+                    "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
+           .example = "return get_instance_tree(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               std::function<QVariantList(const eval::ComponentSystem&)> walk = [&](const eval::ComponentSystem& s) {
+                   QVariantList out;
+                   for (auto& n : s.childNames()) {
+                       const eval::ComponentSystem* c = s.child(n);
+                       Eigen::Matrix3d R;
+                       Eigen::Vector3d t;
+                       c->worldTransform(R, t);
+                       QVariantMap m{{"name", QString::fromStdString(c->instancePath())},
+                                     {"component", QString::fromStdString(c->component().qualifiedName)},
+                                     {"origin", vec(t)},
+                                     {"x_axis", vec(R.col(0))},
+                                     {"z_axis", vec(R.col(2))}};
+                       if (s.instanceDecl(n)->reference) m["reference"] = true;
+                       auto kids = walk(*c);
+                       if (!kids.isEmpty()) m["children"] = kids;
+                       out.push_back(m);
+                   }
+                   return out;
+               };
+               return ctx.toJS(walk(cs));
+           }});
+
+    r.add({.name = "measure",
+           .category = "views",
+           .readOnly = true,
+           .args = {{"component", "string", "the Component whose frame is used", false},
+                    {"a", "string | { instance?: string, layer?: string, body?: string }",
+                     "an anchor (\"cyl.top_frame\", \"tip_point\") or bodies", false},
+                    {"b", "string | { instance?: string, layer?: string, body?: string }", "the same", false},
+                    {"options", "{ pose?: string }", "poses arrive with joints (milestone 5)", true}},
+           .returns = "{ distance?, signed_distance?, angle_deg?, min_distance?, transform?: { translation, rotation, axis, angle_deg } }",
+           .summary = "Measure between anchors and bodies (numbers, not pictures)",
+           .description = "Verification is numeric [PRI-5]. Between two points: the distance. Point and plane: the "
+                          "signed distance (positive on the normal side). Point and axis: the distance to the line. "
+                          "Two axes or planes: the angle between them and, if parallel, their distance. Two frames: "
+                          "the distance between origins and the full transform of b in a's frame [ME-1]. With "
+                          "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap). "
+                          "There is no mass, volume or centre of mass [ME-4].",
+           .reply = "distances in mm, angles in degrees; transform: translation [x,y,z] mm and rotation (3 rows) of b "
+                    "in a's frame, and the same rotation as axis + angle_deg.",
+           .errors = {"unknown anchor (did you mean)", "no body matches", "pose given (not before milestone 5)"},
+           .guides = {"views", "anchors"},
+           .setup = "declare_anchor(\"Main\", \"top_frame\", \"frame\", \"translate(origin, 0mm, 0mm, 20mm)\", \"Top centre, Z up\");",
+           .example = "return measure(\"Main\", \"origin\", \"top_frame\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               QJSValue opts = argObject(ctx, a, 3, "options");
+               if (field(opts, "pose"))
+                   throw reject("not_implemented", "measure: poses arrive with joints in milestone 5", {}, "views");
+               if (a.size() < 3) throw badArgument(ctx, "measure needs two operands");
+               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               std::optional<geom::BuildResult> built;
+               Operand A = operand(ctx, cs, built, a[1], "a"), B = operand(ctx, cs, built, a[2], "b");
+               QVariantMap m;
+               if (A.body || B.body) {
+                   TopoDS_Shape sa = A.body ? TopoDS_Shape(A.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(A.anchor->origin.x(), A.anchor->origin.y(), A.anchor->origin.z())).Vertex());
+                   TopoDS_Shape sb = B.body ? TopoDS_Shape(B.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(B.anchor->origin.x(), B.anchor->origin.y(), B.anchor->origin.z())).Vertex());
+                   BRepExtrema_DistShapeShape d(sa, sb);
+                   if (!d.IsDone()) throw reject("kernel_failure", "measure: the minimum distance could not be computed", {}, "views");
+                   m["min_distance"] = d.Value();
+                   if (d.NbSolution() > 0) {
+                       auto p1 = d.PointOnShape1(1), p2 = d.PointOnShape2(1);
+                       m["closest_a"] = vec(Eigen::Vector3d(p1.X(), p1.Y(), p1.Z()));
+                       m["closest_b"] = vec(Eigen::Vector3d(p2.X(), p2.Y(), p2.Z()));
+                   }
+                   return reply(ctx, m);
+               }
+               const eval::Placement& pa = *A.anchor;
+               const eval::Placement& pb = *B.anchor;
+               auto deg = [](double r) { return r * 180.0 / M_PI; };
+               auto lineDist = [](const Eigen::Vector3d& p, const eval::Placement& l) {
+                   Eigen::Vector3d d = p - l.origin;
+                   return (d - l.z * d.dot(l.z)).norm();
+               };
+               bool aDir = pa.type == "axis" || pa.type == "plane", bDir = pb.type == "axis" || pb.type == "plane";
+               if (pa.type == "frame" && pb.type == "frame") {
+                   Eigen::Matrix3d Ra, Rb;
+                   Ra << pa.x, pa.y, pa.z;
+                   Rb << pb.x, pb.y, pb.z;
+                   m["distance"] = (pb.origin - pa.origin).norm();
+                   m["transform"] = transformMap(Ra.transpose() * Rb, Ra.transpose() * (pb.origin - pa.origin));
+               } else if (aDir && bDir) {
+                   double c = std::clamp(pa.z.dot(pb.z), -1.0, 1.0);
+                   double ang = std::acos(c);
+                   if (pa.type != pb.type) ang = std::fabs(M_PI / 2 - ang);   // axis to plane
+                   m["angle_deg"] = deg(ang);
+                   bool parallel = pa.z.cross(pb.z).norm() < 1e-9;
+                   if (parallel && pa.type == "plane" && pb.type == "plane") m["distance"] = std::fabs((pb.origin - pa.origin).dot(pa.z));
+                   else if (parallel && pa.type == "axis" && pb.type == "axis") m["distance"] = lineDist(pb.origin, pa);
+                   else if (pa.type == "axis" && pb.type == "axis") {
+                       Eigen::Vector3d n = pa.z.cross(pb.z).normalized();
+                       m["distance"] = std::fabs((pb.origin - pa.origin).dot(n));   // between skew lines
+                   }
+               } else {
+                   // At least one point (or frame used as its point).
+                   const eval::Placement& p = aDir ? pb : pa;
+                   const eval::Placement& o = aDir ? pa : pb;
+                   if (o.type == "plane") {
+                       double sd = (p.origin - o.origin).dot(o.z);
+                       m["signed_distance"] = sd;
+                       m["distance"] = std::fabs(sd);
+                   } else if (o.type == "axis") m["distance"] = lineDist(p.origin, o);
+                   else m["distance"] = (pb.origin - pa.origin).norm();
+                   if (pa.type != "point" && pb.type != "point" && !aDir && !bDir) m["distance"] = (pb.origin - pa.origin).norm();
+               }
+               return reply(ctx, m);
+           }});
+
+    r.add({.name = "get_bounding_box",
+           .category = "views",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ instance?: string, layer?: string, pose?: string }",
+                     "limit to an instance (path) and/or a layer; poses arrive in milestone 5", true}},
+           .returns = "{ min: number[3], max: number[3], size: number[3] }",
+           .summary = "Axis-aligned bounding box in the Component's frame",
+           .description = "The tight box around the selected bodies, in mm, in the Component's frame [ME-3].",
+           .reply = "{ min, max, size: [x, y, z] in mm }.",
+           .errors = {"no body matches", "nothing built"},
+           .guides = {"views"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"The body\");\n"
+                    "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+                    "add_sketch_entity(\"Main\", \"base\", circle(\"rim\", {radius: 20}));\n"
+                    "add_feature(\"Main\", extrude(\"disc\", {sketch: \"base\", distance: 5, layer: \"solid\"}));",
+           .example = "return get_bounding_box(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               QJSValue opts = argObject(ctx, a, 1, "options");
+               if (field(opts, "pose")) throw reject("not_implemented", "get_bounding_box: poses arrive with joints in milestone 5", {}, "views");
+               std::string inst = field(opts, "instance").value_or(""), layer = field(opts, "layer").value_or("");
+               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               geom::BuildOptions bo;
+               bo.tessellate = false;
+               auto built = geom::build(ctx.project, cs, bo);
+               Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
+               int n = 0;
+               for (auto& b : built.bodies) {
+                   if (!inst.empty() && b.instance != inst && b.instance.rfind(inst + "/", 0) != 0) continue;
+                   if (!layer.empty() && b.layer != layer) continue;
+                   if (inst.empty() && !layer.empty() && !b.instance.empty()) continue;
+                   lo = lo.cwiseMin(Eigen::Vector3d(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2]));
+                   hi = hi.cwiseMax(Eigen::Vector3d(b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]));
+                   ++n;
+               }
+               if (n == 0) throw reject("unknown_item", "get_bounding_box: no body matches in " + q(comp), {}, "views");
+               return reply(ctx, {{"min", vec(lo)}, {"max", vec(hi)}, {"size", vec(hi - lo)}});
+           }});
+
+    r.add({.name = "render_view",
+           .category = "views",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false},
+                    {"options",
+                     "{ view?: string, views?: string[], cameras?: { anchor: string, fov?: number, offset?: [x,y,z] }[], "
+                     "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
+                     "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
+                     "rulers?: { from: string, to: string, label?: string, colour?: string }[], section?: string }",
+                     "views: iso, front, back, top, bottom, left, right (default iso); several give one tiled image", true}},
+           .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
+           .summary = "Render 3D views; returns a handle for attach() and the ruler table",
+           .description = "Draws the Component with its instances [RV-*]. Several cameras in one call are tiled into "
+                          "one image [RV-1]; a camera can sit on a frame anchor, looking along its +z with +y up "
+                          "[RV-2]. Items are an instance path (\"cyl\"), a layer of this Component (\"solid\") or "
+                          "\"instance/layer\"; each can be recoloured, drawn as contour only, on top of everything, "
+                          "transparent, highlighted or hidden [RV-3]. `section` cuts away everything on the normal "
+                          "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
+                          "are drawn and listed with the distance parallel to the image and the true 3D distance, so "
+                          "foreshortening is never misread [RV-6]. Reference instances and construction layers are "
+                          "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9].",
+           .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
+                    "camera, in order) }.",
+           .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
+                      "size above the cap", "pose given (not before milestone 5)"},
+           .guides = {"views"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"The body\");\n"
+                    "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+                    "add_sketch_entity(\"Main\", \"base\", circle(\"rim\", {radius: 20}));\n"
+                    "add_feature(\"Main\", extrude(\"disc\", {sketch: \"base\", distance: 5, layer: \"solid\"}));\n"
+                    "declare_anchor(\"Main\", \"top_centre\", \"point\", \"translate(origin, 0mm, 0mm, 5mm)\", \"Centre of the top face\");",
+           .example = "const v = render_view(\"Main\", {views: [\"iso\", \"front\"], rulers: [{from: \"origin\", to: \"top_centre\", label: \"thickness\"}]});\n"
+                      "attach(v, \"The disc\");\nreturn v.rulers;",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               QJSValue o = argObject(ctx, a, 1, "options");
+               if (field(o, "pose") || !o.property("poses").isUndefined())
+                   throw reject("not_implemented", "render_view: poses arrive with joints in milestone 5", {}, "views");
+               render::ViewRequest req;
+               req.width = int(numberField(o, "width").value_or(640));
+               req.height = int(numberField(o, "height").value_or(480));
+               if (req.width < 64 || req.height < 64 || req.width > script::kMaxImageSide || req.height > script::kMaxImageSide)
+                   throw badArgument(ctx, "image size must be between 64 and " + std::to_string(script::kMaxImageSide) + " pixels per side [REP-7]");
+               if (auto v = field(o, "view")) req.cameras.push_back(render::CameraSpec{*v});
+               for (auto& v : stringListField(ctx, o, "views")) req.cameras.push_back(render::CameraSpec{v});
+               QJSValue cams = o.property("cameras");
+               if (isArrayLike(cams)) {
+                   int n = cams.property("length").toInt();
+                   for (int i = 0; i < n; ++i) {
+                       QJSValue c = cams.property(quint32(i));
+                       render::CameraSpec cs;
+                       cs.anchor = field(c, "anchor").value_or("");
+                       if (cs.anchor.empty()) throw badArgument(ctx, "each camera needs an anchor (a frame)");
+                       cs.fovDeg = numberField(c, "fov").value_or(50);
+                       QJSValue off = c.property("offset");
+                       if (isArrayLike(off)) cs.offset = Eigen::Vector3d(off.property(0).toNumber(), off.property(1).toNumber(), off.property(2).toNumber());
+                       req.cameras.push_back(cs);
+                   }
+               }
+               if (req.cameras.size() > 6) throw badArgument(ctx, "at most 6 cameras per call");
+               QJSValue items = o.property("items");
+               if (items.isObject()) {
+                   QJSValueIterator it(items);
+                   while (it.hasNext()) {
+                       it.next();
+                       QJSValue s = it.value();
+                       render::ItemStyle st;
+                       if (auto c = field(s, "colour")) {
+                           QColor col(QString::fromStdString(*c));
+                           if (!col.isValid()) throw badArgument(ctx, "colour " + q(*c) + " is not a colour (use #RRGGBB)");
+                           st.colour = col;
+                       }
+                       st.style = field(s, "style").value_or("solid");
+                       if (st.style != "solid" && st.style != "contour") throw badArgument(ctx, "style is \"solid\" or \"contour\"");
+                       st.occlude = boolField(s, "occlude", true);
+                       st.transparency = numberField(s, "transparency").value_or(0);
+                       st.highlight = boolField(s, "highlight");
+                       st.hidden = boolField(s, "hidden");
+                       req.items[it.name().toStdString()] = st;
+                   }
+               }
+               req.anchors = stringListField(ctx, o, "anchors");
+               QJSValue rulers = o.property("rulers");
+               if (isArrayLike(rulers)) {
+                   int n = rulers.property("length").toInt();
+                   for (int i = 0; i < n; ++i) {
+                       QJSValue rv = rulers.property(quint32(i));
+                       render::RulerSpec rs;
+                       rs.from = field(rv, "from").value_or("");
+                       rs.to = field(rv, "to").value_or("");
+                       if (rs.from.empty() || rs.to.empty()) throw badArgument(ctx, "each ruler needs from and to (point anchors)");
+                       rs.label = field(rv, "label").value_or("");
+                       if (auto c = field(rv, "colour")) rs.colour = QColor(QString::fromStdString(*c));
+                       req.rulers.push_back(rs);
+                   }
+               }
+               req.section = field(o, "section").value_or("");
+               req.title = comp;
+               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               auto res = render::renderComponent(ctx.project, cs, req);
+               script::Image img;
+               img.handle = "image:" + std::to_string(ctx.nextImage++);
+               img.png = render::toPng(res.image);
+               img.width = res.image.width();
+               img.height = res.image.height();
+               QVariantList table;
+               for (size_t i = 0; i < req.rulers.size(); ++i) {
+                   QVariantList proj;
+                   for (auto& cam : res.rulers) proj.push_back(cam[i].projected);
+                   QVariantMap m{{"label", QString::fromStdString(res.rulers[0][i].label)},
+                                 {"from", QString::fromStdString(req.rulers[i].from)},
+                                 {"to", QString::fromStdString(req.rulers[i].to)},
+                                 {"true_mm", res.rulers[0][i].trueDistance},
+                                 {"projected_mm", proj}};
+                   table.push_back(m);
+                   img.caption += (img.caption.empty() ? "" : "; ") + res.rulers[0][i].label + ": true " +
+                                  expr::formatNumber(res.rulers[0][i].trueDistance) + " mm";
+               }
+               ctx.rendered.push_back(img);
+               QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};
+               if (!res.problems.empty()) {
+                   QVariantList probs;
+                   for (auto& p : res.problems) probs.push_back(QString::fromStdString(p.message));
+                   m["problems"] = probs;
+               }
+               return reply(ctx, m);
+           }});
+}
+
+} // namespace rc::api

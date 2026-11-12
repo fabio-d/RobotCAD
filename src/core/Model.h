@@ -84,6 +84,8 @@ struct Feature : MemberBase {
     bool reverse = false;
     std::string extent = "distance";   // distance | through
     std::string layer;
+    std::string axis;                  // revolve: a sketch line, or x_axis / y_axis of the sketch
+    std::string angle;                 // revolve: expression, empty = a full turn
 };
 
 // [LAY-*]
@@ -102,6 +104,14 @@ struct Anchor : MemberBase {
 // [CHK-1] A declared check.
 struct Check : MemberBase {
     std::string expression;
+};
+
+// [INS-*] An instance of another Component: an object of that class. Its
+// placement (six unknowns) is solved in this Component from the mates.
+struct Instance : MemberBase {
+    std::string component;                         // qualified name of the instantiated Component
+    std::map<std::string, std::string> bindings;   // parameter -> expression over this Component's parameters
+    bool reference = false;                        // [INS-4] shown and measurable, never part of the product
 };
 
 // [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
@@ -125,6 +135,7 @@ struct Component {
     std::vector<Anchor> anchors;           // sorted by name
     std::vector<Layer> layers;             // sorted by name
     std::vector<Sketch> sketches;          // sorted by name
+    std::vector<Instance> instances;       // sorted by name
     std::vector<Feature> features;         // in order
     std::vector<Constraint> constraints;   // Component-level (equations), in order
     std::vector<Check> checks;             // sorted by name
@@ -142,6 +153,9 @@ struct Component {
     Sketch* sketch(const std::string& n);
     const Feature* feature(const std::string& n) const;
     const Check* check(const std::string& n) const;
+    const Instance* instance(const std::string& n) const;
+    Instance* instance(const std::string& n);
+    const Exposure* exposure(const std::string& kind, const std::string& as) const;
 
     // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
     std::vector<std::string> kindsOf(const std::string& n) const;

@@ -40,6 +40,22 @@ std::string exposedAs(const Component& c, const std::string& kind, const std::st
 }
 
 void requireMemberExists(script::CallContext& ctx, const Component& c, const std::string& kind, const std::string& name) {
+    // A child instance's exposed member: "cyl.radius" [EXP-2].
+    if (auto dot = name.find('.'); dot != std::string::npos) {
+        std::string inst = name.substr(0, dot), rest = name.substr(dot + 1);
+        if (const Instance* in = c.instance(inst)) {
+            const Component* cc = ctx.project.component(in->component);
+            if (!cc) throw reject("unknown_component", ctx.currentFunction + ": instance " + q(inst) + " refers to a missing Component", {}, "glossary");
+            if (cc->exposure(kind, rest)) return;
+            std::string m = ctx.currentFunction + ": instance " + q(inst) + " (" + in->component + ") exposes no " + kind + " " + q(rest);
+            bool privateMember = (kind == "dimension" && cc->dimension(rest)) || (kind == "anchor" && cc->anchor(rest)) ||
+                                 (kind == "layer" && cc->layer(rest));
+            if (privateMember)
+                m += "; it is private there: expose it in " + in->component + " first, or use expose_through to do "
+                     "both levels in one call [EXP-6, EXP-8]";
+            throw reject("private_member", m, {}, "exposure");
+        }
+    }
     bool ok = (kind == "dimension" && c.dimension(name)) || (kind == "anchor" && c.anchor(name)) ||
               (kind == "layer" && c.layer(name));
     if (!ok) {
@@ -48,8 +64,6 @@ void requireMemberExists(script::CallContext& ctx, const Component& c, const std
         if (kind == "anchor") for (auto& d : c.anchors) names.push_back(d.name);
         if (kind == "layer") for (auto& d : c.layers) names.push_back(d.name);
         std::string m = ctx.currentFunction + ": " + q(c.qualifiedName) + " has no " + kind + " " + q(name);
-        if (name.find('.') != std::string::npos)
-            m += "; exposing a child instance's member needs instances, which arrive in milestone 2";
         auto sug = expr::suggestNames(name, names);
         if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
         throw reject("unknown_member", m, {}, "anchors");
@@ -143,16 +157,26 @@ void registerComponentFunctions(Registry& r) {
            .args = {{"name", "string", "qualified name of the Component", false}},
            .returns = "{ ok: true }",
            .summary = "Delete a Component",
-           .description = "Deletes a Component and its resolved values. Refused while another Component uses it "
-                          "(instances arrive in milestone 2).",
+           .description = "Deletes a Component and its resolved values. Refused while another Component has an "
+                          "instance of it; the reply names those instances.",
            .reply = "{ ok: true }.",
-           .errors = {"unknown Component"},
+           .errors = {"unknown Component", "still instantiated (the instances are named)"},
            .guides = {"glossary"},
            .setup = "create_component(\"Scratch\", \"Temporary test Component\");",
            .example = "delete_component(\"Scratch\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string qn = argString(ctx, a, 0, "name");
                ctx.component(qn);
+               std::vector<std::string> users;
+               for (auto& [cn, c] : ctx.project.components)
+                   for (auto& in : c->instances)
+                       if (in.component == qn) users.push_back(cn + "." + in.name);
+               if (!users.empty()) {
+                   std::string list;
+                   for (auto& u : users) list += (list.empty() ? "" : ", ") + q(u);
+                   throw reject("still_referenced", "delete_component: " + q(qn) + " is still instantiated by " + list,
+                                "remove those instances first (in the same script if you like)", "glossary", users);
+               }
                ctx.project.components.erase(qn);
                ctx.project.resolved.erase(qn);
                ctx.touched.insert(qn);
@@ -478,14 +502,14 @@ void registerComponentFunctions(Registry& r) {
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
                     {"name", "string", "anchor name: say what and where (\"top_frame\", \"mount_hole_a_axis\")", false},
-                    {"type", "\"point\" | \"axis\" | \"plane\" | \"frame\"", "the anchor's type", false},
+                    {"type", "\"point\" | \"axis\" | \"plane\" | \"frame\" | \"surface\"", "the anchor's type (surface: cylinder(...) or sphere(...), for mate_tangent)", false},
                     {"definition", "string | { analytic: string }", "anchor expression (guide \"anchors\")", false},
                     {"doc", "string", "what it is for, which way it points", false},
                     {"options", "{ requires?: string }", "optional `requires` condition", true}},
            .returns = "{ ok: true, origin: number[3], direction?: number[3] }",
            .summary = "Declare a named geometric reference (anchor)",
            .description = "An anchor is a named point, axis, plane or frame used for referencing [ANC-*]. It is NOT a "
-                          "Bezier control point. Components that should be attachable expose frames (milestone 2). "
+                          "Bezier control point. Components that should be attachable expose frames. "
                           "A Component with rotational symmetry must expose a frame or reference direction, not only "
                           "its axis [ANC-7].",
            .reply = "{ ok: true, origin: [x, y, z] in mm, direction: the axis direction or plane normal (axes and "
@@ -509,10 +533,10 @@ void registerComponentFunctions(Registry& r) {
                requireIdentifier(ctx, name, "an anchor");
                requireUnique(ctx, c.anchors, name, "anchor", comp);
                requireDoc(ctx, doc, "an anchor");
-               if (type == "curve" || type == "surface")
-                   throw reject("not_implemented", "declare_anchor: " + type + " anchors arrive with 3D mates (milestone 2)", {}, "anchors");
-               if (type != "point" && type != "axis" && type != "plane" && type != "frame")
-                   throw badArgument(ctx, "type must be point, axis, plane or frame");
+               if (type == "curve")
+                   throw reject("not_implemented", "declare_anchor: curve anchors arrive with path sweeps (milestone 4)", {}, "anchors");
+               if (type != "point" && type != "axis" && type != "plane" && type != "frame" && type != "surface")
+                   throw badArgument(ctx, "type must be point, axis, plane, frame or surface");
                Anchor an;
                an.name = name;
                an.type = type;
@@ -571,13 +595,13 @@ void registerComponentFunctions(Registry& r) {
            .category = "exposure",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"member", "string", "the dimension to make public", false},
+                    {"member", "string", "the dimension to make public: own (\"radius\") or a child's exposed one (\"cyl.radius\")", false},
                     {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
            .returns = "{ ok: true, exposed_as: string }",
            .summary = "Make a dimension public to parents (optionally renamed)",
            .description = "Nothing is public unless exposed [EXP-1]. A parent can constrain only exposed members. "
                           "Exposure may rename, is selective, and the same member may be exposed several times "
-                          "[EXP-3..5]. Exposing a child instance's member arrives with instances in milestone 2.",
+                          "[EXP-3..5]. A child instance's exposed member is written \"instance.member\" [EXP-2].",
            .reply = "{ ok: true, exposed_as: the public name }.",
            .errors = {"unknown dimension", "public name already used"},
            .guides = {"anchors", "glossary"},
@@ -589,12 +613,13 @@ void registerComponentFunctions(Registry& r) {
            .category = "exposure",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"member", "string", "the anchor to make public", false},
+                    {"member", "string", "the anchor to make public: own (\"base_frame\") or a child's exposed one (\"cyl.top_frame\")", false},
                     {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
            .returns = "{ ok: true, exposed_as: string }",
            .summary = "Make an anchor public to parents (optionally renamed)",
            .description = "Exposes an anchor so that parents can mate to it. The simplest rigid attachment is one "
-                          "fixed mate between two exposed frames [MATE-1] (mates arrive in milestone 2).",
+                          "fixed mate between two exposed frames [MATE-1]. Of two coincident child anchors, expose one "
+                          "and drop the other [EXP-4].",
            .reply = "{ ok: true, exposed_as: the public name }.",
            .errors = {"unknown anchor", "public name already used"},
            .guides = {"anchors"},
@@ -650,7 +675,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, feature, constraint or check", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, constraint or check", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused while anything refers to it)",
@@ -697,6 +722,13 @@ void registerComponentFunctions(Registry& r) {
                else if (kind == "sketch") done = eraseNamed(c.sketches);
                else if (kind == "feature") done = eraseNamed(c.features);
                else if (kind == "check") done = eraseNamed(c.checks);
+               else if (kind == "instance") {
+                   done = eraseNamed(c.instances);
+                   // Its stored placement and values go with it.
+                   auto& rv = ctx.project.editResolved(comp).values;
+                   for (auto it = rv.begin(); it != rv.end();)
+                       it = (it->first.rfind(name + ".", 0) == 0 || it->first.rfind(name + "/", 0) == 0) ? rv.erase(it) : std::next(it);
+               }
                else if (kind == "entity") {
                    if (auto s = c.sketch(sketch)) done = eraseNamed(s->entities);
                } else if (kind == "constraint") {
@@ -711,7 +743,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
-                    {"options", "{ show_hidden?: boolean }", "show private members of child instances (milestone 2)", true}},
+                    {"options", "{ show_hidden?: boolean }", "also list every member of each instance's Component, private ones included", true}},
            .returns = "Outline",
            .summary = "Members of a Component with docs (what the UI outline shows)",
            .description = "The structure of a Component: parameters, dimensions (with current values), anchors, "
@@ -721,7 +753,9 @@ void registerComponentFunctions(Registry& r) {
                     "default, doc, exposed_as?), anchors[] (name, type, definition, doc), layers[] (name, kind, "
                     "material or role, doc), sketches[] (name, plane, entities[] (name, kind, construction?, doc?), "
                     "constraints[] (name, type, refs, value?)), features[] (name, type, sketch, profile, distance, "
-                    "layer), constraints[], checks[] (name, expression, doc), exposures[] (kind, member, as) }.",
+                    "layer), instances[] (name, component, doc, reference?, bind?, exposes: { dimensions, anchors, "
+                    "layers }, members? with show_hidden), constraints[] (equations and mates), checks[] (name, "
+                    "expression, doc), exposures[] (kind, member, as) }.",
            .errors = {"unknown Component"},
            .guides = {"glossary"},
            .example = "return get_outline(\"Main\");",
@@ -802,6 +836,37 @@ void registerComponentFunctions(Registry& r) {
                    m["layer"] = QString::fromStdString(f.layer);
                    features.push_back(m);
                }
+               QVariantList insts;
+               bool showHidden = boolField(argObject(ctx, a, 1, "options"), "show_hidden");
+               for (auto& in : c.instances) {
+                   auto m = memberMap(in);
+                   m["component"] = QString::fromStdString(in.component);
+                   if (in.reference) m["reference"] = true;
+                   if (!in.bindings.empty()) {
+                       QVariantMap b;
+                       for (auto& [k, v] : in.bindings) b[QString::fromStdString(k)] = QString::fromStdString(v);
+                       m["bind"] = b;
+                   }
+                   if (auto cc = ctx.project.component(in.component)) {
+                       QVariantMap ex;
+                       for (auto& e : cc->exposures) {
+                           QString key = QString::fromStdString(e.kind + "s");
+                           QVariantList l = ex.value(key).toList();
+                           l.push_back(QString::fromStdString(e.as));
+                           ex[key] = l;
+                       }
+                       m["exposes"] = ex;
+                       if (showHidden) {
+                           // [EXP-9] Privacy limits what can be constrained, not what can be seen.
+                           QVariantList priv;
+                           for (auto& d : cc->dimensions) priv.push_back(QString::fromStdString("dimension " + d.name));
+                           for (auto& an : cc->anchors) priv.push_back(QString::fromStdString("anchor " + an.name));
+                           for (auto& l : cc->layers) priv.push_back(QString::fromStdString("layer " + l.name));
+                           m["members"] = priv;
+                       }
+                   }
+                   insts.push_back(m);
+               }
                for (auto& k : c.constraints) cons.push_back(conMap(k));
                for (auto& ch : c.checks) {
                    auto m = memberMap(ch);
@@ -817,6 +882,7 @@ void registerComponentFunctions(Registry& r) {
                out["anchors"] = anchors;
                out["layers"] = layers;
                out["sketches"] = sketches;
+               out["instances"] = insts;
                out["features"] = features;
                out["constraints"] = cons;
                out["checks"] = checks;

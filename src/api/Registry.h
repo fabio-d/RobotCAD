@@ -67,5 +67,6 @@ void registerSketchFunctions(Registry& r);
 void registerConstraintFunctions(Registry& r);
 void registerQueryFunctions(Registry& r);
 void registerMathFunctions(Registry& r);
+void registerInstanceFunctions(Registry& r);
 
 } // namespace rc::api

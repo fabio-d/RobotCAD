@@ -1,0 +1,48 @@
+// Rendering a whole Component (its bodies and those of its instances) for
+// render_view and for candidate previews [RV-*, AMB-3].
+#pragma once
+
+#include "core/Problem.h"
+#include "eval/ComponentSystem.h"
+#include "render/ViewImage.h"
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace rc::render {
+
+struct CameraSpec {
+    std::string view;                  // a standard view, or empty when `anchor` is set
+    std::string anchor;                // [RV-2] a frame anchor: eye at its origin, looking along +z, +y up
+    Eigen::Vector3d offset = Eigen::Vector3d::Zero();   // moves the eye along the anchor's axes
+    double fovDeg = 50.0;
+};
+
+struct RulerSpec {
+    std::string from, to;              // point anchors (expressions in the anchor vocabulary)
+    std::string label;
+    std::optional<QColor> colour;
+};
+
+struct ViewRequest {
+    std::vector<CameraSpec> cameras;
+    int width = 640, height = 480;
+    std::map<std::string, ItemStyle> items;   // by instance path, layer, or "instance/layer"
+    std::vector<std::string> anchors;         // anchors to draw (with labels)
+    std::vector<RulerSpec> rulers;
+    std::string section;                      // a plane anchor; empty for none
+    std::string title;
+};
+
+struct ViewResult {
+    QImage image;
+    // One table per camera, in order.
+    std::vector<std::vector<Ruler>> rulers;
+    std::vector<Problem> problems;
+};
+
+// Throws Rejection for unknown anchors, items or views.
+ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, const ViewRequest& request);
+
+} // namespace rc::render

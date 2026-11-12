@@ -12,15 +12,17 @@ stops existing, but an analytic anchor for that plane still works.
 - `section.outline.centre` - a sketch point, on its sketch plane.
 - `offset(plane, d)`, `translate(frame, dx, dy, dz)`, `rotate(frame, x|y|z, angle)`,
   `frame_at(point, frame)`, `axis_through(point, axis)`, `midpoint(p, q)`.
+- `cylinder(axis, r)` and `sphere(point, r)` - surfaces (type surface), for mate_tangent.
+- `inst.anchor` - an anchor an instance exposes, in this Component's frame, with members (`cyl.top_frame.xy`).
 Lengths and angles are expressions with units and may use dimensions: `offset(origin.xy, wall)`.
 
 ## Good anchors
 Name them for what and where they are (`top_frame`, `mount_hole_a_axis`), and say in the doc which way they point.
-A frame lets a parent fix all six DOF with one mate (milestone 2). A Component with rotational symmetry must expose a
+A frame lets a parent fix all six DOF with one mate. A Component with rotational symmetry must expose a
 frame or a reference direction, not only its axis, or nothing can constrain its spin.
 
 ## Exposure
 Nothing is public unless exposed. expose_anchor / expose_dimension / expose_layer make a member public to parents,
 optionally renamed ({as: "seam_frame"}). Exposure is selective: of two coincident anchors expose one. The same member
-may be exposed several times under different names. Exposing a child instance's member arrives with instances in
-milestone 2. Expose is not export.
+may be exposed several times under different names. A child's exposed member is exposed again as
+`cyl.top_frame` (guide "instances"). Expose is not export.

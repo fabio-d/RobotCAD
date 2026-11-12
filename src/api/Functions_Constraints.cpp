@@ -42,7 +42,18 @@ Impl builder(const BuilderSpec& spec) {
             refs.push_back(QString::fromStdString(argString(ctx, a, i, spec.refs[i])));
         }
         m["refs"] = refs;
-        if (spec.valueUnit) {
+        if (spec.valueUnit && std::string(spec.valueUnit) == "vec3") {
+            // An offset "(dx, dy, dz)": an array of three numbers (mm) or expressions, or the text itself.
+            if (i >= a.size() || a[i].isUndefined()) throw badArgument(ctx, "the offset is missing");
+            if (isArrayLike(a[i])) {
+                if (a[i].property("length").toInt() != 3) throw badArgument(ctx, "the offset needs three values [dx, dy, dz]");
+                std::string t = "(";
+                for (quint32 k = 0; k < 3; ++k)
+                    t += (k ? ", " : "") + valueText(ctx, a[i].property(k), "mm", "the offset");
+                m["value"] = QString::fromStdString(t + ")");
+            } else m["value"] = QString::fromStdString(argString(ctx, a, i, "offset"));
+            ++i;
+        } else if (spec.valueUnit) {
             if (i >= a.size() || a[i].isUndefined()) throw badArgument(ctx, "the value is missing");
             m["value"] = QString::fromStdString(valueText(ctx, a[i], spec.valueUnit, "the value"));
             ++i;
@@ -139,6 +150,92 @@ void registerConstraintFunctions(Registry& r) {
          "Two lines: parallel at a signed distance (positive: b on the left of a). Two circles/arcs: concentric, "
          "b's radius = a's radius + value.", "return sketch(\"profile\", offset(\"outer_edge\", \"inner_edge\", \"-wall\"));", nullptr},
     };
+    // [MATE-*] Mates: Component-level constraints between anchors of instances
+    // (or an instance and this Component). Each documents the DOF it removes [MATE-2].
+    const char* mateSetup =
+        "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+        "declare_anchor(\"parts::Peg\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up, X the spin reference\");\n"
+        "expose_anchor(\"parts::Peg\", \"base_frame\");\n"
+        "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});";
+    std::vector<BuilderSpec> mates = {
+        {"mate_fixed", {"a_frame", "b_frame"}, nullptr, "6", "Two frames coincide (the simplest rigid attachment)",
+         "Frame a coincides with frame b: same origin and same axes. The simplest rigid attachment: expose frames "
+         "and use one fixed mate [MATE-1]. The first frame's instance is the one that moves. A mirrored frame "
+         "cannot be fixed to an ordinary one.",
+         "return mate_fixed(\"peg.base_frame\", \"origin\");", mateSetup},
+        {"mate_offset_frame", {"a_frame", "b_frame"}, "vec3", "6", "Frame a = frame b moved by (dx, dy, dz) along b's axes",
+         "Like mate_fixed with an offset along b's own axes, driven by dimensions: [dx, dy, dz] (mm or "
+         "expressions) or the text \"(dx, dy, dz)\".",
+         "return mate_offset_frame(\"peg.base_frame\", \"origin\", [10, 0, \"2mm\"]);", mateSetup},
+        {"mate_coincident", {"a_point", "b_point"}, nullptr, "3", "Two points coincide",
+         "Two point anchors at the same place (three coordinate equations). For a frame's point write "
+         "\"frame.origin\". After a coaxial mate only 1 of its 3 DOF is left: use mate_point_on_plane or "
+         "mate_distance_along_axis then.",
+         "return mate_coincident(\"peg.base_frame.origin\", \"origin.origin\");", mateSetup},
+        {"mate_plane_coincident", {"a_plane", "b_plane"}, nullptr, "3", "Two planes coincide (has two branches)",
+         "The planes coincide; their normals are aligned or opposed (two branches, chosen like a tangent: "
+         "candidates, or the nearest from the stored values). Planes of a frame: \"frame.xy\", \".xz\", \".yz\".",
+         "return mate_plane_coincident(\"peg.base_frame.xy\", \"origin.xy\");", mateSetup},
+        {"mate_coaxial", {"a_axis", "b_axis"}, nullptr, "4", "Two axes on one line (has two branches)",
+         "The axes lie on one line, pointing the same way or opposite ways (two branches). Leaves the slide "
+         "along and the spin about the axis: both are design DOF until constrained [NOAUTO-2].",
+         "return mate_coaxial(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
+        {"mate_point_on_line", {"point", "axis"}, nullptr, "2", "A point lies on an axis line",
+         "The point lies on the (infinite) line of the axis.",
+         "return mate_point_on_line(\"peg.base_frame.origin\", \"origin.z\");", mateSetup},
+        {"mate_parallel", {"a", "b"}, nullptr, "2", "Two axes, or two planes, parallel (has two branches)",
+         "Directions parallel: same or opposite (two branches).",
+         "return mate_parallel(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
+        {"mate_point_on_plane", {"point", "plane"}, nullptr, "1", "A point lies on a plane",
+         "The point lies in the plane.", "return mate_point_on_plane(\"peg.base_frame.origin\", \"origin.xy\");", mateSetup},
+        {"mate_distance_point_plane", {"point", "plane"}, "mm", "1", "Signed distance from a point to a plane",
+         "Distance of the point from the plane, signed: positive on the side the normal points to.",
+         "return mate_distance_point_plane(\"peg.base_frame.origin\", \"origin.xy\", 5);", mateSetup},
+        {"mate_distance_along_axis", {"a_point", "b_point", "axis"}, "mm", "1", "Signed distance between two points along an axis",
+         "(a - b) measured along the axis direction equals the value (may be zero or negative).",
+         "return mate_distance_along_axis(\"peg.base_frame.origin\", \"origin.origin\", \"origin.z\", 0);", mateSetup},
+        {"mate_angle_about_axis", {"a_direction", "b_direction", "axis"}, "deg", "1", "Angle from direction b to direction a about an axis",
+         "The angle, measured about the axis (right hand), from b's direction to a's, both projected onto the plane "
+         "normal to the axis. Directions are axes such as \"frame.x\". This is how a spin left free by a coaxial "
+         "mate is removed [NOAUTO-2].",
+         "return mate_angle_about_axis(\"peg.base_frame.x\", \"origin.x\", \"origin.z\", 0);", mateSetup},
+        {"mate_tangent", {"a", "b"}, nullptr, "1", "A surface tangent to a plane or another surface (has two branches)",
+         "Surfaces are anchors of type surface: cylinder(axis, r) or sphere(point, r). Cylinder or sphere to plane: "
+         "touching on the normal side or the back side. Two cylinders (parallel axes) or spheres: external or "
+         "internal. Cylinder tangency assumes parallel axes; make them parallel with mate_parallel.",
+         "return mate_tangent(\"peg.side\", \"origin.xz\");", mateSetup},
+        {"mate_symmetric", {"a", "b", "plane"}, nullptr, "3 (points, planes) or 4 (axes)", "b is the mirror image of a about a plane",
+         "Places b at the mirror image of a: two points (3 DOF), two planes (3) or two axes (4; as lines, the "
+         "direction sign is not used). No geometry is mirrored [MIR-5]; frames are not accepted because a mirrored "
+         "frame is left-handed.",
+         "return mate_symmetric(\"peg.base_frame.origin\", \"origin.origin\", \"origin.yz\");", mateSetup},
+    };
+    for (auto& s : mates) {
+        FunctionDef f;
+        f.name = s.name;
+        f.category = "mates";
+        f.readOnly = true;
+        for (size_t i = 0; i < s.refs.size(); ++i)
+            f.args.push_back({s.refs[i], "string", "an anchor: own (\"top_frame\", \"origin.xy\") or an instance's "
+                                                   "exposed one (\"cyl.top_frame\", \"cyl.top_frame.xy\")", false});
+        if (s.valueUnit && std::string(s.valueUnit) == "vec3")
+            f.args.push_back({"offset", "[dx, dy, dz] | string", "mm or expressions, along b's axes", false});
+        else if (s.valueUnit)
+            f.args.push_back({"value", "number | string", std::string("a number in ") + s.valueUnit + " or an expression", false});
+        f.args.push_back({"options", "{ name?: string, doc?: string }", "constraint name and doc", true});
+        f.returns = "ConstraintDescription";
+        f.summary = std::string(s.summary) + " (removes " + s.dof + " DOF)";
+        f.description = std::string(s.description) + " Removes " + s.dof +
+                        " design DOF; a mate that removes fewer is rejected as redundant [RED-2]. Add it with "
+                        "add_constraint (not inside sketch()).";
+        f.reply = "a description to pass to add_constraint.";
+        f.guides = {"mates", "redundancy"};
+        f.example = s.example;
+        f.setup = s.setup;
+        f.impl = builder(s);
+        r.add(f);
+    }
+
     for (auto& s : specs) {
         FunctionDef f;
         f.name = s.name;
@@ -199,7 +296,7 @@ void registerConstraintFunctions(Registry& r) {
            .summary = "Place a constraint in a sketch",
            .description = "Marks a constraint as belonging to a sketch; references are then resolved among that "
                           "sketch's entities. Constraints without sketch() are Component-level (equations over "
-                          "dimensions; mates from milestone 2).",
+                          "dimensions, and mates).",
            .reply = kBuilderReply,
            .errors = {},
            .guides = {"constraints"},
@@ -381,8 +478,8 @@ void registerConstraintFunctions(Registry& r) {
                } catch (const Rejection&) {
                }
                m["problems"] = problems;
-               m["not_checked"] = "interference, clearance, keep-outs, containment and floating bodies (they need "
-                                  "instances, which arrive in milestone 2 and later)";
+               m["not_checked"] = "interference, clearance, keep-outs, containment and floating bodies (they "
+                                  "come with check_design's later milestones)";
                return reply(ctx, m);
            }});
 }

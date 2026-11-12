@@ -53,6 +53,7 @@ public:
 
     void setScene(Scene scene, bool keepCamera);
     void setHidden(const std::set<std::string>& ids);
+    bool isHidden(const std::string& id) const;
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
     void setStandardView(const QString& name);   // iso, front, top, right

@@ -18,4 +18,4 @@ Name repeated items representatively (`tooth_17`, `stage_3_of_5`) and leave a no
 count is a new edit by you. For large amounts of geometry, apply_component_text replaces a whole definition in one call.
 
 The alternative that needs no mechanism is composition: a `DriveSide` with two wheel stations, used twice, gives four
-wheels (instances arrive in milestone 2).
+wheels.

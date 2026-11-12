@@ -14,7 +14,7 @@
 
 namespace rc::solver {
 
-enum class UnknownRole { Dimension, Geometry, Aux };
+enum class UnknownRole { Dimension, Geometry, Placement, Aux };
 
 struct Unknown {
     std::string path;      // e.g. "radius", "section.outline.centre.x", "section.c3.t1"
@@ -22,6 +22,11 @@ struct Unknown {
     UnknownRole role = UnknownRole::Geometry;
     std::string owner;     // the member it belongs to, for grouped reporting ("section.outline")
     bool angle = false;    // radians, for display
+    // [INS-6] An unknown of a child instance: `fallback` is the value it would
+    // have from the child's own stored values (or default). The parent stores
+    // the value only when it differs, so subtrees are not duplicated.
+    bool inherited = false;
+    double fallback = 0.0;
 };
 
 // A constraint (or other relation) contributes a block of residual rows.
@@ -33,11 +38,13 @@ struct Block {
     int nominal = 0;             // DOF it nominally removes = rows - aux
     std::vector<std::pair<int, int>> merges; // plain equalities a = b, represented as one unknown [DIM-4]
     bool temporary = false;      // pins used for "moving" an element; never reported as constraints
+    bool internal = false;       // bookkeeping rows (unit quaternions); never named in reports
 };
 
 struct SolveOptions {
     double tolerance = 1e-10;
     int maxIterations = 100;
+    bool freezeDimensions = false;   // dimensions keep their values exactly (only geometry and placements move)
 };
 
 struct SolveResult {

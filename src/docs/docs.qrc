@@ -6,14 +6,17 @@
     <file>guides/constraints.md</file>
     <file>guides/expressions.md</file>
     <file>guides/glossary.md</file>
+    <file>guides/instances.md</file>
     <file>guides/known_gaps.md</file>
     <file>guides/layers.md</file>
+    <file>guides/mates.md</file>
     <file>guides/problems.md</file>
     <file>guides/redundancy.md</file>
     <file>guides/repetition.md</file>
     <file>guides/revisions.md</file>
     <file>guides/scripts.md</file>
     <file>guides/sketches.md</file>
+    <file>guides/views.md</file>
     <file>server_instructions.md</file>
     <file>tools/describe_api.md</file>
     <file>tools/edit.md</file>

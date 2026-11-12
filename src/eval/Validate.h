@@ -7,7 +7,9 @@
 #include "core/Problem.h"
 #include "eval/ComponentSystem.h"
 
+#include <Eigen/Geometry>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,7 +22,8 @@ struct Candidate {
     std::string description;
     std::vector<std::string> keyPoints;    // where key anchors end up, as text
     ResolvedValues values;
-    std::map<std::string, std::vector<EntityGeometry>> geometry; // for the preview image
+    std::map<std::string, std::vector<EntityGeometry>> geometry; // for the preview image (sketches)
+    bool view3d = false;                   // preview as a 3D view of the Component at `values`
 };
 
 // [AMB-6] A change that needs the model's explicit choice before it is applied.
@@ -59,6 +62,16 @@ ChangeOutcome addConstraint(Project& project, const std::string& component, cons
 // [START-4] Moves a free unknown to a new value and re-solves with it pinned.
 ChangeOutcome moveUnknown(Project& project, const std::string& component, const std::string& path, double value,
                           const Choice& choice);
+
+// [START-4] Moves a free instance: shifts and turns its start placement (in the
+// Component's frame, turning about the instance's origin), then re-solves to
+// the nearest solution. Directions fixed by mates snap back.
+ChangeOutcome moveInstance(Project& project, const std::string& component, const std::string& instance,
+                           const Eigen::Vector3d& translate, const Eigen::Quaterniond& rotate, const Choice& choice);
+
+// Components that contain instances of any of `changed`, directly or through
+// other Components, ordered children first [REF-5].
+std::vector<std::string> dependentsOf(const Project& project, const std::set<std::string>& changed);
 
 // Re-solves a Component from its stored values after a structural edit and stores the result.
 // Rejects on non-convergence or a branch change that was not confirmed.

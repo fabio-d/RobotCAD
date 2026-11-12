@@ -1,0 +1,28 @@
+# views
+Seeing and measuring: render_view, measure, get_bounding_box.
+
+Pictures catch gross errors; numbers establish correctness. Measure first, then look.
+
+## measure(C, a, b)
+Operands are anchors (`"cyl.top_frame"`, `"tip_point"`, `"origin.xy"`) or bodies (`{instance: "cyl"}`,
+`{layer: "solid"}`, `{body: "cyl/solid"}`), all in C's frame.
+- point to point: distance. Point to plane: signed_distance (+ on the normal side). Point to axis: distance to the line.
+- axes and planes: angle_deg, and the distance when they are parallel.
+- frame to frame: distance, and `transform` (b in a's frame: translation, rotation rows, axis and angle_deg).
+- bodies: min_distance (0 when they touch or overlap), with the closest points.
+- There is no mass, volume or centre of mass.
+
+## get_bounding_box(C, {instance?, layer?})
+The tight box in C's frame: min, max and size, in mm.
+
+## render_view(C, options)
+- `views: ["iso", "front", "top"]` gives one tiled image. The views are iso, front, back, top, bottom, left and right.
+- `cameras: [{anchor: "camera.frame", fov: 60}]` puts the eye at a frame, looking along its +z with +y up.
+- `items: {"cyl": {colour: "#FF0000"}, "cone": {style: "contour"}, "lid": {hidden: true}}`. An item is an instance
+  path, a layer of C, or "instance/layer". Other keys: transparency 0..1, highlight, occlude: false (draw on top).
+- `section: "origin.xz"` cuts away everything on the normal side of the plane.
+- `anchors: ["cyl.top_frame"]` draws anchors with their names.
+- `rulers: [{from: "origin", to: "cone.apex_point", label: "height"}]` draws a ruler. The reply lists, per ruler, the
+  true 3D distance and the distance projected on each image, so foreshortening is never misread.
+- Reference instances and construction layers are ghosted.
+- The image reaches you only through `attach(view, "label")`.

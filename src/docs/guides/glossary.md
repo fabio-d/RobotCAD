@@ -34,11 +34,11 @@ The word "object" is not a term here and is not used.
 
 ## Definition and use
 - Component, Template Component (has parameters), Main (by convention the output; nothing special).
-- Instance, reference instance, instance path `a/b/c.member` (milestone 2).
+- Instance, reference instance, instance path `a/b/c.member`.
 - Member: anything named inside a Component; private unless exposed. Doc: its required description. Note: optional searchable text.
 
 ## Values
-- Parameter, Dimension, Placement (position and orientation of an instance, milestone 2).
+- Parameter, Dimension, Placement (position and orientation of an instance).
 - Expression: a formula in the expression language (guide "expressions").
 - Resolved value: the solved value of a dimension or sketch value, stored and used as the start of the next solve.
 - Design DOF: freedom left in dimensions and placements; must reach zero for a finished design. Joint DOF: freedom left deliberately by joints. Fully constrained: zero design DOF.
@@ -65,5 +65,5 @@ The word "object" is not a term here and is not used.
 - Proposal: a change that needs your explicit choice. Rejection: a refused edit with a reason. Flag: a notice that is not an error. Problem: any rejection, flag or failed check.
 
 ## Inspection
-- View: a 3D rendering (milestone 2). Drawing: a 2D orthographic output (later). Ruler: a measurement drawn in a view.
+- View: a 3D rendering. Drawing: a 2D orthographic output (later). Ruler: a measurement drawn in a view.
 - Monitor: the user's log of your MCP calls, each linked to the revision it produced.

@@ -39,7 +39,15 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
             f(k.requires_, "", "constraint `" + k.name + "`");
         }
     }
-    for (auto& ft : c.features) { f(ft.distance, "", "feature `" + ft.name + "`"); f(ft.requires_, "", "feature `" + ft.name + "`"); }
+    for (auto& in : c.instances) {
+        for (auto& [param, text] : in.bindings) f(text, "", "instance `" + in.name + "` (binding of " + param + ")");
+        f(in.requires_, "", "instance `" + in.name + "`");
+    }
+    for (auto& ft : c.features) {
+        f(ft.distance, "", "feature `" + ft.name + "`");
+        f(ft.angle, "", "feature `" + ft.name + "`");
+        f(ft.requires_, "", "feature `" + ft.name + "`");
+    }
     for (auto& k : c.constraints) { f(k.value, "", "constraint `" + k.name + "`"); f(k.requires_, "", "constraint `" + k.name + "`"); }
     for (auto& ch : c.checks) { f(ch.expression, "", "check `" + ch.name + "`"); f(ch.requires_, "", "check `" + ch.name + "`"); }
     for (auto& e : c.exposures) f(e.requires_, "", "exposure `" + e.as + "`");
@@ -48,7 +56,7 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
 // The name prefix that denotes the member in a given scope.
 std::vector<std::string> prefixesFor(const std::string& kind, const std::string& name, const std::string& sketch,
                                      const std::string& scope) {
-    if (kind == "parameter" || kind == "dimension" || kind == "anchor") return {name};
+    if (kind == "parameter" || kind == "dimension" || kind == "anchor" || kind == "instance") return {name};
     if (kind == "entity") {
         if (scope == sketch) return {name, sketch + "." + name};
         return {sketch + "." + name};
@@ -80,15 +88,27 @@ std::vector<std::string> referrers(const Component& cIn, const std::string& kind
             for (auto& ref : k.refs) {
                 if (kind == "entity" && s.name == sketch && matchesPath(ref, name)) add("constraint `" + k.name + "`");
             }
+    // Component-level constraint references (mates) are anchor expressions.
+    for (auto& k : c.constraints)
+        for (auto& ref : k.refs) {
+            auto r = expr::parse(ref);
+            if (!r.ok()) continue;
+            for (auto& n : expr::collectNames(*r.statement))
+                for (auto& p : prefixesFor(kind, name, sketch, ""))
+                    if (matchesPath(n, p)) add("constraint `" + k.name + "`");
+        }
     for (auto& f : c.features) {
+        if (kind == "entity" && f.sketch == sketch && f.axis == name) add("feature `" + f.name + "` (its axis)");
         if (kind == "sketch" && f.sketch == name) add("feature `" + f.name + "`");
         if (kind == "layer" && f.layer == name) add("feature `" + f.name + "`");
         if (kind == "entity" && f.sketch == sketch)
             for (auto& p : f.profile)
                 if (p == name) add("feature `" + f.name + "` (its profile)");
     }
-    for (auto& e : c.exposures)
+    for (auto& e : c.exposures) {
         if (e.kind == kind && e.member == name) add("exposure `" + e.as + "`");
+        if (kind == "instance" && e.member.rfind(name + ".", 0) == 0) add("exposure `" + e.as + "`");
+    }
     return out;
 }
 
@@ -123,7 +143,24 @@ void renameMember(Component& c, const std::string& kind, const std::string& from
         for (auto& k : s.constraints)
             if (kind == "constraint" && k.name == from) k.name = to;
     }
+    for (auto& k : c.constraints)
+        for (auto& ref : k.refs) {
+            auto r = expr::parse(ref);
+            if (!r.ok()) continue;
+            auto prefixes = prefixesFor(kind, from, sketch, "");
+            bool changed = false;
+            auto st = expr::renameNames(*r.statement, [&](const std::string& n) -> std::optional<std::string> {
+                for (auto& p : prefixes)
+                    if (matchesPath(n, p)) {
+                        changed = true;
+                        return replacePrefix(n, p, to);
+                    }
+                return std::nullopt;
+            });
+            if (changed) ref = expr::toText(st);
+        }
     for (auto& f : c.features) {
+        if (kind == "entity" && f.sketch == sketch && f.axis == from) f.axis = to;
         if (kind == "sketch" && f.sketch == from) f.sketch = to;
         if (kind == "layer" && f.layer == from) f.layer = to;
         if (kind == "entity" && f.sketch == sketch)
@@ -141,8 +178,11 @@ void renameMember(Component& c, const std::string& kind, const std::string& from
     if (kind == "layer") renameIn(c.layers);
     if (kind == "check") renameIn(c.checks);
     if (kind == "constraint") renameIn(c.constraints);
-    for (auto& e : c.exposures)
+    if (kind == "instance") renameIn(c.instances);
+    for (auto& e : c.exposures) {
         if (e.kind == kind && e.member == from) e.member = to;
+        if (kind == "instance" && e.member.rfind(from + ".", 0) == 0) e.member = to + e.member.substr(from.size());
+    }
     c.sortMembers();
 }
 
@@ -152,6 +192,15 @@ void renameResolved(ResolvedValues& r, const std::string& kind, const std::strin
     if (kind == "dimension") { a = from; b = to; }
     else if (kind == "entity") { a = sketch + "." + from; b = sketch + "." + to; }
     else if (kind == "sketch") { a = from; b = to; }
+    else if (kind == "instance") {
+        std::map<std::string, double> out;
+        for (auto& [k, v] : r.values) {
+            bool under = k.rfind(from + ".", 0) == 0 || k.rfind(from + "/", 0) == 0;
+            out[under ? to + k.substr(from.size()) : k] = v;
+        }
+        r.values = out;
+        return;
+    }
     else if (kind == "constraint") {
         // aux unknowns: "<sketch>.<constraint>.t1" or "<constraint>.t1"
         std::map<std::string, double> out;

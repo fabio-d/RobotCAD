@@ -19,8 +19,7 @@ void registerQueryFunctions(Registry& r) {
            .description = "Draws the solved sketch: entities with their names and direction arrows, Bezier control "
                           "polygons dotted, construction geometry dashed, sketch axes, a scale bar. The image is "
                           "returned to you only if you pass the handle to attach() [REP-6]. Images catch gross "
-                          "errors; measure to establish correctness [PRI-5]. 3D views (render_view) arrive in "
-                          "milestone 2.",
+                          "errors; measure to establish correctness [PRI-5]. For 3D use render_view.",
            .reply = "an image handle such as \"image:1\".",
            .errors = {"unknown sketch", "size above the cap"},
            .guides = {"sketches"},
@@ -55,7 +54,7 @@ void registerQueryFunctions(Registry& r) {
     r.add({.name = "attach",
            .category = "views",
            .readOnly = true,
-           .args = {{"handle", "string", "an image handle from a render function", false},
+           .args = {{"handle", "string | { handle: string }", "an image handle from a render function, or render_view's reply", false},
                     {"label", "string", "what the image shows; it is returned with the image", false}},
            .returns = "undefined",
            .summary = "Return a rendered image to the caller",
@@ -67,7 +66,10 @@ void registerQueryFunctions(Registry& r) {
            .setup = "create_sketch(\"Main\", \"profile\", \"origin.xy\");",
            .example = "attach(render_sketch(\"Main\", \"profile\"), \"Empty profile\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
-               std::string h = argString(ctx, a, 0, "handle");
+               // A handle, or a reply object that carries one (render_view).
+               std::string h = (!a.empty() && a[0].isObject() && a[0].property("handle").isString())
+                                   ? a[0].property("handle").toString().toStdString()
+                                   : argString(ctx, a, 0, "handle");
                std::string label = argString(ctx, a, 1, "label");
                for (auto& img : ctx.rendered)
                    if (img.handle == h) {
@@ -75,7 +77,7 @@ void registerQueryFunctions(Registry& r) {
                            throw badArgument(ctx, "at most " + std::to_string(script::kMaxImagesPerCall) +
                                                       " images can be attached per call [REP-7]");
                        auto copy = img;
-                       copy.label = label;
+                       copy.label = label + (img.caption.empty() ? "" : " [" + img.caption + "]");
                        ctx.attached.push_back(copy);
                        return QJSValue();
                    }

@@ -72,7 +72,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     showHidden_ = new QToolButton;
     showHidden_->setText("Show hidden");
     showHidden_->setCheckable(true);
-    showHidden_->setToolTip("Show the private members of child instances (instances arrive in milestone 2). "
+    showHidden_->setToolTip("Show the private members of child instances. "
                             "Uncheck an item in the outline to hide it in the 3D view; that is view state only.");
     bar->addWidget(showHidden_);
     bar->addStretch();
@@ -430,13 +430,32 @@ void MainWindow::refreshOutline() {
             }
         }
     }
+    if (!c->instances.empty()) {
+        // [UI-L*] Instances, recursively, each with a visibility checkbox for its subtree.
+        auto* g = group("Instances");
+        std::function<void(QTreeWidgetItem*, const Component&, const std::string&, int)> addInstances =
+            [&](QTreeWidgetItem* parent, const Component& owner, const std::string& prefix, int depth) {
+                for (auto& in : owner.instances) {
+                    std::string path = prefix.empty() ? in.name : prefix + "/" + in.name;
+                    QString detail = q(in.component) + (in.reference ? " (reference)" : "");
+                    auto* it = item(parent, in.name, detail, in.doc, "instance:" + path);
+                    const Component* cc = project->component(in.component);
+                    if (cc && depth < 8) addInstances(it, *cc, path, depth + 1);
+                }
+            };
+        addInstances(g, *c, "", 0);
+    }
     if (!c->features.empty()) {
         auto* g = group("Features");
         for (auto& f : c->features) item(g, f.name, q(f.type + " of " + f.sketch + " into " + f.layer), f.doc, "");
     }
     if (!c->constraints.empty()) {
         auto* g = group("Constraints");
-        for (auto& k : c->constraints) item(g, k.name, q(k.type + " " + k.value), k.doc, "");
+        for (auto& k : c->constraints) {
+            std::string refs;
+            for (auto& r : k.refs) refs += (refs.empty() ? "" : ", ") + r;
+            item(g, k.name, q(k.type + (refs.empty() ? "" : "(" + refs + ")") + (k.value.empty() ? "" : " " + k.value)), k.doc, "");
+        }
     }
     if (!c->checks.empty()) {
         auto* g = group("Checks");

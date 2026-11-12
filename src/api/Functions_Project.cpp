@@ -318,9 +318,12 @@ void registerProjectFunctions(Registry& r) {
                std::string qn = argString(ctx, a, 0, "name");
                if (!ctx.project.material(qn)) throw reject("unknown_material", "there is no material " + q(qn), {}, "layers");
                std::vector<std::string> users;
-               for (auto& [cn, c] : ctx.project.components)
+               for (auto& [cn, c] : ctx.project.components) {
                    for (auto& l : c->layers)
                        if (l.material == qn) users.push_back(cn + "." + l.name);
+                   for (auto& in : c->instances)
+                       if (in.component == qn) users.push_back(cn + "." + in.name);
+               }
                if (!users.empty()) {
                    std::string list;
                    for (auto& u : users) list += (list.empty() ? "" : ", ") + q(u);
@@ -338,8 +341,7 @@ void registerProjectFunctions(Registry& r) {
            .returns = "string[]",
            .summary = "Who uses an element (layers using a material, Components using a Component)",
            .description = "Lists the members that refer to an element. For a material: the layers that use it. For a "
-                          "Component: the Components that instantiate it (instances arrive in milestone 2; until "
-                          "then the list is empty).",
+                          "Component: the instances of it, in the Components that contain them.",
            .reply = "array of paths \"Component.member\".",
            .errors = {"unknown element"},
            .guides = {"glossary"},
@@ -348,9 +350,12 @@ void registerProjectFunctions(Registry& r) {
                std::string qn = argString(ctx, a, 0, "name");
                if (!ctx.project.elementExists(qn)) ctx.component(qn);
                std::vector<std::string> users;
-               for (auto& [cn, c] : ctx.project.components)
+               for (auto& [cn, c] : ctx.project.components) {
                    for (auto& l : c->layers)
                        if (l.material == qn) users.push_back(cn + "." + l.name);
+                   for (auto& in : c->instances)
+                       if (in.component == qn) users.push_back(cn + "." + in.name);
+               }
                return ctx.toJS(toVariant(users));
            }});
 
@@ -406,6 +411,18 @@ void registerProjectFunctions(Registry& r) {
                        ctx.project.editResolved(to) = rv;
                        ctx.touched.erase(target);
                        ctx.touched.insert(to);
+                       // Instances of the Component follow the new name [NAME-5].
+                       for (auto& [cn, cc] : ctx.project.components) {
+                           bool uses = false;
+                           for (auto& in : cc->instances) uses |= in.component == target;
+                           if (!uses) continue;
+                           Component& ec = ctx.editComponent(cn);
+                           for (auto& in : ec.instances)
+                               if (in.component == target) {
+                                   in.component = to;
+                                   rewritten.push_back(QString::fromStdString(cn + "." + in.name));
+                               }
+                       }
                    }
                    return reply(ctx, {{"ok", true}, {"rewritten", rewritten}});
                }

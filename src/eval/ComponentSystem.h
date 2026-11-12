@@ -14,7 +14,9 @@
 #include "expr/Semantics.h"
 #include "solver/System.h"
 
+#include <Eigen/Dense>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -29,9 +31,10 @@ struct ParamValues {
     std::map<std::string, std::set<std::string>> sets;// enum_set
 };
 
-// Binds parameter defaults (with optional overrides as expression text).
-// Throws Rejection naming the parameter.
-ParamValues bindParameters(const Component& c, const std::map<std::string, std::string>& overrides = {});
+// Binds parameter defaults (with optional overrides as expression text, or as
+// values already evaluated by a parent instance). Throws Rejection naming the parameter.
+ParamValues bindParameters(const Component& c, const std::map<std::string, std::string>& overrides = {},
+                           const ParamValues* bound = nullptr);
 
 // Evaluates a `requires` condition; empty means true.
 bool requiresHolds(const std::string& condition, const Component& c, const ParamValues& pv);
@@ -43,6 +46,11 @@ struct BuiltConstraint {
     int block = -1;
     int branchCount = 1;
     int branch = 0;                 // 0: sign +1, 1: sign -1
+    // Mates: both branches satisfy the same rows (an axis aligned or opposed);
+    // the branch is the sign of the indicator, kept by the stored values [AMB-8].
+    // A forced branch is reached by turning the moving instance's start [START-4].
+    bool startBranch = false;
+    std::string moving;             // instance that is turned to reach a branch
     std::vector<int> rowsByBranch[2];
     int indicator = -1;             // node whose sign tells the branch at the start values
     std::string branchText[2];      // human description of each branch
@@ -77,12 +85,47 @@ struct BuildOptions {
     std::map<std::string, int> forcedBranch;          // constraint name -> branch
     std::set<std::string> skipConstraints;            // constraint names left out
     std::map<std::string, std::string> parameterOverrides;
+    // A mate being added: its moving instance's start orientation may be turned
+    // so that the local solver starts on the requested branch.
+    std::string alignStartFor;
 };
 
+class AnchorEvaluator;
+
+// The placement of an instance: unknown indices of its translation (x, y, z)
+// and unit quaternion (w, x, y, z), in the parent's frame.
+struct PlacementVars {
+    int t[3] = {-1, -1, -1};
+    int q[4] = {-1, -1, -1, -1};
+};
+
+// The constraint system of one Component, including the subtree of its
+// instances [SOL-1]: every instance's unknowns join this system with paths
+// prefixed by the instance path ("cyl.radius", "stack/cyl.radius"), so that
+// free exposed dimensions are determined by whoever constrains them [SOL-3]
+// and private free ones are reported by full path [SOL-4, DIAG-2].
 class ComponentSystem {
 public:
     ComponentSystem(const Project& project, const Component& component, const ResolvedValues& stored,
                     BuildOptions options = {});
+    ~ComponentSystem();
+    ComponentSystem(const ComponentSystem&) = delete;
+    ComponentSystem& operator=(const ComponentSystem&) = delete;
+
+    // Hierarchy. The root has an empty instance path.
+    const std::string& instancePath() const { return instancePath_; }
+    const std::string& prefix() const { return prefix_; }        // "" or "cyl." or "stack/cyl."
+    ComponentSystem* parent() const { return parent_; }
+    ComponentSystem* child(const std::string& instance) const;  // nullptr if absent
+    const std::vector<std::string>& childNames() const { return childOrder_; }
+    const PlacementVars* placement(const std::string& instance) const;
+    const Instance* instanceDecl(const std::string& instance) const;
+    // World (root frame) transform of this system's own frame, numeric.
+    void worldTransform(Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
+    // Transform of a child's frame in this system's frame, numeric.
+    void childTransform(const std::string& instance, Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
+    AnchorEvaluator& anchors();
+    const Project& project() const { return project_; }
 
     const Component& component() const { return comp_; }
     const ParamValues& params() const { return params_; }
@@ -92,7 +135,7 @@ public:
     const std::vector<BuiltConstraint>& constraints() const { return built_; }
     const BuiltConstraint* constraint(const std::string& name) const;
 
-    // Index of an unknown by path, or -1.
+    // Index of an unknown by full path (any level of the subtree), or -1.
     int unknownIndex(const std::string& path) const;
 
     // Solves all blocks from the current values. Returns convergence info.
@@ -115,12 +158,20 @@ public:
     // Value of a scalar expression in the solve phase, e.g. a feature distance.
     double evaluateScalar(const std::string& text, expr::Dim expectedDim, const std::string& what,
                           const std::string& sketch = {});
+    // The same as a graph value (for anchors and mates, which must be differentiable).
+    ad::Var scalarVar(const std::string& text, expr::Dim expectedDim, const std::string& what,
+                      const std::string& sketch = {});
+    // Current values of the whole graph (cached until the graph grows or values change).
+    double valueOf(const ad::Var& v) const;
+    // A sketch point by path ("section.outline.centre") as graph values, sketch coordinates.
+    bool pointVars(const std::string& path, ad::Var& u, ad::Var& v);
 
     // Symbol table for type checks in a scope (sketch name or empty for the Component).
     std::unique_ptr<expr::SymbolTable> symbols(const std::string& sketch) const;
 
-    // Orientation of each closed loop (sign of signed area) at the current values;
-    // a change between two solves is a branch change [START-3].
+    // Orientation of each closed loop (sign of signed area) and the side of each
+    // mate with branches, at the current values; a change between two solves is
+    // a branch change [START-3]. Keys: "sketch:entity" or "mate:name".
     std::map<std::string, int> loopOrientations() const;
 
     // Warnings collected while building (min/max use, etc.).
@@ -133,8 +184,33 @@ public:
 
     struct Scope;   // name resolution in a sketch or the Component (implementation detail)
 
+    // The system of a descendant instance by instance path ("stack/cyl"), or nullptr.
+    const ComponentSystem* systemAt(const std::string& instancePath) const;
+    // [DIAG-4] Free placement directions of one instance, in words.
+    std::string describePlacementFreedom(const std::string& instancePath, const std::vector<Eigen::VectorXd>& dirs) const;
+
+    // Public namespace of this Component (seen from its parent): an exposed
+    // dimension as a reference, or a reason why the name is not usable [EXP-6].
+    std::optional<std::string> exposedMember(const std::string& kind, const std::string& as, std::string* why) const;
+
 private:
     friend struct Scope;
+    ComponentSystem(ComponentSystem& parent, const Instance& inst, const Component& component,
+                    const ParamValues& params, ResolvedValues stored, ResolvedValues fallback,
+                    std::vector<std::string> chain);
+    void buildInstances();
+    void addMate(const Constraint& c, BuiltConstraint& bc, std::vector<int>& rows0, std::vector<int>& rows1,
+                 int& nominal);
+    void alignStart(const std::string& constraint, int branch);
+    // What turning the moving instance must line up, for alignStart.
+    struct MateAlign {
+        std::string moving;             // instance in this Component
+        bool frame = false;             // whole frame, or only a direction
+        std::vector<ad::Var> mx, my, mz, tx, ty, tz, pivot; // 3 values each
+    };
+    std::map<std::string, MateAlign> mateAlign_;
+    solver::Unknown makeUnknown(const std::string& localPath, const std::string& owner, solver::UnknownRole role,
+                                double fallbackDefault);
     ad::Var definitionVar(const std::string& name) const;
     // Point of an expression curve: which = -1 start, -2 end, otherwise at parameter t.
     std::pair<ad::Var, ad::Var> expressionCurvePoint(const std::string& sketch, const SketchEntity& e, int which,
@@ -150,9 +226,21 @@ private:
     double startValue(const ResolvedValues& stored, const std::string& path, double fallback) const;
 
     const Project& project_;
+    std::unique_ptr<solver::System> ownedSys_;
+    solver::System& sys_;
+    ComponentSystem* parent_ = nullptr;
+    std::string instancePath_, instanceName_, prefix_;
+    std::vector<std::string> chain_;            // qualified names from the root, for cycle detection
+    ResolvedValues stored_, fallback_;          // [INS-6] cascade of stored values
+    bool inherited_ = false;                    // unknowns belong to an instance (fallback applies)
+    std::map<std::string, std::unique_ptr<ComponentSystem>> children_;
+    std::vector<std::string> childOrder_;
+    std::map<std::string, PlacementVars> placements_;
+    std::unique_ptr<AnchorEvaluator> anchors_;
+    mutable std::vector<double> valueCache_;
+    mutable std::vector<double> valueCacheX_;
     Component comp_;
     ParamValues params_;
-    solver::System sys_;
     std::vector<BuiltConstraint> built_;
     std::map<std::string, int> index_;
     std::map<std::string, std::map<std::string, EntityVars>> entities_; // sketch -> entity -> vars

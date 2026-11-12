@@ -86,6 +86,114 @@ private slots:
         r = run(ses, "edit", second);
         QVERIFY2(!r.isError, r.text.c_str());
     }
+
+    // DESIGN_DOC 16.1, edit 2: three Components, free dimensions carried up, the redundancy rule and the spin.
+    void foundingExampleStack() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = runFile(ses, "edit", "stack_shapes.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).startsWith("2\n"), r.text.c_str());
+        r = runFile(ses, "edit", "stack.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // Three design DOF: the shared radius once, and both heights, by full path [DIAG-2, SOL-3].
+        QVERIFY2(txt(r).contains("\"design_dof\": 3"), r.text.c_str());
+        QVERIFY2(txt(r).contains("`cyl.radius (shared with cone.radius "), r.text.c_str());
+        QVERIFY2(txt(r).contains("`cyl.height` is unconstrained"), r.text.c_str());
+        QVERIFY2(txt(r).contains("`cone.height (shared with cone.half_section.axis_line.start.y)` is unconstrained"), r.text.c_str());
+        auto project = ses.revisions().current().project;
+        // The cone sits on the cylinder: its apex at 20 + 15 mm.
+        r = run(ses, "query", "const m = measure(\"shapes::Stack\", \"origin\", \"cone.apex_point\"); return String(m.distance);");
+        QCOMPARE(txt(r), QString("35"));
+        // Bit-identical shared radius [DIM-4], and the child values are not duplicated in the parent [INS-6].
+        r = run(ses, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.radius = 12mm\")); return 0;");
+        QVERIFY2(!r.isError, r.text.c_str());
+        project = ses.revisions().current().project;
+        auto& sv = project->resolvedFor("shapes::Stack").values;
+        QCOMPARE(sv.at("cyl.radius"), sv.at("cone.radius"));
+        QCOMPARE(sv.at("cyl.radius"), 12.0);
+        QVERIFY(!sv.count("cyl.height"));   // unchanged from the Cylinder's own value
+        // A parent constraint on a private child member is rejected with a hint to expose it [EXP-6].
+        r = run(ses, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.section.outline.radius = 5mm\"));");
+        QVERIFY(r.isError);
+        r = run(ses, "edit", "add_instance(\"shapes::Stack\", \"extra\", \"shapes::Cylinder\", {doc: \"x\"}); add_constraint(\"shapes::Stack\", mate_fixed(\"extra.missing_frame\", \"origin\"));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("exposes no anchor `missing_frame`"), r.text.c_str());
+        // A Component cycle is rejected at edit time [CMP-3].
+        r = run(ses, "edit", "add_instance(\"shapes::Cylinder\", \"loop\", \"shapes::Stack\", {doc: \"x\"});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("cycle") || txt(r).contains("cannot contain"), r.text.c_str());
+        // A render with a ruler: projected and true distances.
+        r = run(ses, "query", "const v = render_view(\"shapes::Stack\", {views: [\"front\", \"iso\"], rulers: [{from: \"origin\", to: \"cone.apex_point\", label: \"h\"}]}); attach(v, \"stack\"); return v.rulers[0].true_mm + \",\" + v.rulers[0].projected_mm[0];");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QCOMPARE(txt(r), QString("35,35"));
+        QCOMPARE(int(r.images.size()), 1);
+        // Same scripts, same files [TEST-2].
+        script::Session again(Project::newProject(""), {});
+        runFile(again, "edit", "founding_cylinder.edit.js");
+        runFile(again, "edit", "stack_shapes.edit.js");
+        runFile(again, "edit", "stack.edit.js");
+        run(again, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.radius = 12mm\")); return 0;");
+        QVERIFY(io::projectFiles(*again.revisions().current().project) == io::projectFiles(*ses.revisions().current().project));
+    }
+
+    // DESIGN_DOC 16.1: the fine-grained mates, the "removes 1 of 3" rejection and the spin DOF [RED-2, NOAUTO-2].
+    void foundingExampleFineMates() {
+        script::Session ses(Project::newProject(""), {});
+        runFile(ses, "edit", "founding_cylinder.edit.js");
+        runFile(ses, "edit", "stack_shapes.edit.js");
+        auto r = runFile(ses, "edit", "stack_fine.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("`cone` is free to rotate about `cone.axis`"), r.text.c_str());
+        QVERIFY2(txt(r).contains("\"design_dof\": 5"), r.text.c_str());   // spin + 4 dimensions (no shared radius here)
+        // A coincident mate after coaxial is partly redundant.
+        QString bad = scriptFile("stack_fine.edit.js");
+        bad.replace("add_constraint(S, mate_point_on_plane(", "add_constraint(S, mate_coincident(\"cone.base_frame.origin\", \"cyl.top_frame.origin\"));\n//");
+        script::Session ses2(Project::newProject(""), {});
+        runFile(ses2, "edit", "founding_cylinder.edit.js");
+        runFile(ses2, "edit", "stack_shapes.edit.js");
+        r = run(ses2, "edit", bad);
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("removes 1 of 3"), r.text.c_str());
+        QVERIFY2(txt(r).contains("coaxial"), r.text.c_str());
+        // The spin is removed only by an explicit constraint.
+        r = run(ses, "edit", "return add_constraint(\"shapes::Stack2\", mate_angle_about_axis(\"cone.base_frame.x\", \"cyl.top_frame.x\", \"cyl.axis\", \"0deg\")).design_dof;");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).startsWith("4"), r.text.c_str());
+    }
+
+    // Mates: each removes exactly its documented DOF [17.5].
+    void mateDofCounts() {
+        script::Session ses(Project::newProject(""), {});
+        runFile(ses, "edit", "founding_cylinder.edit.js");
+        runFile(ses, "edit", "stack_shapes.edit.js");
+        struct Case { const char* mate; int removed; };
+        std::vector<Case> cases = {
+            {"mate_fixed(\"c.top_frame\", \"origin\")", 6},
+            {"mate_offset_frame(\"c.top_frame\", \"origin\", [1, 2, 3])", 6},
+            {"mate_coincident(\"c.top_frame.origin\", \"origin.origin\")", 3},
+            {"mate_plane_coincident(\"c.top_frame.xy\", \"origin.xy\"), {candidate: \"A\"}", 3},
+            {"mate_coaxial(\"c.axis\", \"origin.z\"), {candidate: \"A\"}", 4},
+            {"mate_point_on_line(\"c.top_frame.origin\", \"origin.z\")", 2},
+            {"mate_parallel(\"c.axis\", \"origin.z\"), {candidate: \"A\"}", 2},
+            {"mate_point_on_plane(\"c.top_frame.origin\", \"origin.xy\")", 1},
+            {"mate_distance_point_plane(\"c.top_frame.origin\", \"origin.xy\", 5)", 1},
+            {"mate_distance_along_axis(\"c.top_frame.origin\", \"origin.origin\", \"origin.z\", 5)", 1},
+            {"mate_angle_about_axis(\"c.top_frame.x\", \"origin.x\", \"origin.z\", 30)", 1},
+            {"mate_tangent(\"c.side_surface\", \"origin.yz\"), {candidate: \"A\"}", 1},
+            {"mate_symmetric(\"c.top_frame.origin\", \"origin.origin\", \"origin.yz\")", 3},
+        };
+        int i = 0;
+        for (auto& c : cases) {
+            QString comp = QString("t::M%1").arg(i++);
+            QString script = QString("create_component(\"%1\", \"test\");\nadd_instance(\"%1\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
+                                     "return add_constraint(\"%1\", %2).removed;").arg(comp, c.mate);
+            auto r = run(ses, "edit", script);
+            QVERIFY2(!r.isError, (std::string(c.mate) + ": " + r.text).c_str());
+            QVERIFY2(txt(r).startsWith(QString::number(c.removed) + "\n"), (std::string(c.mate) + ": " + r.text).c_str());
+        }
+    }
 };
 
 QTEST_MAIN(TestCorpus)

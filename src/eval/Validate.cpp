@@ -60,6 +60,21 @@ bool isTargeted(const std::string& path, const std::set<std::string>& targets) {
 // Text for where the key points of a solution are.
 std::vector<std::string> keyPointText(const ComponentSystem& cs, const std::string& sketch) {
     std::vector<std::string> out;
+    if (sketch.empty()) {
+        // Component level: where each instance ends up.
+        for (auto& name : cs.childNames()) {
+            Eigen::Matrix3d R;
+            Eigen::Vector3d t;
+            cs.childTransform(name, R, t);
+            std::ostringstream o;
+            o.precision(4);
+            auto c = [](double x) { return std::fabs(x) < 1e-9 ? 0.0 : x; };
+            o << name << " origin at (" << c(t.x()) << ", " << c(t.y()) << ", " << c(t.z()) << "), its z axis along ("
+              << c(R(0, 2)) << ", " << c(R(1, 2)) << ", " << c(R(2, 2)) << ")";
+            out.push_back(o.str());
+        }
+        return out;
+    }
     auto geo = cs.sketchGeometry();
     auto it = geo.find(sketch);
     if (it == geo.end()) return out;
@@ -87,6 +102,7 @@ std::vector<std::string> keyPointText(const ComponentSystem& cs, const std::stri
 std::string blockNames(const solver::System& sys, const std::vector<int>& blocks) {
     std::string s;
     for (int b : blocks) {
+        if (sys.blocks[size_t(b)].internal) continue;
         if (!s.empty()) s += ", ";
         s += q(sys.blocks[size_t(b)].name);
         auto& d = sys.blocks[size_t(b)].declaredIn;
@@ -107,6 +123,11 @@ std::vector<std::string> orientationFlips(const std::map<std::string, int>& befo
     for (auto& [k, v] : after) {
         auto it = before.find(k);
         if (it != before.end() && it->second != v) {
+            if (k.rfind("#mate:", 0) == 0) {
+                flips.push_back("mate " + q(k.substr(6)) + " changed to its other branch (" +
+                                (v > 0 ? "same direction" : "opposite direction") + ")");
+                continue;
+            }
             auto colon = k.find(':');
             flips.push_back("the loop through " + q(k.substr(colon + 1)) + " in sketch " + q(k.substr(0, colon)) +
                             " reversed its orientation (it is now the mirror image)");
@@ -315,8 +336,15 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
     for (int b = 0; b < bc->branchCount; ++b) {
         BuildOptions opt;
         if (bc->branchCount > 1) opt.forcedBranch[con.name] = b;
+        opt.alignStartFor = con.name;
         ComponentSystem trial(withIt, after, stored, opt);
         auto r = trial.solve();
+        if (r.converged && bc->startBranch) {
+            // The solve must end on the requested side.
+            auto sides = trial.loopOrientations();
+            auto it = sides.find("#mate:" + con.name);
+            if (it != sides.end() && (it->second > 0 ? 0 : 1) != b) r.converged = false;
+        }
         if (!r.converged) {
             failures.push_back(bc->branchCount > 1 ? bc->branchText[b] : std::string());
             continue;
@@ -329,7 +357,8 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
         for (auto& f : flips) c.description += "; " + f;
         for (auto& f : moved) c.description += "; " + f;
         c.values = trial.resolvedValues();
-        c.geometry = trial.sketchGeometry();
+        if (!sketch.empty()) c.geometry = trial.sketchGeometry();
+        else c.view3d = true;
         c.keyPoints = keyPointText(trial, sketch);
         // A result that flipped or moved something needs confirmation [AMB-6].
         if (!flips.empty() || !moved.empty()) reconciled = true;
@@ -436,6 +465,112 @@ ChangeOutcome moveUnknown(Project& project, const std::string& qn, const std::st
     return out;
 }
 
+ChangeOutcome moveInstance(Project& project, const std::string& qn, const std::string& instance,
+                           const Eigen::Vector3d& translate, const Eigen::Quaterniond& rotate, const Choice& choice) {
+    const Component& comp = requireComponent(project, qn);
+    if (!comp.instance(instance))
+        throw componentRejection(qn, "unknown_instance", q(qn) + " has no instance " + q(instance), {}, "instances");
+    ComponentSystem base(project, comp, project.resolvedFor(qn));
+    const PlacementVars* pv = base.placement(instance);
+    if (!pv)
+        throw componentRejection(qn, "absent_member", "instance " + q(instance) + " does not exist here (its `requires` is false)", {}, "instances");
+    auto val = [&](int i) { return base.system().unknowns[size_t(i)].value; };
+    Eigen::Vector3d t(val(pv->t[0]), val(pv->t[1]), val(pv->t[2]));
+    Eigen::Quaterniond q0(val(pv->q[0]), val(pv->q[1]), val(pv->q[2]), val(pv->q[3]));
+    Eigen::Vector3d nt = t + translate;
+    Eigen::Quaterniond nq = (rotate.normalized() * q0.normalized()).normalized();
+    Project moved = project;
+    auto& rv = moved.editResolved(qn).values;
+    const char* tn[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) rv[instance + ".placement." + tn[i]] = nt[i];
+    rv[instance + ".placement.qw"] = nq.w();
+    rv[instance + ".placement.qx"] = nq.x();
+    rv[instance + ".placement.qy"] = nq.y();
+    rv[instance + ".placement.qz"] = nq.z();
+    ComponentSystem cs(moved, comp, moved.resolvedFor(qn));
+    auto r = cs.solve();
+    if (!r.converged)
+        throw componentRejection(qn, "no_solution",
+                                 "no solution found with " + q(instance) + " moved. This does not prove that no solution "
+                                 "exists [START-5]",
+                                 "try a smaller move", "constraints", {instance});
+    Eigen::Matrix3d R1;
+    Eigen::Vector3d t1;
+    cs.childTransform(instance, R1, t1);
+    Eigen::Matrix3d R0 = quaternionMatrix(q0.w(), q0.x(), q0.y(), q0.z());
+    double change = (t1 - t).norm() + (R1 - R0).norm() * std::max(1.0, t.norm());
+    if (change < 1e-9)
+        throw componentRejection(qn, "not_free",
+                                 q(instance) + " did not move: its mates fix its placement in the directions of this move",
+                                 "get_dof_report shows which directions are free", "instances", {instance});
+    auto flips = orientationFlips(base.loopOrientations(), cs.loopOrientations());
+    auto movedDims = movedFreeDimensions(base, cs, {instance});
+    ChangeOutcome out;
+    if (!flips.empty() || !movedDims.empty()) {
+        Candidate c;
+        c.id = "A";
+        c.description = "moved " + q(instance);
+        for (auto& f : flips) c.description += "; " + f;
+        for (auto& f : movedDims) c.description += "; " + f;
+        c.values = cs.resolvedValues();
+        c.view3d = true;
+        c.keyPoints = keyPointText(cs, {});
+        std::vector<Candidate> cands{c};
+        if (pickCandidate(project, qn, nullptr, {}, cands, choice) < 0) {
+            Proposal p;
+            p.component = qn;
+            p.reason = "moving " + q(instance) + " needs confirmation: " + c.description;
+            p.candidates = cands;
+            p.how = "rerun with move_instance(..., {candidate: \"A\"}) to accept";
+            throw ProposalAbort(p);
+        }
+        out.chosen = "A";
+    }
+    moved.editResolved(qn).values = cs.resolvedValues().values;
+    out.dof = cs.dofReport();
+    project = moved;
+    return out;
+}
+
+std::vector<std::string> dependentsOf(const Project& project, const std::set<std::string>& changed) {
+    // Components reachable upward through instances.
+    std::set<std::string> found;
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (auto& [qn, c] : project.components) {
+            if (found.count(qn) || changed.count(qn)) continue;
+            for (auto& in : c->instances)
+                if (changed.count(in.component) || found.count(in.component)) {
+                    found.insert(qn);
+                    grew = true;
+                    break;
+                }
+        }
+    }
+    // Children first: a Component comes after every dependent it contains.
+    std::vector<std::string> order;
+    std::set<std::string> placed;
+    while (order.size() < found.size()) {
+        size_t before = order.size();
+        for (auto& qn : found) {
+            if (placed.count(qn)) continue;
+            bool ready = true;
+            for (auto& in : project.component(qn)->instances)
+                if (found.count(in.component) && !placed.count(in.component)) ready = false;
+            if (ready) {
+                order.push_back(qn);
+                placed.insert(qn);
+            }
+        }
+        if (order.size() == before) {   // a cycle: validation reports it
+            for (auto& qn : found)
+                if (!placed.count(qn)) order.push_back(qn), placed.insert(qn);
+        }
+    }
+    return order;
+}
+
 ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Choice& choice) {
     const Component& comp = requireComponent(project, qn);
     ComponentSystem base(project, comp, project.resolvedFor(qn));
@@ -503,7 +638,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             std::vector<int> prefix;
             for (int b : blocks) {
                 int removed = sys.removedBy(x, prefix, b);
-                if (removed < sys.blocks[size_t(b)].nominal) {
+                if (removed < sys.blocks[size_t(b)].nominal && !sys.blocks[size_t(b)].internal) {
                     auto overlap = sys.redundancyOverlap(x, prefix, b);
                     std::ostringstream m;
                     m << q(sys.blocks[size_t(b)].name) << " now removes " << removed << " of "

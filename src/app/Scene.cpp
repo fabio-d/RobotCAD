@@ -15,19 +15,22 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         for (auto& p : built.problems) problems.push_back(p);
         for (auto& b : built.bodies) {
             SceneBody sb;
-            sb.id = "layer:" + b.layer;
-            const Layer* layer = comp->layer(b.layer);
-            std::string what = b.construction ? "Construction body" : "Part";
+            const eval::ComponentSystem* owner = b.instance.empty() ? &cs : cs.systemAt(b.instance);
+            const Component* oc = owner ? &owner->component() : comp;
+            sb.id = b.instance.empty() ? "layer:" + b.layer : "instance:" + b.instance + "/" + b.name;
+            const Layer* layer = oc->layer(b.layer);
+            std::string what = b.construction ? "Construction body" : b.reference ? "Reference body" : "Part";
             sb.label = what + " `" + b.name + "` in layer `" + b.layer + "`";
             if (!b.material.empty()) sb.label += ", material " + b.material;
-            sb.label += "\nComponent " + qn;
+            if (!b.instance.empty()) sb.label += "\nInstance `" + b.instance + "` of " + oc->qualifiedName;
+            else sb.label += "\nComponent " + qn;
             if (!b.features.empty()) {
                 sb.label += "\nmade by feature";
                 for (auto& f : b.features) sb.label += " `" + f + "`";
             }
             if (layer && !layer->doc.empty()) sb.label += "\n" + layer->doc;
             sb.colour = QColor(QString::fromStdString(b.colour));
-            sb.construction = b.construction;
+            sb.construction = b.construction || b.reference;   // drawn ghosted
             sb.mesh = std::move(b.mesh);
             scene.bodies.push_back(std::move(sb));
         }
@@ -79,6 +82,27 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
                 scene.anchors.push_back(sa);
             } catch (const Rejection& r) {
                 problems.push_back(r.problem);
+            }
+        }
+        // Exposed anchors of direct instances, where the parent sees them (for checking mates).
+        for (auto& name : cs.childNames()) {
+            const eval::ComponentSystem* child = cs.child(name);
+            for (auto& e : child->component().exposures) {
+                if (e.kind != "anchor") continue;
+                try {
+                    auto p = ae.evaluate(name + "." + e.as, "anchor");
+                    SceneAnchor sa;
+                    sa.id = "instance:" + name + "/anchor:" + e.as;
+                    sa.label = "Anchor `" + name + "." + e.as + "` (" + p.type + "), exposed by instance `" + name +
+                               "` of " + child->component().qualifiedName;
+                    sa.type = p.type == "surface" ? "axis" : p.type;
+                    sa.origin = toQ(p.origin);
+                    sa.x = toQ(p.x);
+                    sa.y = toQ(p.y);
+                    sa.z = toQ(p.z);
+                    scene.anchors.push_back(sa);
+                } catch (const Rejection&) {
+                }
             }
         }
     } catch (const Rejection& r) {

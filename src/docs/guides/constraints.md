@@ -7,7 +7,7 @@ Constraints, the DOF report, starting values, moving free elements, and what "no
   radius/diameter (1), offset (2 for lines, 3 for circles), equation (1).
 - Equations over dimensions at Component level: add_constraint(C, equation("a + b = 100mm")).
 - `c := f(a, b)` is a one-way definition: it defines dimension c and removes nothing from a and b.
-- Mates between instances come in milestone 2; joints later.
+- Mates place instances (guide "mates"); joints come later.
 Every accepted constraint removes exactly its nominal DOF (guide "redundancy").
 
 ## The DOF report

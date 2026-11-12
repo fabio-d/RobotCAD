@@ -1,0 +1,83 @@
+// 3D views as images [RV-*], rendered in software (a z-buffer rasterizer on a
+// QImage). It needs no GPU and no GUI thread, so scripts and tests can render
+// anywhere, and the same input always gives the same pixels.
+#pragma once
+
+#include "core/Model.h"
+#include "geom/Build.h"
+
+#include <Eigen/Dense>
+#include <QByteArray>
+#include <QColor>
+#include <QImage>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace rc::render {
+
+// [RV-3] How one item is drawn.
+struct ItemStyle {
+    std::optional<QColor> colour;
+    std::string style = "solid";       // solid | contour
+    bool occlude = true;               // false: drawn on top of everything
+    double transparency = 0.0;         // 0 opaque .. 1 invisible
+    bool highlight = false;
+    bool hidden = false;
+};
+
+struct ViewBody {
+    std::string key;                   // "<instance path>/<body>" or "<body>"
+    const geom::Mesh* mesh = nullptr;
+    QColor colour;
+    ItemStyle style;
+};
+
+struct ViewAnchor {
+    std::string label;
+    std::string type;                  // point | axis | plane | frame
+    Eigen::Vector3d origin, x, y, z;
+};
+
+// [RV-6] A ruler between two points. projected/trueDistance are filled in.
+struct Ruler {
+    std::string label;
+    Eigen::Vector3d a, b;
+    QColor colour = QColor(220, 30, 30);
+    double projected = 0.0, trueDistance = 0.0;
+};
+
+struct Camera {
+    std::string name;                  // shown in the image
+    bool perspective = false;
+    Eigen::Vector3d forward = Eigen::Vector3d(-1, 1, -1).normalized();
+    Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+    Eigen::Vector3d eye = Eigen::Vector3d::Zero();   // perspective only
+    double fovDeg = 50.0;
+};
+
+// Standard views: iso, front, back, top, bottom, left, right. nullopt if unknown.
+std::optional<Camera> standardCamera(const std::string& view);
+std::vector<std::string> standardViewNames();
+
+struct SectionPlane {
+    Eigen::Vector3d point, normal;     // geometry on the +normal side is cut away
+};
+
+struct ViewOptions {
+    int width = 640, height = 480;
+    std::string title;
+    std::optional<SectionPlane> section;
+    bool scaleBar = true;
+};
+
+// Renders one camera. Rulers get their projected and true distances.
+QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnchor>& anchors, std::vector<Ruler>& rulers,
+                  const Camera& camera, const ViewOptions& options);
+
+QByteArray toPng(const QImage& img);
+
+// Several images side by side (one row, or a grid for more than three).
+QImage tile(const std::vector<QImage>& images);
+
+} // namespace rc::render

@@ -3,6 +3,7 @@
 #include "api/Convert.h"
 #include "api/Registry.h"
 #include "eval/Validate.h"
+#include "render/ComponentView.h"
 #include "render/SketchImage.h"
 
 #include <QJSEngine>
@@ -123,6 +124,28 @@ public:
         // [AMB-3] Each candidate comes with a preview image.
         for (auto& c : p.candidates) {
             if (ctx->proposalImages.size() >= size_t(kMaxImagesPerCall)) break;
+            if (c.view3d) {
+                try {
+                    const Component* comp = ctx->project.component(p.component);
+                    if (!comp) continue;
+                    eval::ComponentSystem cs(ctx->project, *comp, c.values);
+                    render::ViewRequest req;
+                    req.width = 480;
+                    req.height = 360;
+                    req.title = "candidate " + c.id + " - " + p.component;
+                    req.cameras = {render::CameraSpec{"iso"}};
+                    auto view = render::renderComponent(ctx->project, cs, req);
+                    Image img;
+                    img.handle = "candidate:" + c.id;
+                    img.label = "candidate " + c.id + ": " + c.description;
+                    img.png = render::toPng(view.image);
+                    img.width = view.image.width();
+                    img.height = view.image.height();
+                    ctx->proposalImages.push_back(img);
+                } catch (...) {
+                }
+                continue;
+            }
             for (auto& [sk, ents] : c.geometry) {
                 render::SketchImageOptions opt;
                 opt.width = 480;
@@ -380,14 +403,42 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         // [SCR-4] Full validation of everything the script touched.
         std::vector<Problem> errors;
         std::vector<std::string> warnings;
-        for (auto& qn : ctx.touched) {
+        // [REF-5] Every Component that contains a touched one is re-solved and
+        // re-validated too, children before parents.
+        std::set<std::string> touchedSet(ctx.touched.begin(), ctx.touched.end());
+        std::vector<std::string> order;
+        {
+            std::set<std::string> all = touchedSet;
+            for (auto& d : eval::dependentsOf(ctx.project, touchedSet)) all.insert(d);
+            std::set<std::string> placed;
+            while (placed.size() < all.size()) {
+                size_t before = placed.size();
+                for (auto& qn : all) {
+                    if (placed.count(qn)) continue;
+                    bool ready = true;
+                    if (auto c = ctx.project.component(qn))
+                        for (auto& in : c->instances)
+                            if (all.count(in.component) && !placed.count(in.component) && in.component != qn) ready = false;
+                    if (ready) { order.push_back(qn); placed.insert(qn); }
+                }
+                if (placed.size() == before)
+                    for (auto& qn : all)
+                        if (!placed.count(qn)) { order.push_back(qn); placed.insert(qn); }
+            }
+        }
+        for (auto& qn : order) {
             if (!ctx.project.component(qn)) continue;
+            const bool dependent = !touchedSet.count(qn);
+            auto asDependent = [&](Problem p) {
+                if (dependent) p.message = "this edit breaks " + qn + ", which contains a changed Component: " + p.message;
+                return p;
+            };
             // Store the solved state of every touched Component (new unknowns get their values).
             try {
                 eval::Choice none;
                 eval::resolveComponent(ctx.project, qn, none);
             } catch (const Rejection& r) {
-                errors.push_back(r.problem);
+                errors.push_back(asDependent(r.problem));
                 continue;
             } catch (const eval::ProposalAbort& a) {
                 Problem p;
@@ -396,13 +447,14 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 p.message = "at the end of the script the solve needed a decision: " + a.proposal.reason;
                 p.hint = "make the change in smaller steps, or move elements with set_start_value first";
                 p.guide = "ambiguity";
-                errors.push_back(p);
+                errors.push_back(asDependent(p));
                 continue;
             }
             for (auto& p : eval::validateComponent(ctx.project, qn)) {
-                if (p.severity == Severity::Error) errors.push_back(p);
+                if (p.severity == Severity::Error) errors.push_back(asDependent(p));
                 else warnings.push_back("[" + qn + "] " + p.message);
             }
+            if (dependent) ctx.touched.insert(qn);
         }
         if (!errors.empty()) {
             res.kind = "invalid";

@@ -50,6 +50,13 @@ const Sketch* Component::sketch(const std::string& n) const { return findByName(
 Sketch* Component::sketch(const std::string& n) { return findByName(sketches, n); }
 const Feature* Component::feature(const std::string& n) const { return findByName(features, n); }
 const Check* Component::check(const std::string& n) const { return findByName(checks, n); }
+const Instance* Component::instance(const std::string& n) const { return findByName(instances, n); }
+Instance* Component::instance(const std::string& n) { return findByName(instances, n); }
+const Exposure* Component::exposure(const std::string& kind, const std::string& as) const {
+    for (auto& e : exposures)
+        if (e.kind == kind && e.as == as) return &e;
+    return nullptr;
+}
 
 std::vector<std::string> Component::kindsOf(const std::string& n) const {
     std::vector<std::string> k;
@@ -60,6 +67,7 @@ std::vector<std::string> Component::kindsOf(const std::string& n) const {
     if (sketch(n)) k.push_back("sketch");
     if (feature(n)) k.push_back("feature");
     if (check(n)) k.push_back("check");
+    if (instance(n)) k.push_back("instance");
     for (auto& c : constraints)
         if (c.name == n) { k.push_back("constraint"); break; }
     return k;
@@ -72,6 +80,7 @@ void Component::sortMembers() {
     sortByName(layers);
     sortByName(sketches);
     sortByName(checks);
+    sortByName(instances);
     for (auto& s : sketches) sortByName(s.entities);
     std::stable_sort(exposures.begin(), exposures.end(), [](auto& a, auto& b) {
         return a.kind != b.kind ? a.kind < b.kind : a.as < b.as;

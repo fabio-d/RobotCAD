@@ -12,6 +12,9 @@
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Quaternion.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -206,11 +209,12 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
         try {
             if (!eval::requiresHolds(f.requires_, comp, cs.params())) continue;
             const std::string fname = "feature " + q(f.name) + " of " + q(qn);
-            if (f.type != "extrude") {
+            if (f.type != "extrude" && f.type != "revolve") {
                 designProblem("not_implemented", fname + ": feature type " + q(f.type) + " is not available yet",
-                              "milestone 1 implements extrude", "sketches", {f.name});
+                              "extrude and revolve are available", "sketches", {f.name});
                 continue;
             }
+            const bool revolve = f.type == "revolve";
             const Layer* layer = comp.layer(f.layer);
             if (!layer) {
                 designProblem("unknown_layer", fname + " puts its result in layer " + q(f.layer) + ", which does not exist",
@@ -267,19 +271,58 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 if (bad) continue;
             }
             double distance = 0;
+            eval::Placement plane = anchors.sketchPlane(f.sketch);
+            gp_Ax1 revolveAxis;
+            double revolveAngle = 2 * std::numbers::pi;
+            if (revolve) {
+                // The axis: a sketch line or the sketch's own x_axis / y_axis.
+                Eigen::Vector3d a0, a1;
+                if (f.axis == "x_axis" || f.axis == "y_axis" || f.axis.empty()) {
+                    a0 = plane.toWorld(0, 0);
+                    a1 = f.axis == "x_axis" ? plane.toWorld(1, 0) : plane.toWorld(0, 1);
+                    if (f.axis.empty()) {
+                        designProblem("axis_needed", fname + " needs an axis: a line of the sketch, or x_axis / y_axis",
+                                      {}, "sketches", {f.name});
+                        continue;
+                    }
+                } else {
+                    const eval::EntityGeometry* g = nullptr;
+                    for (auto& e : geometry[f.sketch])
+                        if (e.name == f.axis) g = &e;
+                    if (!g || g->kind != EntityKind::Line) {
+                        designProblem("axis_invalid", fname + ": the axis " + q(f.axis) + " must be a line of sketch " +
+                                                          q(f.sketch) + " (often a construction line), or x_axis / y_axis",
+                                      {}, "sketches", {f.name});
+                        continue;
+                    }
+                    a0 = plane.toWorld(g->v[0], g->v[1]);
+                    a1 = plane.toWorld(g->v[2], g->v[3]);
+                }
+                if ((a1 - a0).norm() < 1e-9) {
+                    designProblem("axis_invalid", fname + ": the axis has zero length", {}, "sketches", {f.name});
+                    continue;
+                }
+                revolveAxis = gp_Ax1(P(a0), D((a1 - a0).normalized()));
+                if (!f.angle.empty()) revolveAngle = cs.evaluateScalar(f.angle, expr::kAngle, fname + " angle");
+                if (!(revolveAngle > 1e-6) || revolveAngle > 2 * std::numbers::pi + 1e-9) {
+                    designProblem("angle_invalid", fname + ": the angle must be above 0 and at most 360deg", {},
+                                  "sketches", {f.name});
+                    continue;
+                }
+            } else {
             if (f.distance.empty()) {
                 designProblem("distance_needed", fname + " needs a distance", {}, "sketches", {f.name});
                 continue;
             }
             distance = cs.evaluateScalar(f.distance, expr::kLength, fname + " distance");
-            if (!(distance >= kMinFeatureSize)) {
+            }
+            if (!revolve && !(distance >= kMinFeatureSize)) {
                 designProblem("distance_too_small",
                               fname + ": the distance is " + std::to_string(distance) + " mm; the minimum is " +
                                   std::to_string(kMinFeatureSize) + " mm",
                               {}, "sketches", {f.name});
                 continue;
             }
-            eval::Placement plane = anchors.sketchPlane(f.sketch);
             // Even-odd nesting among the selected loops: depth 0, 2, ... are outlines, odd ones are holes.
             auto depthOf = [&](const eval::Loop* l) {
                 int d = 0;
@@ -335,6 +378,18 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 ShapeFix_Face fix(mf.Face());
                 fix.Perform();
                 TopoDS_Face face = fix.Face();
+                TopoDS_Shape solid;
+                if (revolve) {
+                    bool full = revolveAngle > 2 * std::numbers::pi - 1e-9;
+                    BRepPrimAPI_MakeRevol rev = full ? BRepPrimAPI_MakeRevol(face, revolveAxis, true)
+                                                     : BRepPrimAPI_MakeRevol(face, revolveAxis, revolveAngle, true);
+                    if (!rev.IsDone()) {
+                        fail(kernelProblem(qn, fname, "the revolution could not be built", false, {f.name}));
+                        broken = true;
+                        break;
+                    }
+                    solid = rev.Shape();
+                } else {
                 gp_Vec dir(D(plane.z));
                 dir *= f.reverse ? -distance : distance;
                 TopoDS_Shape base = face;
@@ -349,7 +404,8 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                     broken = true;
                     break;
                 }
-                TopoDS_Shape solid = prism.Shape();
+                solid = prism.Shape();
+                }
                 std::string why;
                 double vol;
                 if (!validSolid(solid, why, vol)) {
@@ -439,6 +495,58 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
             }
             if (opt.tessellate) b.mesh = tessellate(solid, opt);
+            res.bodies.push_back(std::move(b));
+        }
+    }
+
+    // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
+    // different instances never fuse here (exposed layers arrive with modifiers).
+    for (auto& name : cs.childNames()) {
+        eval::ComponentSystem* child = cs.child(name);
+        const Instance* decl = comp.instance(name);
+        BuildResult sub = build(project, *child, opt);
+        for (auto p : sub.problems) {
+            p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
+            p.component = qn;
+            res.problems.push_back(p);
+        }
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        cs.childTransform(name, R, t);
+        Eigen::Quaterniond qr(R);
+        gp_Trsf tr;
+        tr.SetRotation(gp_Quaternion(qr.x(), qr.y(), qr.z(), qr.w()));
+        tr.SetTranslationPart(gp_Vec(t.x(), t.y(), t.z()));
+        for (auto& b : sub.bodies) {
+            b.instance = b.instance.empty() ? name : name + "/" + b.instance;
+            b.reference = b.reference || (decl && decl->reference);
+            try {
+                if (b.shape) {
+                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
+                    Bnd_Box box;
+                    BRepBndLib::AddOptimal(*b.shape, box, false, false);
+                    if (!box.IsVoid()) {
+                        double x0, y0, z0, x1, y1, z1;
+                        box.Get(x0, y0, z0, x1, y1, z1);
+                        b.bboxMin[0] = x0; b.bboxMin[1] = y0; b.bboxMin[2] = z0;
+                        b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
+                    }
+                }
+            } catch (const Standard_Failure& e) {
+                fail(kernelProblem(qn, "placing instance " + q(name), e.GetMessageString() ? e.GetMessageString() : "kernel exception", false, {name}));
+                continue;
+            }
+            auto& m = b.mesh;
+            for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+                Eigen::Vector3d v = R * Eigen::Vector3d(m.positions[i], m.positions[i + 1], m.positions[i + 2]) + t;
+                Eigen::Vector3d n = R * Eigen::Vector3d(m.normals[i], m.normals[i + 1], m.normals[i + 2]);
+                for (int k = 0; k < 3; ++k) { m.positions[i + size_t(k)] = float(v[k]); m.normals[i + size_t(k)] = float(n[k]); }
+            }
+            for (auto& e : m.edges)
+                for (size_t i = 0; i + 2 < e.size(); i += 3) {
+                    Eigen::Vector3d v = R * Eigen::Vector3d(e[i], e[i + 1], e[i + 2]) + t;
+                    for (int k = 0; k < 3; ++k) e[i + size_t(k)] = float(v[k]);
+                }
             res.bodies.push_back(std::move(b));
         }
     }

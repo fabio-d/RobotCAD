@@ -181,6 +181,10 @@ std::vector<int> System::mergeRepresentatives(const std::vector<int>& blockIds) 
     return parent;
 }
 
+namespace {
+constexpr double kPlacementScale = 1000.0;
+} // namespace
+
 SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& opt) {
     SolveResult res;
     const size_t n = unknowns.size();
@@ -230,9 +234,19 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
         }
         // Minimum-norm Gauss-Newton step: free unknowns move as little as possible,
         // which is what makes the solver land on the nearest solution [START-1].
-        Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(J);
+        // Placements are scaled so that moving an instance is far cheaper than
+        // changing a dimension: a mate places its instance and leaves free
+        // dimensions where they are, when it can (min-norm in a weighted metric).
+        Eigen::VectorXd scale = Eigen::VectorXd::Ones(nc);
+        for (Eigen::Index c = 0; c < nc; ++c)
+        {
+            auto role = unknowns[size_t(cols[size_t(c)])].role;
+            if (role == UnknownRole::Placement) scale[c] = kPlacementScale;
+            if (opt.freezeDimensions && role == UnknownRole::Dimension) scale[c] = 0.0;
+        }
+        Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(J * scale.asDiagonal());
         cod.setThreshold(1e-12);
-        Eigen::VectorXd dx = -cod.solve(r);
+        Eigen::VectorXd dx = -(scale.asDiagonal() * cod.solve(r));
         if (!dx.allFinite()) break;
         // Backtracking line search.
         double alpha = 1.0;

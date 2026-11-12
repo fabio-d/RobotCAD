@@ -1,0 +1,31 @@
+// DESIGN_DOC 16.1, edit 1 continued: the cylinder's anchors are exposed, and shapes::Cone is a revolved triangle.
+const C = "shapes::Cylinder";
+for (const a of ["bottom_frame", "top_frame", "axis"]) expose_anchor(C, a);
+declare_anchor(C, "side_surface", "surface", analytic("cylinder(axis, radius)"), "The curved side, for tangent constraints");
+expose_anchor(C, "side_surface");
+
+const K = "shapes::Cone";
+create_component(K, "Right circular cone. Origin at the centre of the base, Z along the axis towards the apex.");
+declare_dimension(K, "radius", "mm", 10, "Radius of the base");
+declare_dimension(K, "height", "mm", 15, "Distance from the base to the apex");
+declare_layer(K, "solid", "material", "materials::plastics::PLA", "The cone body");
+create_sketch(K, "half_section", "origin.xz");
+add_sketch_entity(K, "half_section", line("base", {from: [0, 0], to: [10, 0]}));
+add_sketch_entity(K, "half_section", line("slant", {from: [10, 0], to: [0, 15]}));
+add_sketch_entity(K, "half_section", line("axis_line", {from: [0, 15], to: [0, 0]}));
+const s = (c) => add_constraint(K, sketch("half_section", c));
+s(coincident("base.start", "origin"));
+s(horizontal("base"));
+s(equation("base.end.x = radius"));
+s(coincident("slant.start", "base.end"));
+s(coincident("axis_line.start", "slant.end"));
+s(coincident("axis_line.end", "base.start"));
+s(vertical("axis_line"));
+s(equation("axis_line.start.y = height"));
+add_feature(K, revolve("body", {sketch: "half_section", axis: "axis_line", layer: "solid"}));
+declare_anchor(K, "base_frame", "frame", analytic("origin"), "Centre of the base, Z towards the apex, X the spin reference");
+declare_anchor(K, "apex_point", "point", analytic("translate(origin, 0mm, 0mm, height)"), "The tip");
+declare_anchor(K, "axis", "axis", analytic("origin.z"), "Axis of revolution, towards the apex");
+for (const a of ["base_frame", "apex_point", "axis"]) expose_anchor(K, a);
+for (const d of ["radius", "height"]) expose_dimension(K, d);
+return get_dof_report(K).design_dof;

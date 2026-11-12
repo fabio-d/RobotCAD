@@ -1,5 +1,6 @@
 #include "eval/ComponentSystem.h"
 
+#include "eval/Anchors.h"
 #include "eval/Loops.h"
 #include "expr/Ast.h"
 
@@ -121,7 +122,8 @@ std::vector<std::string> splitList(const std::string& s) {
 
 } // namespace
 
-ParamValues bindParameters(const Component& c, const std::map<std::string, std::string>& overrides) {
+ParamValues bindParameters(const Component& c, const std::map<std::string, std::string>& overrides,
+                           const ParamValues* bound) {
     ParamValues pv;
     // Parameters may depend on other parameters; resolve in dependency order.
     std::set<std::string> done, inProgress;
@@ -130,6 +132,18 @@ ParamValues bindParameters(const Component& c, const std::map<std::string, std::
         if (inProgress.count(p.name))
             throw reject("cycle", "parameter `" + p.name + "` depends on itself", {}, "expressions", {p.name});
         inProgress.insert(p.name);
+        if (bound) {
+            // Values bound by a parent instance, already evaluated in the parent's context.
+            bool have = false;
+            if (auto it = bound->numbers.find(p.name); it != bound->numbers.end()) { pv.numbers[p.name] = it->second; have = true; }
+            if (auto it = bound->enums.find(p.name); it != bound->enums.end()) { pv.enums[p.name] = it->second; have = true; }
+            if (auto it = bound->sets.find(p.name); it != bound->sets.end()) { pv.sets[p.name] = it->second; have = true; }
+            if (have) {
+                inProgress.erase(p.name);
+                done.insert(p.name);
+                return;
+            }
+        }
         std::string text = overrides.count(p.name) ? overrides.at(p.name) : p.defaultText;
         std::string what = "parameter `" + p.name + "`";
         if (p.type == "enum") {
@@ -425,6 +439,27 @@ struct ComponentSystem::Scope {
                 return r;
             }
         }
+        // A child instance's exposed dimension: cyl.radius [EXP-6]
+        if (auto idot = path.find('.'); idot != std::string::npos) {
+            std::string inst = path.substr(0, idot), rest = path.substr(idot + 1);
+            if (const Instance* in = cs.comp_.instance(inst)) {
+                ComponentSystem* child = cs.child(inst);
+                if (!child) {
+                    if (why)
+                        *why = "instance `" + inst + "` does not exist here because its `requires` condition `" +
+                               in->requires_ + "` is false";
+                    return std::nullopt;
+                }
+                std::string w;
+                auto member = child->exposedMember("dimension", rest, &w);
+                if (!member) {
+                    if (why) *why = w;
+                    return std::nullopt;
+                }
+                Scope sub{*child, "", makeVars};
+                return sub.resolve(*member, why);
+            }
+        }
         // Sketch scope: entities of this sketch and the fixed sketch references.
         auto dot = path.find('.');
         std::string head = dot == std::string::npos ? path : path.substr(0, dot);
@@ -449,6 +484,10 @@ struct ComponentSystem::Scope {
         std::vector<std::string> v;
         for (auto& d : cs.comp_.dimensions) v.push_back(d.name);
         for (auto& p : cs.comp_.parameters) v.push_back(p.name);
+        for (auto& in : cs.comp_.instances)
+            if (auto* child = cs.child(in.name))
+                for (auto& e : child->comp_.exposures)
+                    if (e.kind == "dimension") v.push_back(in.name + "." + e.as);
         for (auto& [sk, ents] : cs.entities_)
             for (auto& [en, ev] : ents) {
                 std::vector<std::string> subs;
@@ -502,9 +541,263 @@ std::unique_ptr<expr::SymbolTable> ComponentSystem::symbols(const std::string& s
 
 ComponentSystem::ComponentSystem(const Project& project, const Component& component, const ResolvedValues& stored,
                                  BuildOptions options)
-    : project_(project), comp_(component) {
+    : project_(project), ownedSys_(std::make_unique<solver::System>()), sys_(*ownedSys_), comp_(component) {
+    chain_ = {component.qualifiedName};
+    stored_ = stored;
     params_ = bindParameters(comp_, options.parameterOverrides);
-    build(stored, options);
+    build(stored_, options);
+}
+
+ComponentSystem::ComponentSystem(ComponentSystem& parent, const Instance& inst, const Component& component,
+                                 const ParamValues& params, ResolvedValues stored, ResolvedValues fallback,
+                                 std::vector<std::string> chain)
+    : project_(parent.project_), sys_(parent.sys_), parent_(&parent), comp_(component) {
+    instancePath_ = parent.instancePath_.empty() ? inst.name : parent.instancePath_ + "/" + inst.name;
+    instanceName_ = inst.name;
+    prefix_ = instancePath_ + ".";
+    chain_ = std::move(chain);
+    stored_ = std::move(stored);
+    fallback_ = std::move(fallback);
+    inherited_ = true;
+    params_ = bindParameters(comp_, {}, &params);
+    build(stored_, BuildOptions{});
+}
+
+ComponentSystem::~ComponentSystem() = default;
+
+ComponentSystem* ComponentSystem::child(const std::string& instance) const {
+    auto it = children_.find(instance);
+    return it == children_.end() ? nullptr : it->second.get();
+}
+
+const PlacementVars* ComponentSystem::placement(const std::string& instance) const {
+    auto it = placements_.find(instance);
+    return it == placements_.end() ? nullptr : &it->second;
+}
+
+const Instance* ComponentSystem::instanceDecl(const std::string& instance) const { return comp_.instance(instance); }
+
+void ComponentSystem::childTransform(const std::string& instance, Eigen::Matrix3d& R, Eigen::Vector3d& t) const {
+    const PlacementVars* pv = placement(instance);
+    if (!pv) {
+        R.setIdentity();
+        t.setZero();
+        return;
+    }
+    auto v = [&](int i) { return sys_.unknowns[size_t(i)].value; };
+    R = quaternionMatrix(v(pv->q[0]), v(pv->q[1]), v(pv->q[2]), v(pv->q[3]));
+    t = Eigen::Vector3d(v(pv->t[0]), v(pv->t[1]), v(pv->t[2]));
+}
+
+void ComponentSystem::worldTransform(Eigen::Matrix3d& R, Eigen::Vector3d& t) const {
+    if (!parent_) {
+        R.setIdentity();
+        t.setZero();
+        return;
+    }
+    Eigen::Matrix3d Rp, Rc;
+    Eigen::Vector3d tp, tc;
+    parent_->worldTransform(Rp, tp);
+    parent_->childTransform(instanceName_, Rc, tc);
+    R = Rp * Rc;
+    t = Rp * tc + tp;
+}
+
+AnchorEvaluator& ComponentSystem::anchors() {
+    if (!anchors_) anchors_ = std::make_unique<AnchorEvaluator>(*this);
+    return *anchors_;
+}
+
+double ComponentSystem::valueOf(const ad::Var& v) const {
+    if (!v.g || v.id < 0) return 0.0;
+    auto x = sys_.values();
+    if (valueCache_.size() != sys_.graph.size() || x != valueCacheX_) {
+        sys_.graph.evaluate(x, valueCache_);
+        valueCacheX_ = x;
+    }
+    return valueCache_[size_t(v.id)];
+}
+
+bool ComponentSystem::pointVars(const std::string& path, ad::Var& u, ad::Var& v) {
+    Scope scope{*this, "", true};
+    auto r = scope.resolve(path);
+    if (!r || r->kind != ValueKind::Point || r->vars.size() < 2) return false;
+    u = r->vars[0];
+    v = r->vars[1];
+    return true;
+}
+
+std::optional<std::string> ComponentSystem::exposedMember(const std::string& kind, const std::string& as,
+                                                         std::string* why) const {
+    const Exposure* e = comp_.exposure(kind, as);
+    std::string inst = instancePath_.empty() ? std::string("this Component") : "`" + instancePath_ + "`";
+    if (!e) {
+        if (why) {
+            bool exists = (kind == "dimension" && comp_.dimension(as)) || (kind == "anchor" && comp_.anchor(as)) ||
+                          (kind == "layer" && comp_.layer(as)) || !comp_.kindsOf(as).empty();
+            if (exists) {
+                *why = "`" + as + "` of " + inst + " (" + comp_.qualifiedName + ") is private; expose it with expose_" +
+                       kind + "(\"" + comp_.qualifiedName + "\", \"" + as + "\") [EXP-6]";
+            } else {
+                std::vector<std::string> names;
+                for (auto& x : comp_.exposures)
+                    if (x.kind == kind) names.push_back(x.as);
+                *why = inst + " (" + comp_.qualifiedName + ") exposes no " + kind + " `" + as + "`";
+                auto sug = expr::suggestNames(as, names);
+                if (!sug.empty()) *why += "; did you mean `" + sug[0] + "`?";
+            }
+        }
+        return std::nullopt;
+    }
+    if (!requiresHolds(e->requires_, comp_, params_)) {
+        if (why)
+            *why = "the exposure `" + e->as + "` of " + comp_.qualifiedName + " requires `" + e->requires_ +
+                   "`, which is false here";
+        return std::nullopt;
+    }
+    return e->member;
+}
+
+solver::Unknown ComponentSystem::makeUnknown(const std::string& localPath, const std::string& owner,
+                                             solver::UnknownRole role, double fallbackDefault) {
+    solver::Unknown u;
+    u.path = prefix_ + localPath;
+    u.owner = prefix_ + owner;
+    u.role = role;
+    u.value = startValue(stored_, localPath, fallbackDefault);
+    if (inherited_) {
+        u.inherited = true;
+        u.fallback = startValue(fallback_, localPath, fallbackDefault);
+    }
+    return u;
+}
+
+namespace {
+// Stored values of a child: the entries of `parent` under "inst." and "inst/".
+void overlayChild(ResolvedValues& out, const ResolvedValues& parent, const std::string& inst) {
+    for (auto it = parent.values.lower_bound(inst); it != parent.values.end(); ++it) {
+        const std::string& k = it->first;
+        if (k.compare(0, inst.size(), inst) != 0) break;
+        if (k.size() > inst.size() && (k[inst.size()] == '.' || k[inst.size()] == '/'))
+            out.values[k.substr(inst.size() + 1)] = it->second;
+    }
+}
+} // namespace
+
+void ComponentSystem::buildInstances() {
+    for (auto& in : comp_.instances) {
+        if (!requiresHolds(in.requires_, comp_, params_)) {
+            absent_.insert("instance:" + in.name);
+            continue;
+        }
+        auto fail = [&](const std::string& code, const std::string& msg, const std::string& hint = {}) {
+            auto r = reject(code, "instance `" + in.name + "` of " + comp_.qualifiedName + ": " + msg, hint, "glossary",
+                            {in.name});
+            r.problem.component = comp_.qualifiedName;
+            return r;
+        };
+        const Component* cc = project_.component(in.component);
+        if (!cc) {
+            std::string m = "there is no Component `" + in.component + "`";
+            auto sug = expr::suggestNames(in.component, project_.elementNames());
+            if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+            throw fail("unknown_component", m);
+        }
+        if (std::find(chain_.begin(), chain_.end(), in.component) != chain_.end()) {
+            std::string cyc;
+            for (auto& c : chain_) cyc += c + " -> ";
+            throw fail("cycle", "Component cycle: " + cyc + in.component,
+                       "a Component cannot contain itself, directly or through other Components [CMP-3]");
+        }
+        // Parameter bindings, evaluated in this Component's parameter context [EVAL-1].
+        ParamValues bound;
+        for (auto& [param, text] : in.bindings) {
+            const Parameter* pp = cc->parameter(param);
+            if (!pp) {
+                std::vector<std::string> names;
+                for (auto& p : cc->parameters) names.push_back(p.name);
+                std::string m = in.component + " has no parameter `" + param + "`";
+                auto sug = expr::suggestNames(param, names);
+                if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+                throw fail("unknown_parameter", m);
+            }
+            std::string what = "binding of parameter `" + param + "`";
+            if (pp->type == "enum") {
+                if (std::find(pp->values.begin(), pp->values.end(), text) == pp->values.end())
+                    throw fail("invalid_parameter", what + ": `" + text + "` is not one of its values");
+                bound.enums[param] = text;
+            } else if (pp->type == "enum_set") {
+                std::set<std::string> set;
+                for (auto& v : splitList(text)) {
+                    if (std::find(pp->values.begin(), pp->values.end(), v) == pp->values.end())
+                        throw fail("invalid_parameter", what + ": `" + v + "` is not one of its values");
+                    set.insert(v);
+                }
+                bound.sets[param] = set;
+            } else {
+                bool isBool = false;
+                double v = evalParamExpr(text, comp_, params_, what, &isBool);
+                if ((pp->type == "boolean") != isBool)
+                    throw fail("invalid_parameter", what + ": " + (isBool ? "a number is needed" : "true or false is needed"));
+                if (pp->type == "number") {
+                    // Unit check: the binding's dimension must match the parameter's [EXPR-6].
+                    auto st = expr::parse(text);
+                    ParamTable table(comp_);
+                    if (st.ok()) {
+                        auto chk = expr::typeCheck(*st.statement, table, expr::Phase::Parameter);
+                        auto ui = expr::parseUnitSpec(pp->unit);
+                        if (chk.ok() && ui && chk.type->dim != ui->dim)
+                            throw fail("unit_mismatch", what + " must be in " + expr::dimName(ui->dim) + ", but `" +
+                                                            text + "` is " + expr::dimName(chk.type->dim));
+                    }
+                }
+                bound.numbers[param] = v;
+            }
+        }
+        ResolvedValues own = project_.resolvedFor(in.component);
+        ResolvedValues st = own, fb = own;
+        overlayChild(st, stored_, in.name);
+        if (inherited_) overlayChild(fb, fallback_, in.name);
+        auto chain = chain_;
+        chain.push_back(in.component);
+        children_[in.name] = std::unique_ptr<ComponentSystem>(
+            new ComponentSystem(*this, in, *cc, bound, std::move(st), std::move(fb), std::move(chain)));
+        childOrder_.push_back(in.name);
+
+        // [INS-2] Six placement unknowns: translation and a unit quaternion (4 values, 1 row).
+        PlacementVars pv;
+        const char* tn[3] = {"x", "y", "z"};
+        const char* qn[4] = {"qw", "qx", "qy", "qz"};
+        for (int i = 0; i < 3; ++i) {
+            auto u = makeUnknown(in.name + ".placement." + tn[i], in.name + ".placement", solver::UnknownRole::Placement, 0.0);
+            pv.t[i] = sys_.addUnknown(u);
+            index_[in.name + ".placement." + tn[i]] = pv.t[i];
+        }
+        for (int i = 0; i < 4; ++i) {
+            auto u = makeUnknown(in.name + ".placement." + qn[i], in.name + ".placement", solver::UnknownRole::Placement,
+                                 i == 0 ? 1.0 : 0.0);
+            pv.q[i] = sys_.addUnknown(u);
+            index_[in.name + ".placement." + qn[i]] = pv.q[i];
+        }
+        {
+            double n = 0;
+            for (int i = 0; i < 4; ++i) n += std::pow(sys_.unknowns[size_t(pv.q[i])].value, 2);
+            for (int i = 0; i < 4; ++i) {
+                double& v = sys_.unknowns[size_t(pv.q[i])].value;
+                v = n > 1e-12 ? v / std::sqrt(n) : (i == 0 ? 1.0 : 0.0);
+            }
+        }
+        placements_[in.name] = pv;
+        solver::Block b;
+        b.name = "(unit length of " + prefix_ + in.name + " rotation)";
+        b.declaredIn = comp_.qualifiedName;
+        b.internal = true;
+        Var w = sys_.var(pv.q[0]), x = sys_.var(pv.q[1]), y = sys_.var(pv.q[2]), z = sys_.var(pv.q[3]);
+        b.rows = {(w * w + x * x + y * y + z * z - 1.0).id};
+        b.aux = 1;
+        b.nominal = 0;
+        sys_.blocks.push_back(b);
+    }
 }
 
 const BuiltConstraint* ComponentSystem::constraint(const std::string& name) const {
@@ -514,12 +807,14 @@ const BuiltConstraint* ComponentSystem::constraint(const std::string& name) cons
 }
 
 int ComponentSystem::unknownIndex(const std::string& path) const {
-    auto it = index_.find(path);
-    return it == index_.end() ? -1 : it->second;
+    for (size_t i = 0; i < sys_.unknowns.size(); ++i)
+        if (sys_.unknowns[i].path == path) return int(i);
+    return -1;
 }
 
 std::string ComponentSystem::declaredIn(const std::string& sketch) const {
-    return sketch.empty() ? comp_.qualifiedName : comp_.qualifiedName + " / sketch " + sketch;
+    std::string c = instancePath_.empty() ? comp_.qualifiedName : "instance " + instancePath_ + " (" + comp_.qualifiedName + ")";
+    return sketch.empty() ? c : c + " / sketch " + sketch;
 }
 
 double ComponentSystem::startValue(const ResolvedValues& stored, const std::string& path, double fallback) const {
@@ -544,13 +839,9 @@ void ComponentSystem::build(const ResolvedValues& stored, const BuildOptions& op
     for (auto& d : comp_.dimensions) {
         if (!present(d)) { absent_.insert("dimension:" + d.name); continue; }
         if (definitions_.count(d.name)) continue;
-        solver::Unknown u;
-        u.path = d.name;
-        u.owner = d.name;
-        u.role = solver::UnknownRole::Dimension;
+        solver::Unknown u = makeUnknown(d.name, d.name, solver::UnknownRole::Dimension, d.defaultValue);
         auto ui = expr::parseUnitSpec(d.unit);
         u.angle = ui && ui->dim == kAngle;
-        u.value = startValue(stored, d.name, d.defaultValue);
         index_[d.name] = sys_.addUnknown(u);
     }
     for (auto& sk : comp_.sketches) {
@@ -583,19 +874,18 @@ void ComponentSystem::build(const ResolvedValues& stored, const BuildOptions& op
             case EntityKind::ExpressionCurve: break;
             }
             for (size_t i = 0; i < parts.size(); ++i) {
-                solver::Unknown u;
-                u.path = sk.name + "." + e.name + parts[i].first;
-                u.owner = sk.name + "." + e.name + parts[i].second;
-                u.role = solver::UnknownRole::Geometry;
+                std::string local = sk.name + "." + e.name + parts[i].first;
+                solver::Unknown u = makeUnknown(local, sk.name + "." + e.name + parts[i].second,
+                                                solver::UnknownRole::Geometry, i < e.start.size() ? e.start[i] : 0.0);
                 u.angle = parts[i].first.find("angle") != std::string::npos;
-                u.value = startValue(stored, u.path, i < e.start.size() ? e.start[i] : 0.0);
                 int idx = sys_.addUnknown(u);
-                index_[u.path] = idx;
+                index_[local] = idx;
                 ev.idx.push_back(idx);
             }
             ents[e.name] = ev;
         }
     }
+    buildInstances();
     for (auto& sk : comp_.sketches) {
         if (absent_.count("sketch:" + sk.name)) continue;
         for (auto& c : sk.constraints) {
@@ -825,19 +1115,17 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
                        std::to_string(c.refs.size()));
     };
     auto auxUnknown = [&](const std::string& suffix, double start) {
-        solver::Unknown u;
-        u.path = (sketch.empty() ? "" : sketch + ".") + c.name + "." + suffix;
-        u.owner = c.name;
-        u.role = solver::UnknownRole::Aux;
-        u.value = startValue(stored, u.path, start);
+        std::string local = (sketch.empty() ? "" : sketch + ".") + c.name + "." + suffix;
+        solver::Unknown u = makeUnknown(local, c.name, solver::UnknownRole::Aux, start);
         int idx = sys_.addUnknown(u);
-        index_[u.path] = idx;
+        index_[local] = idx;
         return idx;
     };
 
     BuiltConstraint bc;
     bc.name = c.name;
     bc.sketch = sketch;
+    int nominalOverride = -1;
     solver::Block block;
     block.name = c.name;
     block.declaredIn = declaredIn(sketch);
@@ -958,9 +1246,12 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
                 throw fail(e.what());
             }
         }
+    } else if (T.rfind("mate_", 0) == 0) {
+        if (!sketch.empty()) throw fail("mates are Component-level constraints; add them without sketch(...)");
+        addMate(c, bc, rows0, rows1, nominalOverride);
     } else if (sketch.empty()) {
         throw fail("`" + T + "` is a sketch constraint; add it with sketch(\"<sketch name>\", " + T + "(...))",
-                   "Component-level constraints in milestone 1 are equations");
+                   "Component-level constraints are equations and mates (mate_fixed, mate_coaxial, ...)");
     } else if (T == "coincident") {
         needRefs(2);
         Ref a = resolveRef(c.refs[0]), b = resolveRef(c.refs[1]);
@@ -1163,23 +1454,323 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
         throw fail(m);
     }
 
+    if (bc.startBranch) rows1 = rows0;   // both branches satisfy the same rows; the start decides
     bc.rowsByBranch[0] = rows0;
     bc.rowsByBranch[1] = rows1;
     bc.branchCount = rows1.empty() ? 1 : 2;
+    bool forced = false;
     if (bc.branchCount == 2) {
-        if (auto f = opt.forcedBranch.find(c.name); f != opt.forcedBranch.end()) bc.branch = f->second;
-        else {
-            double ind = sys_.graph.valueOf(bc.indicator, sys_.values());
-            bc.branch = ind >= 0 ? 0 : 1;
+        if (auto f = opt.forcedBranch.find(c.name); f != opt.forcedBranch.end()) {
+            bc.branch = f->second;
+            forced = true;
+        } else {
+            bc.branch = valueOf(Var{&sys_.graph, bc.indicator}) >= 0 ? 0 : 1;
         }
     }
     block.rows = bc.rowsByBranch[bc.branch];
     block.aux = aux;
     block.merges = merges;
-    block.nominal = int(block.rows.size() + merges.size()) - aux;
+    block.nominal = nominalOverride >= 0 ? nominalOverride : int(block.rows.size() + merges.size()) - aux;
     sys_.blocks.push_back(block);
     bc.block = int(sys_.blocks.size()) - 1;
     built_.push_back(bc);
+    // [START-4] A mate being added may turn its moving instance so that the
+    // local solver starts on the requested (or nearest) branch.
+    if (opt.alignStartFor == c.name && mateAlign_.count(c.name)) alignStart(c.name, forced || bc.branchCount == 2 ? bc.branch : 0);
+}
+
+// ---------------------------------------------------------------------------
+// Mates [CON-2, MATE-*]
+// ---------------------------------------------------------------------------
+
+void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vector<int>& rows0,
+                              std::vector<int>& rows1, int& nominal) {
+    auto fail = [&](const std::string& msg, const std::string& hint = {}) -> Rejection {
+        auto r = reject("invalid_constraint", "mate `" + c.name + "` (" + c.type + "): " + msg, hint, "mates", {c.name});
+        r.problem.component = comp_.qualifiedName;
+        return r;
+    };
+    auto& ae = anchors();
+    const std::string& T = c.type;
+    auto anchorRef = [&](size_t i, std::initializer_list<const char*> types) -> SymPlacement {
+        if (i >= c.refs.size()) throw fail("needs " + std::to_string(i + 1) + " anchor references");
+        SymPlacement p;
+        try {
+            p = ae.symEvaluate(c.refs[i], "mate `" + c.name + "`");
+        } catch (Rejection& r) {
+            r.problem.component = comp_.qualifiedName;
+            if (std::find(r.problem.members.begin(), r.problem.members.end(), c.name) == r.problem.members.end())
+                r.problem.members.push_back(c.name);
+            throw;
+        }
+        for (auto t : types)
+            if (p.type == t) return p;
+        std::string list;
+        for (auto t : types) list += (list.empty() ? "" : " or ") + std::string(t);
+        std::string hint;
+        const std::string& ref = c.refs[i];
+        if (p.type == "frame") {
+            for (auto t : types) {
+                if (std::string(t) == "point") hint = "use `" + ref + ".origin` for its point";
+                if (std::string(t) == "axis") hint = "use `" + ref + ".z` (or .x, .y) for one of its axes";
+                if (std::string(t) == "plane") hint = "use `" + ref + ".xy` (or .xz, .yz) for one of its planes";
+                if (!hint.empty()) break;
+            }
+        }
+        throw fail("`" + ref + "` is a " + p.type + ", but a " + list + " is needed here", hint);
+    };
+    auto push = [&](std::vector<int>& rows, Var v) { rows.push_back(v.id); };
+    auto vec = [](const V3& v) { return std::vector<Var>{v.x, v.y, v.z}; };
+    auto head = [&](size_t i) -> std::string {
+        if (i >= c.refs.size()) return {};
+        auto d = c.refs[i].find('.');
+        std::string h = d == std::string::npos ? c.refs[i] : c.refs[i].substr(0, d);
+        return placements_.count(h) ? h : std::string();
+    };
+    // The instance that moves to satisfy the mate: the first reference's, else the second's.
+    std::string moving = head(0);
+    bool movingIsFirst = !moving.empty();
+    if (moving.empty()) moving = head(1);
+    bc.moving = moving;
+    auto align = [&](const SymPlacement& a, const SymPlacement& b, bool frame) {
+        if (moving.empty()) return;
+        const SymPlacement& m = movingIsFirst ? a : b;
+        const SymPlacement& t = movingIsFirst ? b : a;
+        MateAlign al;
+        al.moving = moving;
+        al.frame = frame;
+        al.mx = vec(m.x); al.my = vec(m.y); al.mz = vec(m.z);
+        al.tx = vec(t.x); al.ty = vec(t.y); al.tz = vec(t.z);
+        al.pivot = vec(m.o);
+        mateAlign_[c.name] = al;
+    };
+    auto value = [&](expr::Dim d, const char* what) {
+        if (c.value.empty()) throw fail(std::string("needs a value (") + what + ")");
+        return scalarVar(c.value, d, "mate `" + c.name + "`");
+    };
+    auto sideBranches = [&](Var indicator, const std::string& same, const std::string& opposite) {
+        bc.startBranch = true;
+        bc.indicator = indicator.id;
+        bc.branchText[0] = same;
+        bc.branchText[1] = opposite;
+    };
+    const std::string a0 = c.refs.size() > 0 ? "`" + c.refs[0] + "`" : "", a1 = c.refs.size() > 1 ? "`" + c.refs[1] + "`" : "";
+
+    if (T == "mate_fixed" || T == "mate_offset_frame") {
+        if (c.refs.size() != 2) throw fail("takes two frames");
+        SymPlacement a = anchorRef(0, {"frame"}), b = anchorRef(1, {"frame"});
+        V3 target = b.o;
+        if (T == "mate_offset_frame") {
+            // value "(dx, dy, dz)" along b's axes
+            std::string v = c.value;
+            auto l = v.find('('), r = v.rfind(')');
+            if (l == std::string::npos || r == std::string::npos || r < l)
+                throw fail("the offset must be written \"(dx, dy, dz)\", e.g. \"(10mm, 0mm, height)\"");
+            std::vector<std::string> parts;
+            int depth = 0;
+            std::string cur;
+            for (size_t i = l + 1; i < r; ++i) {
+                char ch = v[i];
+                if (ch == '(') ++depth;
+                if (ch == ')') --depth;
+                if (ch == ',' && depth == 0) { parts.push_back(cur); cur.clear(); }
+                else cur += ch;
+            }
+            parts.push_back(cur);
+            if (parts.size() != 3) throw fail("the offset needs three components (dx, dy, dz)");
+            Var d[3];
+            for (int i = 0; i < 3; ++i) d[i] = scalarVar(parts[size_t(i)], kLength, "mate `" + c.name + "` offset");
+            target = b.o + b.x * d[0] + b.y * d[1] + b.z * d[2];
+        }
+        V3 dp = a.o - target, dx = a.x - b.x, dy = a.y - b.y;
+        for (auto v : {dp.x, dp.y, dp.z, dx.x, dx.y, dx.z, dy.x, dy.y, dy.z}) push(rows0, v);
+        nominal = 6;   // 9 rows of rank 6: the frames coincide, with no mirrored solution
+        align(a, b, true);
+        return;
+    }
+    if (T == "mate_coincident") {
+        if (c.refs.size() != 2) throw fail("takes two points");
+        SymPlacement a = anchorRef(0, {"point"}), b = anchorRef(1, {"point"});
+        V3 d = a.o - b.o;
+        push(rows0, d.x); push(rows0, d.y); push(rows0, d.z);
+        return;
+    }
+    if (T == "mate_plane_coincident") {
+        if (c.refs.size() != 2) throw fail("takes two planes");
+        SymPlacement a = anchorRef(0, {"plane"}), b = anchorRef(1, {"plane"});
+        push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y)); push(rows0, dot(a.o - b.o, b.z));
+        sideBranches(dot(a.z, b.z), "normals point the same way", "normals opposed (the planes face each other)");
+        align(a, b, false);
+        return;
+    }
+    if (T == "mate_coaxial") {
+        if (c.refs.size() != 2) throw fail("takes two axes");
+        SymPlacement a = anchorRef(0, {"axis"}), b = anchorRef(1, {"axis"});
+        V3 d = a.o - b.o;
+        push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y)); push(rows0, dot(d, b.x)); push(rows0, dot(d, b.y));
+        sideBranches(dot(a.z, b.z), "the axes point the same way", "the axes point opposite ways");
+        align(a, b, false);
+        return;
+    }
+    if (T == "mate_parallel") {
+        if (c.refs.size() != 2) throw fail("takes two axes or two planes");
+        SymPlacement a = anchorRef(0, {"axis", "plane"}), b = anchorRef(1, {"axis", "plane"});
+        if (a.type != b.type) throw fail("relates two axes or two planes, not an axis and a plane");
+        push(rows0, dot(a.z, b.x)); push(rows0, dot(a.z, b.y));
+        sideBranches(dot(a.z, b.z), a.type == "axis" ? "the axes point the same way" : "the normals point the same way",
+                     a.type == "axis" ? "the axes point opposite ways" : "the normals are opposed");
+        align(a, b, false);
+        return;
+    }
+    if (T == "mate_point_on_line") {
+        if (c.refs.size() != 2) throw fail("takes a point and an axis");
+        SymPlacement p = anchorRef(0, {"point"}), l = anchorRef(1, {"axis"});
+        V3 d = p.o - l.o;
+        push(rows0, dot(d, l.x)); push(rows0, dot(d, l.y));
+        return;
+    }
+    if (T == "mate_point_on_plane" || T == "mate_distance_point_plane") {
+        if (c.refs.size() != 2) throw fail("takes a point and a plane");
+        SymPlacement p = anchorRef(0, {"point"}), pl = anchorRef(1, {"plane"});
+        Var sd = dot(p.o - pl.o, pl.z);
+        if (T == "mate_distance_point_plane") sd = sd - value(kLength, "a signed distance, positive on the normal side");
+        push(rows0, sd);
+        return;
+    }
+    if (T == "mate_distance_along_axis") {
+        if (c.refs.size() != 3) throw fail("takes two points and an axis");
+        SymPlacement p = anchorRef(0, {"point"}), q2 = anchorRef(1, {"point"}), ax = anchorRef(2, {"axis"});
+        push(rows0, dot(p.o - q2.o, ax.z) - value(kLength, "a signed distance along the axis"));
+        return;
+    }
+    if (T == "mate_angle_about_axis") {
+        if (c.refs.size() != 3) throw fail("takes two directions (axes) and the axis the angle is measured about");
+        SymPlacement a = anchorRef(0, {"axis"}), b = anchorRef(1, {"axis"}), k = anchorRef(2, {"axis"});
+        V3 u = b.z - k.z * dot(b.z, k.z), v = a.z - k.z * dot(a.z, k.z);
+        Var ang = ad::atan2(dot(k.z, cross(u, v)), dot(u, v));
+        Var d = ang - value(kAngle, "an angle");
+        push(rows0, ad::atan2(ad::sin(d), ad::cos(d)));
+        bc.warnings.push_back("if " + a0 + " or " + a1 + " is parallel to the axis, the angle is undefined");
+        return;
+    }
+    if (T == "mate_tangent") {
+        if (c.refs.size() != 2) throw fail("takes two surfaces, or a surface and a plane");
+        SymPlacement a = anchorRef(0, {"surface", "plane"}), b = anchorRef(1, {"surface", "plane"});
+        if (a.type == "plane" && b.type == "plane")
+            throw fail("two planes are not tangent; use mate_plane_coincident");
+        if (a.type == "plane" || b.type == "plane") {
+            const SymPlacement& s = a.type == "plane" ? b : a;
+            const SymPlacement& pl = a.type == "plane" ? a : b;
+            Var sd = dot(s.o - pl.o, pl.z);
+            push(rows0, sd - s.radius);
+            push(rows1, sd + s.radius);
+            bc.indicator = sd.id;
+            bc.branchText[0] = "the " + s.surface + " lies on the normal side of the plane";
+            bc.branchText[1] = "the " + s.surface + " lies on the back side of the plane";
+            return;
+        }
+        Var d;
+        if (a.surface == "cylinder" && b.surface == "cylinder") {
+            V3 w = b.o - a.o;
+            V3 perp = w - a.z * dot(w, a.z);
+            d = ad::sqrt(dot(perp, perp));
+            bc.warnings.push_back("cylinder tangency assumes parallel axes; add mate_parallel for them");
+        } else if (a.surface == "sphere" && b.surface == "sphere") {
+            V3 w = b.o - a.o;
+            d = ad::sqrt(dot(w, w));
+        } else if (a.surface == "cylinder" || b.surface == "cylinder") {
+            const SymPlacement& cyl = a.surface == "cylinder" ? a : b;
+            const SymPlacement& sph = a.surface == "cylinder" ? b : a;
+            V3 w = sph.o - cyl.o;
+            V3 perp = w - cyl.z * dot(w, cyl.z);
+            d = ad::sqrt(dot(perp, perp));
+        }
+        Var sum = a.radius + b.radius, diff = ad::abs(a.radius - b.radius);
+        push(rows0, d - sum);
+        push(rows1, d - diff);
+        bc.indicator = (d - (sum + diff) * 0.5).id;
+        bc.branchText[0] = "external: the surfaces touch from outside";
+        bc.branchText[1] = "internal: one surface inside the other";
+        return;
+    }
+    if (T == "mate_symmetric") {
+        if (c.refs.size() != 3) throw fail("takes two points, axes or planes and the plane of symmetry");
+        SymPlacement a = anchorRef(0, {"point", "axis", "plane"}), b = anchorRef(1, {"point", "axis", "plane"});
+        SymPlacement m = anchorRef(2, {"plane"});
+        if (a.type != b.type) throw fail("relates two anchors of the same type (two points, two axes or two planes)");
+        auto mirP = [&](const V3& p) { return p - m.z * (dot(p - m.o, m.z) * 2.0); };
+        auto mirD = [&](const V3& v) { return v - m.z * (dot(v, m.z) * 2.0); };
+        V3 o = mirP(a.o);
+        if (a.type == "point") {
+            V3 d = b.o - o;
+            push(rows0, d.x); push(rows0, d.y); push(rows0, d.z);
+        } else if (a.type == "axis") {
+            V3 x = mirD(a.x), y = mirD(a.y);
+            V3 d = b.o - o;
+            push(rows0, dot(b.z, x)); push(rows0, dot(b.z, y)); push(rows0, dot(d, x)); push(rows0, dot(d, y));
+        } else {
+            V3 x = mirD(a.x), y = mirD(a.y), z = mirD(a.z);
+            push(rows0, dot(b.z, x)); push(rows0, dot(b.z, y)); push(rows0, dot(b.o - o, z));
+        }
+        return;
+    }
+    static const std::vector<std::string> known = {
+        "mate_fixed", "mate_offset_frame", "mate_coincident", "mate_plane_coincident", "mate_coaxial",
+        "mate_point_on_line", "mate_parallel", "mate_point_on_plane", "mate_distance_point_plane",
+        "mate_distance_along_axis", "mate_angle_about_axis", "mate_tangent", "mate_symmetric"};
+    std::string m = "unknown mate type `" + T + "`";
+    auto sug = expr::suggestNames(T, known);
+    if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+    throw fail(m);
+}
+
+namespace {
+Eigen::Quaterniond rotationBetween(const Eigen::Vector3d& from, const Eigen::Vector3d& to, const Eigen::Vector3d& perp) {
+    double d = from.normalized().dot(to.normalized());
+    if (d < -1.0 + 1e-12) return Eigen::Quaterniond(Eigen::AngleAxisd(M_PI, perp.normalized()));
+    return Eigen::Quaterniond::FromTwoVectors(from, to);
+}
+} // namespace
+
+void ComponentSystem::alignStart(const std::string& constraint, int branch) {
+    const MateAlign& al = mateAlign_.at(constraint);
+    const PlacementVars* pv = placement(al.moving);
+    if (!pv) return;
+    auto v3 = [&](const std::vector<Var>& v) { return Eigen::Vector3d(valueOf(v[0]), valueOf(v[1]), valueOf(v[2])); };
+    Eigen::Vector3d mx = v3(al.mx), my = v3(al.my), mz = v3(al.mz), tx = v3(al.tx), ty = v3(al.ty), tz = v3(al.tz);
+    Eigen::Quaterniond delta = Eigen::Quaterniond::Identity();
+    if (al.frame) {
+        Eigen::Matrix3d M, Tm;
+        M << mx, my, mz;
+        Tm << tx, ty, tz;
+        Eigen::Matrix3d D = Tm * M.transpose();
+        Eigen::JacobiSVD<Eigen::Matrix3d> svd(D, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        D = svd.matrixU() * svd.matrixV().transpose();
+        if (D.determinant() < 0) return;   // mirrored frames: the solver reports it
+        delta = Eigen::Quaterniond(D);
+    } else {
+        double s = branch == 0 ? 1.0 : -1.0;
+        Eigen::Vector3d want = tz * s;
+        double ang = std::acos(std::clamp(mz.normalized().dot(want.normalized()), -1.0, 1.0));
+        bool wrongSide = mz.dot(tz) * s < 0;
+        if (!wrongSide && ang < M_PI / 3) return;   // near enough: the solver goes the nearest way
+        delta = rotationBetween(mz, want, mx);
+    }
+    // Turn the instance about the moving anchor's point.
+    Eigen::Vector3d pivot = v3(al.pivot);
+    auto u = [&](int i) -> double& { return sys_.unknowns[size_t(i)].value; };
+    Eigen::Quaterniond q(u(pv->q[0]), u(pv->q[1]), u(pv->q[2]), u(pv->q[3]));
+    Eigen::Vector3d t(u(pv->t[0]), u(pv->t[1]), u(pv->t[2]));
+    Eigen::Quaterniond nq = (delta * q.normalized()).normalized();
+    Eigen::Vector3d nt = pivot + delta * (t - pivot);
+    u(pv->q[0]) = nq.w(); u(pv->q[1]) = nq.x(); u(pv->q[2]) = nq.y(); u(pv->q[3]) = nq.z();
+    for (int i = 0; i < 3; ++i) u(pv->t[i]) = nt[i];
+    // Branches of the constraints built so far follow the new start.
+    for (auto& b : built_) {
+        if (b.branchCount != 2 || b.name == constraint) continue;
+        int nb = valueOf(Var{&sys_.graph, b.indicator}) >= 0 ? 0 : 1;
+        if (nb != b.branch) setBranch(int(&b - built_.data()), nb);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1187,12 +1778,57 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
 // ---------------------------------------------------------------------------
 
 solver::SolveResult ComponentSystem::solve(const solver::SolveOptions& opt) {
-    return sys_.solve(sys_.allBlocks(), opt);
+    bool hasPlacements = !placements_.empty();
+    solver::SolveResult r;
+    if (hasPlacements) {
+        // Instances move before dimensions do: a mate places its instance and leaves
+        // free dimensions exactly where they were, when that is possible [AMB-6].
+        auto start = sys_.values();
+        auto frozen = opt;
+        frozen.freezeDimensions = true;
+        r = sys_.solve(sys_.allBlocks(), frozen);
+        if (!r.converged) {
+            sys_.setValues(start);
+            r = sys_.solve(sys_.allBlocks(), opt);
+        }
+    } else r = sys_.solve(sys_.allBlocks(), opt);
+    if (!r.converged) return r;
+    // [KRN-1] Placements that constraints make axis-aligned are snapped to exact
+    // values, so that coincident faces are bit-exact for the kernel.
+    std::vector<int> qs;
+    for (size_t i = 0; i < sys_.unknowns.size(); ++i)
+        if (sys_.unknowns[i].role == solver::UnknownRole::Placement) qs.push_back(int(i));
+    if (qs.empty()) return r;
+    auto before = sys_.values();
+    static const double exact[] = {0.0, 0.5, -0.5, 1.0, -1.0, M_SQRT1_2, -M_SQRT1_2};
+    bool changed = false;
+    for (int i : qs) {
+        double& v = sys_.unknowns[size_t(i)].value;
+        const std::string& path = sys_.unknowns[size_t(i)].path;
+        bool rotation = path.size() > 3 && path[path.size() - 3] == '.' && path[path.size() - 2] == 'q';
+        if (rotation) {
+            for (double e : exact)
+                if (v != e && std::fabs(v - e) < 1e-9) { v = e; changed = true; break; }
+        } else if (v != 0.0 && std::fabs(v) < 1e-9) {
+            v = 0.0;
+            changed = true;
+        }
+    }
+    if (changed) {
+        Eigen::VectorXd res;
+        sys_.evaluate(sys_.values(), sys_.allBlocks(), res, nullptr);
+        if (res.size() && res.cwiseAbs().maxCoeff() > std::max(opt.tolerance * 10, r.residual * 10))
+            sys_.setValues(before);   // snapping would break a constraint: keep the solved values
+    }
+    return r;
 }
 
 ResolvedValues ComponentSystem::resolvedValues() const {
     ResolvedValues rv;
-    for (auto& u : sys_.unknowns) rv.values[u.path] = u.value;
+    // [INS-6] A child's value is stored here only when it differs from what the
+    // child's own stored values (or defaults) give.
+    for (auto& u : sys_.unknowns)
+        if (!u.inherited || u.value != u.fallback) rv.values[u.path] = u.value;
     return rv;
 }
 
@@ -1234,9 +1870,10 @@ DofReport ComponentSystem::dofReport() const {
         switch (sys_.unknowns[size_t(i)].role) {
         case solver::UnknownRole::Dimension: return 0;
         case solver::UnknownRole::Geometry: return 1;
-        case solver::UnknownRole::Aux: return 2;
+        case solver::UnknownRole::Placement: return 2;
+        case solver::UnknownRole::Aux: return 3;
         }
-        return 3;
+        return 4;
     };
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return rankRole(a) < rankRole(b); });
     Eigen::Index k = B.rows();
@@ -1271,13 +1908,53 @@ DofReport ComponentSystem::dofReport() const {
             for (int j : supports[size_t(a)]) overlap |= supports[size_t(b)].count(j) > 0;
             if (overlap) group[size_t(find(int(b)))] = find(int(a));
         }
-    // Merged unknowns: show one name for a shared value.
-    std::map<int, std::vector<int>> shared;
-    for (int b : blocks)
-        for (auto [a, c] : sys_.blocks[size_t(b)].merges) {
-            shared[a].push_back(c);
-            shared[c].push_back(a);
+    // Merged unknowns: one name per shared value, whatever level the merges come from.
+    const int nu = int(sys_.unknowns.size());
+    std::vector<int> cls(static_cast<size_t>(nu));
+    std::iota(cls.begin(), cls.end(), 0);
+    std::function<int(int)> root = [&](int a) { return cls[size_t(a)] == a ? a : cls[size_t(a)] = root(cls[size_t(a)]); };
+    std::map<int, int> lhsRank;   // unknowns written first in a merge, the most recent (highest level) first
+    for (auto bi = blocks.rbegin(); bi != blocks.rend(); ++bi)
+        for (auto [a, c] : sys_.blocks[size_t(*bi)].merges) {
+            cls[size_t(root(c))] = root(a);
+            lhsRank.emplace(a, int(lhsRank.size()));
         }
+    std::map<int, std::vector<int>> classMembers;
+    for (int j = 0; j < nu; ++j) classMembers[root(j)].push_back(j);
+    auto isDim = [&](int j) { return sys_.unknowns[size_t(j)].role == solver::UnknownRole::Dimension; };
+    auto depth = [&](int j) {
+        const std::string& p = sys_.unknowns[size_t(j)].path;
+        return int(std::count(p.begin(), p.end(), '/')) * 100 + int(std::count(p.begin(), p.end(), '.'));
+    };
+    // Representative of a class: a dimension, the shallowest, the one written first in an equation.
+    std::map<int, int> classRep;
+    std::map<int, bool> classHasDim;
+    for (auto& [c, ms] : classMembers) {
+        int best = ms[0];
+        auto key = [&](int j) {
+            auto it = lhsRank.find(j);
+            return std::make_tuple(isDim(j) ? 0 : 1, depth(j), it == lhsRank.end() ? 1 << 30 : it->second, j);
+        };
+        for (int j : ms)
+            if (key(j) < key(best)) best = j;
+        classRep[c] = best;
+        bool hasDim = false;
+        for (int j : ms) hasDim |= isDim(j);
+        classHasDim[c] = hasDim;
+    }
+    auto classLabel = [&](int j) {
+        int c = root(j);
+        int rp = classRep[c];
+        std::string label = sys_.unknowns[size_t(rp)].path;
+        auto ms = classMembers[c];
+        std::stable_sort(ms.begin(), ms.end(), [&](int a, int b) { return isDim(a) > isDim(b); });
+        std::string others;
+        for (int o : ms)
+            if (o != rp && sys_.unknowns[size_t(o)].role != solver::UnknownRole::Aux)
+                others += " " + sys_.unknowns[size_t(o)].path;
+        if (!others.empty()) label += " (shared with" + others + ")";
+        return label;
+    };
     std::map<int, DofGroup> groups;
     std::map<int, std::set<int>> groupUnknowns;
     for (Eigen::Index r = 0; r < k; ++r) {
@@ -1287,25 +1964,42 @@ DofReport ComponentSystem::dofReport() const {
     }
     for (auto& [g, grp] : groups) {
         std::set<int> shown;
-        std::set<std::string> owners;
+        std::set<std::string> owners, placed;
+        // [DIAG-2] Name primitive dimensions when the freedom involves any; otherwise
+        // placements; sketch geometry only when nothing else moves.
+        int tier = 3;
         for (int j : groupUnknowns[g]) {
             const auto& u = sys_.unknowns[size_t(j)];
             if (u.role == solver::UnknownRole::Aux) continue;
-            bool skip = false;
-            for (int other : shared[j])
-                if (shown.count(other)) skip = true;
-            if (skip) continue;
-            shown.insert(j);
-            std::string label = u.path;
-            if (!shared[j].empty()) {
-                label += " (shared with";
-                for (int other : shared[j]) label += " " + sys_.unknowns[size_t(other)].path;
-                label += ")";
+            int t = classHasDim[root(j)] ? 0 : u.role == solver::UnknownRole::Placement ? 1 : 2;
+            tier = std::min(tier, t);
+        }
+        bool onlyPlacement = tier == 1;
+        for (int j : groupUnknowns[g]) {
+            const auto& u = sys_.unknowns[size_t(j)];
+            if (u.role == solver::UnknownRole::Aux) continue;
+            int t = classHasDim[root(j)] ? 0 : u.role == solver::UnknownRole::Placement ? 1 : 2;
+            if (t != tier) continue;
+            if (u.role == solver::UnknownRole::Placement) {
+                std::string inst = u.owner.substr(0, u.owner.size() - std::string(".placement").size());
+                if (placed.insert(inst).second) grp.members.push_back(inst + " (placement)");
+                owners.insert(u.owner);
+                continue;
             }
-            grp.members.push_back(label);
+            if (!shown.insert(root(j)).second) continue;
+            grp.members.push_back(classLabel(j));
             owners.insert(u.owner);
         }
         if (grp.members.empty()) continue;
+        // [DIAG-4] Placement freedom of one instance, in words.
+        if (onlyPlacement && placed.size() == 1) {
+            std::vector<Eigen::VectorXd> dirs;
+            for (Eigen::Index r = 0; r < k; ++r)
+                if (find(int(r)) == g) dirs.push_back(B.row(r).transpose());
+            grp.text = describePlacementFreedom(*placed.begin(), dirs);
+            rep.groups.push_back(grp);
+            continue;
+        }
         // Wording [DIAG-3, DIAG-4].
         bool onePoint = owners.size() == 1 && grp.members.size() == 2 &&
                         sys_.unknowns[size_t(*groupUnknowns[g].begin())].role == solver::UnknownRole::Geometry &&
@@ -1319,6 +2013,122 @@ DofReport ComponentSystem::dofReport() const {
         rep.groups.push_back(grp);
     }
     return rep;
+}
+
+namespace {
+std::string fmtVec(const Eigen::Vector3d& v) {
+    std::ostringstream o;
+    o.precision(4);
+    auto c = [](double x) { return std::fabs(x) < 1e-9 ? 0.0 : x; };
+    o << "(" << c(v.x()) << ", " << c(v.y()) << ", " << c(v.z()) << ")";
+    return o.str();
+}
+} // namespace
+
+const ComponentSystem* ComponentSystem::systemAt(const std::string& instancePath) const {
+    const ComponentSystem* cur = this;
+    size_t start = 0;
+    while (start < instancePath.size()) {
+        auto slash = instancePath.find('/', start);
+        std::string name = instancePath.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+        cur = cur->child(name);
+        if (!cur) return nullptr;
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+    return cur;
+}
+
+std::string ComponentSystem::describePlacementFreedom(const std::string& instPath,
+                                                      const std::vector<Eigen::VectorXd>& dirs) const {
+    std::string who = "`" + instPath + "`";
+    int dof = int(dirs.size());
+    auto idx = [&](const char* s) { return unknownIndex(instPath + ".placement." + s); };
+    int it[3] = {idx("x"), idx("y"), idx("z")}, iq[4] = {idx("qw"), idx("qx"), idx("qy"), idx("qz")};
+    for (int i : it) if (i < 0) return who + " has " + std::to_string(dof) + " free placement DOF";
+    for (int i : iq) if (i < 0) return who + " has " + std::to_string(dof) + " free placement DOF";
+    // The frame the placement is expressed in, relative to this Component.
+    const ComponentSystem* inst = systemAt(instPath);
+    const ComponentSystem* owner = inst ? inst->parent_ : nullptr;
+    Eigen::Matrix3d Rw = Eigen::Matrix3d::Identity(), Rself;
+    Eigen::Vector3d tw = Eigen::Vector3d::Zero(), tself;
+    if (owner) {
+        owner->worldTransform(Rw, tw);
+        worldTransform(Rself, tself);
+        // express relative to this system's frame
+        tw = Rself.transpose() * (tw - tself);
+        Rw = Rself.transpose() * Rw;
+    }
+    auto val = [&](int i) { return sys_.unknowns[size_t(i)].value; };
+    Eigen::Quaterniond q(val(iq[0]), val(iq[1]), val(iq[2]), val(iq[3]));
+    double qn = q.norm();
+    q.normalize();
+    Eigen::Vector3d t(val(it[0]), val(it[1]), val(it[2]));
+    std::vector<Eigen::Vector3d> om, ve;
+    for (auto& d : dirs) {
+        Eigen::Quaterniond dq(d[iq[0]] / qn, d[iq[1]] / qn, d[iq[2]] / qn, d[iq[3]] / qn);
+        Eigen::Quaterniond w = dq * q.conjugate();
+        om.push_back(Rw * (2.0 * w.vec()));
+        ve.push_back(Rw * Eigen::Vector3d(d[it[0]], d[it[1]], d[it[2]]));
+    }
+    Eigen::Vector3d tpos = Rw * t + tw;
+    Eigen::MatrixXd W(3, dof), V(3, dof);
+    for (int i = 0; i < dof; ++i) { W.col(i) = om[size_t(i)]; V.col(i) = ve[size_t(i)]; }
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(W, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    auto sv = svd.singularValues();
+    int rot = 0;
+    for (Eigen::Index i = 0; i < sv.size(); ++i) rot += sv[i] > 1e-6 * std::max(1.0, sv[0]) ? 1 : 0;
+    std::string n = " (" + std::to_string(dof) + " DOF)";
+    if (dof == 6 && rot == 3) return who + " is not placed: free to move and rotate" + n + "; mate it, e.g. with mate_fixed between two frames";
+    if (rot == 0) {
+        Eigen::JacobiSVD<Eigen::MatrixXd> tsvd(V, Eigen::ComputeFullU);
+        if (dof == 1) return who + " is free to slide along " + fmtVec(V.col(0).normalized()) + n;
+        if (dof == 2) return who + " is free to slide in the plane normal to " + fmtVec(tsvd.matrixU().col(2)) + n;
+        return who + " is free to move without turning" + n;
+    }
+    if (rot == 1) {
+        // The rotating direction: the combination with the largest rotation.
+        Eigen::VectorXd c = svd.matrixV().col(0);
+        Eigen::Vector3d w = W * c, v = V * c;
+        double w2 = w.squaredNorm();
+        Eigen::Vector3d axisDir = w.normalized();
+        Eigen::Vector3d p = tpos + w.cross(v) / w2;
+        double pitch = w.dot(v) / w2;
+        // Name the axis by an exposed anchor of the instance when one lies on it.
+        std::string axisName;
+        if (inst) {
+            Eigen::Matrix3d Ri, Rs;
+            Eigen::Vector3d ti, ts;
+            inst->worldTransform(Ri, ti);
+            worldTransform(Rs, ts);
+            auto& ae = const_cast<ComponentSystem*>(inst)->anchors();
+            for (auto& e : inst->comp_.exposures) {
+                if (e.kind != "anchor") continue;
+                try {
+                    Placement a = ae.exposed(e.as);
+                    if (a.type != "axis" && a.type != "frame") continue;
+                    Eigen::Vector3d o = Rs.transpose() * (Ri * a.origin + ti - ts);
+                    Eigen::Vector3d dz = Rs.transpose() * Ri * a.z;
+                    bool parallel = dz.cross(axisDir).norm() < 1e-6;
+                    bool onLine = (o - p).cross(axisDir).norm() < 1e-6 * std::max(1.0, (o - p).norm());
+                    if (parallel && onLine) {
+                        axisName = "`" + instPath + "." + e.as + (a.type == "frame" ? ".z" : "") + "`";
+                        if (a.type == "axis") break;
+                    }
+                } catch (...) {
+                }
+            }
+        }
+        std::string about = axisName.empty() ? "the axis through " + fmtVec(p) + " along " + fmtVec(axisDir) : axisName;
+        if (dof == 1) {
+            if (std::fabs(pitch) > 1e-9) return who + " is free to move in a screw motion about " + about + n;
+            return who + " is free to rotate about " + about + n;
+        }
+        return who + " is free to rotate about " + about + " and to slide (" + std::to_string(dof - 1) + " translation" +
+               (dof - 1 == 1 ? "" : "s") + ")" + n;
+    }
+    return who + " has " + std::to_string(dof) + " free placement DOF: " + std::to_string(rot) + " rotations and " +
+           std::to_string(dof - rot) + " translations";
 }
 
 std::string DofReport::text(const std::string& component) const {
@@ -1385,6 +2195,8 @@ std::map<std::string, int> ComponentSystem::loopOrientations() const {
         auto loops = findLoops(ents);
         for (auto& l : loops.loops) out[sk + ":" + l.entities.front()] = l.signedArea >= 0 ? 1 : -1;
     }
+    for (auto& b : built_)
+        if (b.startBranch) out["#mate:" + b.name] = valueOf(Var{&sys_.graph, b.indicator}) >= 0 ? 1 : -1;
     return out;
 }
 
@@ -1419,6 +2231,40 @@ expr::Value<double> ComponentSystem::evaluateCheck(const std::string& text, cons
         return out;
     } catch (const expr::EvalError& e) {
         throw reject("invalid_expression", "`" + text + "`: " + e.what(), {}, "expressions");
+    }
+}
+
+Var ComponentSystem::scalarVar(const std::string& text, Dim expectedDim, const std::string& what,
+                              const std::string& sketch) {
+    auto st = parseOrReject(text, what);
+    if (st.kind != expr::Statement::Kind::Expression)
+        throw reject("invalid_expression", what + ": expected a value, got an equation", {}, "expressions");
+    ScopeTable table;
+    Scope typing{*this, sketch, false};
+    table.scope = &typing;
+    auto chk = expr::typeCheck(st, table, expr::Phase::Solve);
+    if (!chk.ok()) throw reject("invalid_expression", what + ": " + chk.error, {}, "expressions");
+    if (chk.type->kind != ValueKind::Scalar || chk.type->dim != expectedDim)
+        throw reject("unit_mismatch", what + " must be in " + expr::dimName(expectedDim) + ", but `" + text + "` is " +
+                                          expr::dimName(chk.type->dim),
+                     {}, "expressions");
+    for (auto& w : chk.warnings) warnings_.push_back(what + ": " + w);
+    Scope scope{*this, sketch, true};
+    expr::EvalContext<Var> ctx;
+    ctx.constant = [&](double v) { return sys_.constant(v); };
+    ctx.toDouble = [&](const Var& v) { return valueOf(v); };
+    ctx.lookup = [&](const std::string& n) -> std::optional<expr::Value<Var>> {
+        auto r = scope.resolve(n);
+        if (!r) return std::nullopt;
+        expr::Value<Var> v;
+        v.kind = r->kind;
+        for (size_t i = 0; i < r->vars.size() && i < 4; ++i) v.v[i] = r->vars[i];
+        return v;
+    };
+    try {
+        return expr::evaluate(st.lhs, ctx).v[0];
+    } catch (const expr::EvalError& e) {
+        throw reject("invalid_expression", what + ": " + e.what(), {}, "expressions");
     }
 }
 
