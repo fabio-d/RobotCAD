@@ -7,7 +7,11 @@
 #include "geom/Build.h"
 #include "render/ComponentView.h"
 
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRep_Tool.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <TopoDS_Compound.hxx>
@@ -421,7 +425,8 @@ void registerInstanceFunctions(Registry& r) {
                           "signed distance (positive on the normal side). Point and axis: the distance to the line. "
                           "Two axes or planes: the angle between them and, if parallel, their distance. Two frames: "
                           "the distance between origins and the full transform of b in a's frame [ME-1]. With "
-                          "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap). "
+                          "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap, or "
+                          "when one is inside the other; then `inside` is true). "
                           "There is no mass, volume or centre of mass [ME-4].",
            .reply = "distances in mm, angles in degrees; transform: translation [x,y,z] mm and rotation (3 rows) of b "
                     "in a's frame, and the same rotation as axis + angle_deg.",
@@ -444,7 +449,22 @@ void registerInstanceFunctions(Registry& r) {
                    TopoDS_Shape sb = B.body ? TopoDS_Shape(B.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(B.anchor->origin.x(), B.anchor->origin.y(), B.anchor->origin.z())).Vertex());
                    BRepExtrema_DistShapeShape d(sa, sb);
                    if (!d.IsDone()) throw reject("kernel_failure", "measure: the minimum distance could not be computed", {}, "views");
-                   m["min_distance"] = d.Value();
+                   // The kernel measures between boundaries: a point inside a body, or a body inside
+                   // another, is at distance 0, not at the distance to the nearest face.
+                   auto inside = [](const TopoDS_Shape& solidShape, const gp_Pnt& p) {
+                       for (TopExp_Explorer ex(solidShape, TopAbs_SOLID); ex.More(); ex.Next()) {
+                           BRepClass3d_SolidClassifier cls(ex.Current(), p, 1e-7);
+                           if (cls.State() == TopAbs_IN) return true;
+                       }
+                       return false;
+                   };
+                   auto vertexOf = [](const TopoDS_Shape& s) {
+                       TopExp_Explorer ex(s, TopAbs_VERTEX);
+                       return ex.More() ? BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())) : gp_Pnt();
+                   };
+                   bool contained = (B.body && inside(sb, vertexOf(sa))) || (A.body && inside(sa, vertexOf(sb)));
+                   m["min_distance"] = contained ? 0.0 : d.Value();
+                   if (contained) m["inside"] = true;
                    if (d.NbSolution() > 0) {
                        auto p1 = d.PointOnShape1(1), p2 = d.PointOnShape2(1);
                        m["closest_a"] = vec(Eigen::Vector3d(p1.X(), p1.Y(), p1.Z()));

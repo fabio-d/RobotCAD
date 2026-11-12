@@ -47,6 +47,9 @@ std::vector<std::pair<double, double>> samplePolyline(const EntityGeometry& g, i
     case EntityKind::ExpressionCurve:
         for (size_t i = 0; i + 1 < g.polyline.size(); i += 2) p.push_back({g.polyline[i], g.polyline[i + 1]});
         break;
+    case EntityKind::Rectangle:   // counter-clockwise from the bottom-left corner, closed
+        p = {{v[0], v[1]}, {v[2], v[1]}, {v[2], v[3]}, {v[0], v[3]}, {v[0], v[1]}};
+        break;
     case EntityKind::Point: break;
     }
     return p;
@@ -87,7 +90,7 @@ LoopResult findLoops(const std::vector<EntityGeometry>& entities) {
     std::vector<Edge> edges;
     for (auto& g : entities) {
         if (g.construction || g.kind == EntityKind::Point) continue;
-        if (g.kind == EntityKind::Circle) {
+        if (g.kind == EntityKind::Circle || g.kind == EntityKind::Rectangle) {
             Loop l;
             l.entities = {g.name};
             l.reversed = {false};

@@ -38,7 +38,7 @@ struct Dimension : MemberBase {
     double defaultValue = 0.0;       // internal units (mm, rad)
 };
 
-enum class EntityKind { Point, Line, Circle, Arc, Bezier, ExpressionCurve };
+enum class EntityKind { Point, Line, Circle, Arc, Bezier, ExpressionCurve, Rectangle };
 const char* entityKindName(EntityKind k);
 std::optional<EntityKind> entityKindFromName(const std::string& s);
 
@@ -47,6 +47,7 @@ std::optional<EntityKind> entityKindFromName(const std::string& s);
 //   Point  [x, y]            Line [x1, y1, x2, y2]      Circle [cx, cy, r]
 //   Arc    [cx, cy, r, a0, a1] (counter-clockwise from a0 to a1)
 //   Bezier [x0, y0, x1, y1, ...] control points, degree = count - 1
+//   Rectangle [x0, y0, x1, y1]: axis-aligned in the sketch, corner (x0, y0) bottom-left, (x1, y1) top-right
 //   ExpressionCurve: no unknowns; x(t), y(t) over [t0, t1]
 struct SketchEntity : MemberBase {
     EntityKind kind = EntityKind::Point;
@@ -93,6 +94,17 @@ struct Layer : MemberBase {
     std::string kind = "material";     // material | construction
     std::string material;              // qualified name of a material element
     std::string role;                  // construction: operand | keep_out
+    // Child layers this layer collects and fuses with its own geometry, e.g.
+    // "cyl.solid" (an instance's exposed layer). Nothing fuses unless listed here.
+    std::vector<std::string> merge;
+};
+
+// [MOD-*] A modifier: cuts (or intersects) target layers with an operand.
+// Modifiers apply in file order, after features and layer merges.
+struct Modifier : MemberBase {
+    std::string op = "cut";            // cut | intersect
+    std::string operand;               // own layer, or an instance's exposed layer ("servo.screw_clearance")
+    std::vector<std::string> targets;  // own layers or instances' exposed layers
 };
 
 // [ANC-*] An anchor. The definition is text in the anchor vocabulary (guide "anchors").
@@ -137,6 +149,7 @@ struct Component {
     std::vector<Sketch> sketches;          // sorted by name
     std::vector<Instance> instances;       // sorted by name
     std::vector<Feature> features;         // in order
+    std::vector<Modifier> modifiers;       // in order [MOD-3]
     std::vector<Constraint> constraints;   // Component-level (equations), in order
     std::vector<Check> checks;             // sorted by name
     std::vector<Exposure> exposures;       // sorted by public name
@@ -154,6 +167,7 @@ struct Component {
     const Feature* feature(const std::string& n) const;
     const Check* check(const std::string& n) const;
     const Instance* instance(const std::string& n) const;
+    const Modifier* modifier(const std::string& n) const;
     Instance* instance(const std::string& n);
     const Exposure* exposure(const std::string& kind, const std::string& as) const;
 

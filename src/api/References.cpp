@@ -105,6 +105,20 @@ std::vector<std::string> referrers(const Component& cIn, const std::string& kind
             for (auto& p : f.profile)
                 if (p == name) add("feature `" + f.name + "` (its profile)");
     }
+    // Layer paths in merges and modifiers: own layers, or "instance.layer".
+    auto layerPathHits = [&](const std::string& path) {
+        if (kind == "layer") return path == name;
+        if (kind == "instance") return path.rfind(name + ".", 0) == 0;
+        return false;
+    };
+    for (auto& l : c.layers)
+        for (auto& p : l.merge)
+            if (layerPathHits(p)) add("layer `" + l.name + "` (its merge list)");
+    for (auto& m : c.modifiers) {
+        if (layerPathHits(m.operand)) add("modifier `" + m.name + "` (its operand)");
+        for (auto& t : m.targets)
+            if (layerPathHits(t)) add("modifier `" + m.name + "` (its targets)");
+    }
     for (auto& e : c.exposures) {
         if (e.kind == kind && e.member == name) add("exposure `" + e.as + "`");
         if (kind == "instance" && e.member.rfind(name + ".", 0) == 0) add("exposure `" + e.as + "`");
@@ -179,6 +193,17 @@ void renameMember(Component& c, const std::string& kind, const std::string& from
     if (kind == "check") renameIn(c.checks);
     if (kind == "constraint") renameIn(c.constraints);
     if (kind == "instance") renameIn(c.instances);
+    if (kind == "modifier") renameIn(c.modifiers);
+    auto renamePath = [&](std::string& path) {
+        if (kind == "layer" && path == from) path = to;
+        if (kind == "instance" && path.rfind(from + ".", 0) == 0) path = to + path.substr(from.size());
+    };
+    for (auto& l : c.layers)
+        for (auto& p : l.merge) renamePath(p);
+    for (auto& m : c.modifiers) {
+        renamePath(m.operand);
+        for (auto& t : m.targets) renamePath(t);
+    }
     for (auto& e : c.exposures) {
         if (e.kind == kind && e.member == from) e.member = to;
         if (kind == "instance" && e.member.rfind(from + ".", 0) == 0) e.member = to + e.member.substr(from.size());

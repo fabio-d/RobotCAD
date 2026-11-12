@@ -5,6 +5,7 @@
 #include "expr/Ast.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <numbers>
@@ -352,6 +353,66 @@ struct ComponentSystem::Scope {
             }
             break;
         }
+        case EntityKind::Rectangle: {
+            // unknowns: 0 x0, 1 y0, 2 x1, 3 y1 (bottom-left and top-right corners)
+            auto diff = [&](int hi, int lo) {
+                Ref r;
+                r.dim = kLength;
+                r.solved = true;
+                if (makeVars) r.vars = {u(ev.idx[size_t(hi)]) - u(ev.idx[size_t(lo)])};
+                return r;
+            };
+            if (rest == "width") return diff(2, 0);
+            if (rest == "height") return diff(3, 1);
+            if (head == "centre" || head == "center") {
+                Ref p;
+                p.kind = ValueKind::Point;
+                p.dim = kLength;
+                p.solved = true;
+                if (makeVars)
+                    p.vars = {(u(ev.idx[0]) + u(ev.idx[2])) * 0.5, (u(ev.idx[1]) + u(ev.idx[3])) * 0.5};
+                return pointSub(p, tail);
+            }
+            static const std::map<std::string, std::pair<int, int>> corners = {
+                {"bottom_left", {0, 1}}, {"bottom_right", {2, 1}}, {"top_right", {2, 3}}, {"top_left", {0, 3}}};
+            if (auto it = corners.find(head); it != corners.end()) {
+                if (tail == "x") return scalarU(it->second.first, kLength);
+                if (tail == "y") return scalarU(it->second.second, kLength);
+                return pointSub(pointU(it->second.first, it->second.second), tail);
+            }
+            // Sides, counter-clockwise: usable wherever a line is.
+            static const std::map<std::string, std::array<int, 4>> sides = {
+                {"bottom", {0, 1, 2, 1}}, {"right", {2, 1, 2, 3}}, {"top", {2, 3, 0, 3}}, {"left", {0, 3, 0, 1}}};
+            if (auto it = sides.find(head); it != sides.end()) {
+                auto& s4 = it->second;
+                Ref l;
+                l.kind = ValueKind::Line;
+                l.dim = kLength;
+                l.solved = true;
+                if (makeVars)
+                    for (int i : s4) l.vars.push_back(u(ev.idx[size_t(i)]));
+                if (tail.empty()) return l;
+                if (tail == "start" || tail == "end") {
+                    Ref p;
+                    p.kind = ValueKind::Point;
+                    p.dim = kLength;
+                    p.solved = true;
+                    if (makeVars) p.vars = tail == "start" ? std::vector<Var>{l.vars[0], l.vars[1]} : std::vector<Var>{l.vars[2], l.vars[3]};
+                    return p;
+                }
+                if (tail == "length") {
+                    Ref r;
+                    r.dim = kLength;
+                    r.solved = true;
+                    if (makeVars) {
+                        Var dx = l.vars[2] - l.vars[0], dy = l.vars[3] - l.vars[1];
+                        r.vars = {ad::sqrt(dx * dx + dy * dy)};
+                    }
+                    return r;
+                }
+            }
+            break;
+        }
         case EntityKind::ExpressionCurve: {
             if (head == "start" || head == "end") {
                 Ref p;
@@ -376,6 +437,10 @@ struct ComponentSystem::Scope {
             case EntityKind::Arc: *why += "; use centre, radius, start, end, start_angle, end_angle"; break;
             case EntityKind::Bezier: *why += "; use p0 ... p" + std::to_string(ev.idx.size() / 2 - 1) + ", start, end"; break;
             case EntityKind::ExpressionCurve: *why += "; use start, end"; break;
+            case EntityKind::Rectangle:
+                *why += "; use width, height, centre, bottom_left, bottom_right, top_right, top_left, or the sides "
+                        "bottom, right, top, left";
+                break;
             }
         }
         return std::nullopt;
@@ -506,6 +571,10 @@ struct ComponentSystem::Scope {
                     for (size_t i = 0; i < ev.idx.size() / 2; ++i) subs.push_back(".p" + std::to_string(i));
                     break;
                 case EntityKind::ExpressionCurve: subs = {".start", ".end"}; break;
+                case EntityKind::Rectangle:
+                    subs = {".width", ".height", ".centre", ".bottom_left", ".bottom_right", ".top_right", ".top_left",
+                            ".bottom", ".right", ".top", ".left"};
+                    break;
                 }
                 for (auto& s : subs) v.push_back(sk == sketch ? en + s : sk + "." + en + s);
             }
@@ -549,6 +618,7 @@ ComponentSystem::ComponentSystem(const Project& project, const Component& compon
     : project_(project), ownedSys_(std::make_unique<solver::System>()), sys_(*ownedSys_), comp_(component) {
     chain_ = {component.qualifiedName};
     stored_ = stored;
+    targets_ = options.targets;
     params_ = bindParameters(comp_, options.parameterOverrides);
     build(stored_, options);
 }
@@ -877,6 +947,9 @@ void ComponentSystem::build(const ResolvedValues& stored, const BuildOptions& op
                 }
                 break;
             case EntityKind::ExpressionCurve: break;
+            case EntityKind::Rectangle:
+                parts = {{".bottom_left.x", ""}, {".bottom_left.y", ""}, {".top_right.x", ""}, {".top_right.y", ""}};
+                break;
             }
             for (size_t i = 0; i < parts.size(); ++i) {
                 std::string local = sk.name + "." + e.name + parts[i].first;
@@ -1069,13 +1142,28 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
         }
         auto eit = entities_[sketch].find(ref);
         if (eit == entities_[sketch].end()) {
-            resolveRef(ref); // throws with suggestions
+            Ref r = resolveRef(ref); // throws with suggestions
+            if (r.kind == ValueKind::Line) return Curve{EntityKind::Line, r.vars, nullptr, sketch};  // e.g. a rectangle's side
             throw fail("`" + ref + "` is not a curve");
         }
+        if (eit->second.entity->kind == EntityKind::Rectangle)
+            throw fail("`" + ref + "` is a rectangle; name one of its sides: `" + ref + ".bottom`, `.right`, `.top` or `.left`");
         Curve cv{eit->second.entity->kind, {}, eit->second.entity, sketch};
         for (int i : eit->second.idx) cv.v.push_back(sys_.var(i));
         if (cv.kind == EntityKind::Point) throw fail("`" + ref + "` is a point, but a curve is needed here");
         return cv;
+    };
+    // A rectangle by name in this sketch, or "sketch.rect" in another one (sketch coordinates).
+    auto rectVars = [&](const std::string& ref) -> std::optional<std::vector<Var>> {
+        std::string sk = sketch, en = ref;
+        if (auto d = ref.find('.'); d != std::string::npos) { sk = ref.substr(0, d); en = ref.substr(d + 1); }
+        auto sit = entities_.find(sk);
+        if (sit == entities_.end()) return std::nullopt;
+        auto eit = sit->second.find(en);
+        if (eit == sit->second.end() || eit->second.entity->kind != EntityKind::Rectangle) return std::nullopt;
+        std::vector<Var> v;
+        for (int i : eit->second.idx) v.push_back(sys_.var(i));
+        return v;
     };
     auto lineRef = [&](const std::string& ref) {
         Ref r = resolveRef(ref);
@@ -1442,6 +1530,11 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
         Var v = valueVar(kLength, T.c_str());
         if (sys_.graph.isConstant(v.id) && sys_.graph.constantValue(v.id) <= 0.0) throw fail("the " + T + " must be positive");
         rows0 = {(x(r, 2) * (T == "radius" ? 1.0 : 2.0) - v).id};
+    } else if (T == "offset" && rectVars(c.refs[0]) && rectVars(c.refs[1])) {
+        // Two rectangles: b is a grown by the value on every side (negative shrinks) [4 DOF].
+        auto ra = *rectVars(c.refs[0]), rb = *rectVars(c.refs[1]);
+        Var v = valueVar(kLength, "offset");
+        rows0 = {(rb[0] - (ra[0] - v)).id, (rb[1] - (ra[1] - v)).id, (rb[2] - (ra[2] + v)).id, (rb[3] - (ra[3] + v)).id};
     } else if (T == "offset") {
         needRefs(2);
         Ref a = resolveRef(c.refs[0]), b = resolveRef(c.refs[1]);
@@ -1802,7 +1895,25 @@ void ComponentSystem::alignStart(const std::string& constraint, int branch) {
 solver::SolveResult ComponentSystem::solve(const solver::SolveOptions& opt) {
     bool hasPlacements = !placements_.empty();
     solver::SolveResult r;
-    if (hasPlacements) {
+    if (targets_) {
+        // A change names what it is about: other dimensions stay exactly where they are
+        // if that is possible; only then may they move (and the move needs confirmation).
+        auto start = sys_.values();
+        auto keep = opt;
+        keep.frozen.assign(sys_.unknowns.size(), 0);
+        for (size_t i = 0; i < sys_.unknowns.size(); ++i) {
+            const auto& u = sys_.unknowns[i];
+            if (u.role != solver::UnknownRole::Dimension) continue;
+            bool targeted = false;
+            for (auto& t : *targets_)
+                if (u.path == t || u.path.rfind(t + ".", 0) == 0) targeted = true;
+            keep.frozen[i] = targeted ? 0 : 1;
+        }
+        r = sys_.solve(sys_.allBlocks(), keep);
+        if (!r.converged) sys_.setValues(start);
+    }
+    if (r.converged) {
+    } else if (hasPlacements) {
         // Instances move before dimensions do: a mate places its instance and leaves
         // free dimensions exactly where they were, when that is possible [AMB-6].
         auto start = sys_.values();

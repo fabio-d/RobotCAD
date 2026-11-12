@@ -138,6 +138,7 @@ std::string componentToXml(const Component& c) {
         x.attr("kind", l.kind, true);
         x.attr("material", l.material);
         x.attr("role", l.role);
+        x.attr("merge", joinWords(l.merge));
         x.common(l);
         x.notes(l.notes);
         x.w.writeEndElement();
@@ -197,6 +198,16 @@ std::string componentToXml(const Component& c) {
         x.attr("layer", f.layer, true);
         x.common(f);
         x.notes(f.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& m : c.modifiers) {
+        x.w.writeStartElement("modifier");
+        x.member(m);
+        x.attr("op", m.op, true);
+        x.attr("operand", m.operand, true);
+        x.attr("targets", joinWords(m.targets), true);
+        x.common(m);
+        x.notes(m.notes);
         x.w.writeEndElement();
     }
     for (auto& con : c.constraints) writeConstraint(x, con);
@@ -386,6 +397,7 @@ size_t expectedStartCount(EntityKind k) {
     case EntityKind::Point: return 2;
     case EntityKind::Line: return 4;
     case EntityKind::Circle: return 3;
+    case EntityKind::Rectangle: return 4;
     case EntityKind::Arc: return 5;
     default: return 0;
     }
@@ -444,11 +456,12 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.anchors.push_back(a);
         } else if (el == "layer") {
             Layer l;
-            x.attrs({"name", "kind"}, {"material", "role", "requires", "doc"});
+            x.attrs({"name", "kind"}, {"material", "role", "merge", "requires", "doc"});
             x.readMemberCommon(l);
             l.kind = x.get("kind");
             l.material = x.get("material");
             l.role = x.get("role");
+            l.merge = splitWords(x.get("merge"));
             if (l.kind != "material" && l.kind != "construction")
                 x.problem("layer `" + l.name + "` has unknown kind `" + l.kind + "`");
             x.readNotes(l.notes, "layer");
@@ -525,6 +538,16 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             f.layer = x.get("layer");
             x.readNotes(f.notes, "feature");
             c.features.push_back(f);
+        } else if (el == "modifier") {
+            Modifier m;
+            x.attrs({"name", "op", "operand", "targets"}, {"requires", "doc"});
+            x.readMemberCommon(m);
+            m.op = x.get("op");
+            m.operand = x.get("operand");
+            m.targets = splitWords(x.get("targets"));
+            if (m.op != "cut" && m.op != "intersect") x.problem("modifier `" + m.name + "` has unknown op `" + m.op + "` (cut or intersect)");
+            x.readNotes(m.notes, "modifier");
+            c.modifiers.push_back(m);
         } else if (el == "constraint") {
             c.constraints.push_back(x.readConstraint());
         } else if (el == "check") {

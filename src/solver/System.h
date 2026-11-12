@@ -45,6 +45,7 @@ struct SolveOptions {
     double tolerance = 1e-10;
     int maxIterations = 100;
     bool freezeDimensions = false;   // dimensions keep their values exactly (only geometry and placements move)
+    std::vector<char> frozen;        // per unknown: keeps its value exactly (empty: none)
 };
 
 struct SolveResult {

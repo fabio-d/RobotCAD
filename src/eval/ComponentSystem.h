@@ -89,6 +89,9 @@ struct BuildOptions {
     // A mate being added: its moving instance's start orientation may be turned
     // so that the local solver starts on the requested branch.
     std::string alignStartFor;
+    // Names the change being made refers to. When set, solving first keeps every
+    // dimension it does not name exactly where it is [AMB-6].
+    std::optional<std::set<std::string>> targets;
 };
 
 class AnchorEvaluator;
@@ -210,6 +213,7 @@ private:
         std::vector<ad::Var> mx, my, mz, tx, ty, tz, pivot; // 3 values each
     };
     std::map<std::string, MateAlign> mateAlign_;
+    std::optional<std::set<std::string>> targets_;
     solver::Unknown makeUnknown(const std::string& localPath, const std::string& owner, solver::UnknownRole role,
                                 double fallbackDefault);
     ad::Var definitionVar(const std::string& name) const;

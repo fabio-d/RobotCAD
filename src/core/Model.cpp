@@ -13,13 +13,14 @@ const char* entityKindName(EntityKind k) {
     case EntityKind::Arc: return "arc";
     case EntityKind::Bezier: return "bezier";
     case EntityKind::ExpressionCurve: return "expression_curve";
+    case EntityKind::Rectangle: return "rectangle";
     }
     return "?";
 }
 
 std::optional<EntityKind> entityKindFromName(const std::string& s) {
     for (auto k : {EntityKind::Point, EntityKind::Line, EntityKind::Circle, EntityKind::Arc, EntityKind::Bezier,
-                   EntityKind::ExpressionCurve})
+                   EntityKind::ExpressionCurve, EntityKind::Rectangle})
         if (s == entityKindName(k)) return k;
     return std::nullopt;
 }
@@ -51,6 +52,7 @@ Sketch* Component::sketch(const std::string& n) { return findByName(sketches, n)
 const Feature* Component::feature(const std::string& n) const { return findByName(features, n); }
 const Check* Component::check(const std::string& n) const { return findByName(checks, n); }
 const Instance* Component::instance(const std::string& n) const { return findByName(instances, n); }
+const Modifier* Component::modifier(const std::string& n) const { return findByName(modifiers, n); }
 Instance* Component::instance(const std::string& n) { return findByName(instances, n); }
 const Exposure* Component::exposure(const std::string& kind, const std::string& as) const {
     for (auto& e : exposures)
@@ -68,6 +70,7 @@ std::vector<std::string> Component::kindsOf(const std::string& n) const {
     if (feature(n)) k.push_back("feature");
     if (check(n)) k.push_back("check");
     if (instance(n)) k.push_back("instance");
+    if (modifier(n)) k.push_back("modifier");
     for (auto& c : constraints)
         if (c.name == n) { k.push_back("constraint"); break; }
     return k;

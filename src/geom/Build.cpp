@@ -3,8 +3,16 @@
 #include "eval/Loops.h"
 
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRep_Builder.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <TopoDS_Compound.hxx>
+#include "expr/Ast.h"
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBndLib.hxx>
@@ -113,6 +121,7 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
             if (!me.IsDone()) break;
             return me.Edge();
         }
+        case EntityKind::Rectangle:   // a closed loop of four edges: built by makeWire
         case EntityKind::Point: break;
         }
     } catch (const Standard_Failure& e) {
@@ -184,6 +193,478 @@ bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
 
 } // namespace
 
+namespace {
+
+constexpr double kFuzzy = 1e-5;   // [KRN-3] kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
+
+void setShape(Body& b, const TopoDS_Shape& s) {
+    b.shape = std::make_shared<TopoDS_Shape>(s);
+    b.through.reset();
+    b.mesh = Mesh{};   // re-tessellated at the end
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(s, box, false, false);
+    if (!box.IsVoid()) {
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        b.bboxMin[0] = x0; b.bboxMin[1] = y0; b.bboxMin[2] = z0;
+        b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
+    }
+}
+
+std::string bodyKey(const Body& b) { return b.instance.empty() ? b.name : b.instance + "/" + b.name; }
+
+// A layer path in this Component: own layer, or an instance's exposed layer, to
+// (instance path, layer name) of the bodies it denotes.
+std::optional<std::pair<std::string, std::string>> resolveLayer(const eval::ComponentSystem& cs, const std::string& path,
+                                                                std::string& why) {
+    const Component& comp = cs.component();
+    if (comp.layer(path)) return std::make_pair(std::string(), path);
+    auto dot = path.find('.');
+    if (dot == std::string::npos) {
+        std::vector<std::string> names;
+        for (auto& l : comp.layers) names.push_back(l.name);
+        why = comp.qualifiedName + " has no layer `" + path + "`";
+        auto sug = expr::suggestNames(path, names);
+        if (!sug.empty()) why += "; did you mean `" + sug[0] + "`?";
+        return std::nullopt;
+    }
+    std::string inst = path.substr(0, dot), rest = path.substr(dot + 1);
+    const eval::ComponentSystem* child = cs.child(inst);
+    if (!child) {
+        why = comp.instance(inst) ? "instance `" + inst + "` does not exist here (its `requires` is false)"
+                                  : comp.qualifiedName + " has no instance `" + inst + "`";
+        return std::nullopt;
+    }
+    auto member = child->exposedMember("layer", rest, &why);
+    if (!member) return std::nullopt;
+    auto r = resolveLayer(*child, *member, why);
+    if (!r) return std::nullopt;
+    r->first = r->first.empty() ? inst : inst + "/" + r->first;
+    return r;
+}
+
+bool bodyIn(const Body& b, const std::pair<std::string, std::string>& where) {
+    return b.instance == where.first && b.layer == where.second;
+}
+
+double minDistance(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    BRepExtrema_DistShapeShape d(a, b);
+    return d.IsDone() ? d.Value() : -1.0;
+}
+
+std::vector<TopoDS_Shape> solidsOf(const TopoDS_Shape& s) {
+    std::vector<TopoDS_Shape> out;
+    for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) out.push_back(ex.Current());
+    return out;
+}
+
+double bboxMinExtent(const TopoDS_Shape& s) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(s, box, false, false);
+    if (box.IsVoid()) return 0;
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    return std::min({x1 - x0, y1 - y0, z1 - z0});
+}
+
+} // namespace
+
+// [MOD-4] A through operand sized to pass through `target` (beyond its far side, so
+// that no face of the operand lies on a face of the target).
+std::optional<TopoDS_Shape> sizeThrough(const Through& t, const Bnd_Box& target) {
+    if (target.IsVoid()) return std::nullopt;
+    Bnd_Box fb;
+    BRepBndLib::Add(*t.faces, fb);
+    double fx0, fy0, fz0, fx1, fy1, fz1, x0, y0, z0, x1, y1, z1;
+    fb.Get(fx0, fy0, fz0, fx1, fy1, fz1);
+    target.Get(x0, y0, z0, x1, y1, z1);
+    gp_Vec d(t.dir[0], t.dir[1], t.dir[2]);
+    gp_Pnt p0((fx0 + fx1) / 2, (fy0 + fy1) / 2, (fz0 + fz1) / 2);
+    double dmin = 1e300, dmax = -1e300;
+    for (int i = 0; i < 8; ++i) {
+        gp_Pnt c((i & 1) ? x1 : x0, (i & 2) ? y1 : y0, (i & 4) ? z1 : z0);
+        double s = gp_Vec(p0, c).Dot(d);
+        dmin = std::min(dmin, s);
+        dmax = std::max(dmax, s);
+    }
+    double size = gp_Pnt(x0, y0, z0).Distance(gp_Pnt(x1, y1, z1));
+    double margin = std::max(1.0, 0.05 * size);
+    double from = t.symmetric ? std::min(0.0, dmin) - margin : 0.0;
+    double to = dmax + margin;
+    if (to <= from + kMinFeatureSize) return std::nullopt;
+    gp_Trsf shift;
+    shift.SetTranslation(d * from);
+    TopoDS_Shape base = BRepBuilderAPI_Transform(*t.faces, shift, true).Shape();
+    BRepPrimAPI_MakePrism prism(base, d * (to - from));
+    if (!prism.IsDone()) return std::nullopt;
+    return prism.Shape();
+}
+
+namespace {
+
+// Fuses shapes with the kernel's fuzzy tolerance; nullopt on failure.
+std::optional<TopoDS_Shape> fuseAll(const std::vector<TopoDS_Shape>& shapes, std::string& err) {
+    if (shapes.empty()) return std::nullopt;
+    if (shapes.size() == 1) return shapes[0];
+    TopTools_ListOfShape args, tools;
+    args.Append(shapes[0]);
+    for (size_t i = 1; i < shapes.size(); ++i) tools.Append(shapes[i]);
+    BRepAlgoAPI_Fuse fuse;
+    fuse.SetArguments(args);
+    fuse.SetTools(tools);
+    fuse.SetFuzzyValue(kFuzzy);
+    fuse.Build();
+    if (!fuse.IsDone() || fuse.HasErrors()) {
+        err = "the boolean operation did not complete";
+        return std::nullopt;
+    }
+    fuse.SimplifyResult();   // one face where the merged bodies met on a common plane or surface
+    return fuse.Shape();
+}
+
+} // namespace
+
+// [LAY-6, KRN-2, KRN-4, KRN-5] Layers of this Component that collect child layers:
+// the listed bodies are taken out of their instances and fused with the layer's own.
+void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult& res) {
+    const Component& comp = cs.component();
+    const std::string& qn = comp.qualifiedName;
+    for (auto& layer : comp.layers) {
+        if (layer.merge.empty() || !eval::requiresHolds(layer.requires_, comp, cs.params())) continue;
+        std::string what = "layer `" + layer.name + "`";
+        auto problem = [&](const std::string& code, const std::string& msg, const std::string& hint, bool design = true) {
+            Problem p;
+            p.code = code;
+            p.component = qn;
+            p.message = what + ": " + msg + (design ? "" : " (likely a limitation of the geometry kernel)");
+            p.hint = hint;
+            p.guide = "layers";
+            p.members = {layer.name};
+            res.problems.push_back(p);
+        };
+        std::vector<size_t> members;   // indices into res.bodies
+        bool bad = false;
+        for (size_t i = 0; i < res.bodies.size(); ++i)
+            if (res.bodies[i].instance.empty() && res.bodies[i].layer == layer.name && !res.bodies[i].through) members.push_back(i);
+        for (auto& path : layer.merge) {
+            std::string why;
+            auto where = resolveLayer(cs, path, why);
+            if (!where) {
+                problem("unknown_layer", "cannot merge `" + path + "`: " + why, "expose the layer in the child and name it as instance.layer");
+                bad = true;
+                continue;
+            }
+            const eval::ComponentSystem* owner = cs.systemAt(where->first);
+            const Layer* src = owner ? owner->component().layer(where->second) : nullptr;
+            if (src && (src->kind != layer.kind || src->material != layer.material)) {
+                problem("merge_material", "cannot merge `" + path + "`: it is a " +
+                                              (src->kind == "material" ? "material layer of " + src->material : "construction layer") +
+                                              ", but this layer is " +
+                                              (layer.kind == "material" ? "a material layer of " + layer.material : "a construction layer"),
+                        "a body has exactly one material [LAY-4]; merge only layers of the same material");
+                bad = true;
+                continue;
+            }
+            bool any = false;
+            for (size_t i = 0; i < res.bodies.size(); ++i)
+                if (bodyIn(res.bodies[i], *where)) { members.push_back(i); any = true; }
+            if (!any) problem("merge_empty", "`" + path + "` has no bodies to merge", "check that the child builds geometry in that layer");
+        }
+        if (bad || members.size() < 2) {
+            // Only own bodies (or nothing): the layer stays as it is.
+            if (!bad && members.size() == 1 && !res.bodies[members[0]].instance.empty()) {
+                Body& b = res.bodies[members[0]];   // a single child body moves into this layer
+                b.instance.clear();
+                b.layer = b.name = layer.name;
+            }
+            continue;
+        }
+        // [KRN-4] Touching or clearly apart: a gap below the minimum feature size is ambiguous.
+        std::vector<TopoDS_Shape> shapes;
+        for (size_t i : members) shapes.push_back(*res.bodies[i].shape);
+        bool touching = false;
+        for (size_t a = 0; a < shapes.size() && !bad; ++a)
+            for (size_t b = a + 1; b < shapes.size(); ++b) {
+                double d = minDistance(shapes[a], shapes[b]);
+                if (d > kFuzzy && d < kMinFeatureSize) {
+                    problem("ambiguous_gap", "`" + bodyKey(res.bodies[members[a]]) + "` and `" + bodyKey(res.bodies[members[b]]) +
+                                                 "` are " + expr::formatNumber(d) + " mm apart, below the minimum feature size of " +
+                                                 expr::formatNumber(kMinFeatureSize) + " mm",
+                            "make them touch with a mate (coincidence), or move them clearly apart [KRN-4]");
+                    bad = true;
+                    break;
+                }
+                if (d >= 0 && d <= kFuzzy) touching = true;
+            }
+        if (bad) continue;
+        std::string err;
+        std::optional<TopoDS_Shape> fused;
+        try {
+            fused = fuseAll(shapes, err);
+        } catch (const Standard_Failure& e) {
+            err = e.GetMessageString() ? e.GetMessageString() : "kernel exception";
+        }
+        if (!fused) {
+            problem("kernel_failure", "fuse of the merged bodies failed: " + err, "try slightly different values", false);
+            continue;
+        }
+        auto solids = solidsOf(*fused);
+        // [KRN-5] Bodies that touch only along a line or at a point do not fuse into one solid.
+        if (touching && solids.size() > 1) {
+            size_t separate = 0;
+            for (size_t a = 0; a < shapes.size(); ++a) {
+                bool touchesAny = false;
+                for (size_t b = 0; b < shapes.size(); ++b)
+                    if (a != b && minDistance(shapes[a], shapes[b]) <= kFuzzy) touchesAny = true;
+                separate += touchesAny ? 0 : 1;
+            }
+            if (solids.size() > separate + 1 || (solids.size() > 1 && separate == 0)) {
+                problem("degenerate_contact", "some of the merged bodies touch only along a line or at a point, so they do not form one solid",
+                        "make them overlap or share a face, or keep them in separate layers [KRN-5]");
+                continue;
+            }
+        }
+        // Replace the members by the fused result, in this layer.
+        std::vector<std::string> features;
+        Body proto = res.bodies[members[0]];
+        for (size_t i : members)
+            for (auto& f : res.bodies[i].features) features.push_back(res.bodies[i].instance.empty() ? f : res.bodies[i].instance + "/" + f);
+        std::sort(members.rbegin(), members.rend());
+        for (size_t i : members) res.bodies.erase(res.bodies.begin() + long(i));
+        int index = 0;
+        for (auto& solid : solids) {
+            std::string why;
+            double vol;
+            ++index;
+            Body b = proto;
+            b.instance.clear();
+            b.reference = false;
+            b.layer = layer.name;
+            b.name = solids.size() > 1 ? layer.name + "#" + std::to_string(index) : layer.name;
+            b.construction = layer.kind == "construction";
+            b.role = layer.role;
+            b.material = layer.material;
+            if (auto m = project.material(layer.material)) b.colour = m->colour;
+            b.features = features;
+            if (!validSolid(solid, why, vol)) {
+                problem("geometry_invalid", "the merged body is not valid: " + why, "check the merged parts", false);
+                continue;
+            }
+            setShape(b, solid);
+            res.bodies.push_back(std::move(b));
+        }
+    }
+}
+
+// [MOD-*] Modifiers in file order: each cuts (or intersects) its target layers with
+// its operand. Targets in instances change for this instance only [MOD-5].
+void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res) {
+    const Component& comp = cs.component();
+    const std::string& qn = comp.qualifiedName;
+    for (auto& m : comp.modifiers) {
+        if (!eval::requiresHolds(m.requires_, comp, cs.params())) continue;
+        std::string what = "modifier `" + m.name + "` (" + m.op + " of `" + m.operand + "`)";
+        auto problem = [&](const std::string& code, const std::string& msg, const std::string& hint,
+                           Severity sev = Severity::Error, bool design = true) {
+            Problem p;
+            p.severity = sev;
+            p.code = code;
+            p.component = qn;
+            p.message = what + ": " + msg + (design ? "" : " (likely a limitation of the geometry kernel)");
+            p.hint = hint;
+            p.guide = "layers";
+            p.members = {m.name};
+            res.problems.push_back(p);
+        };
+        auto mergedAway = [&](const std::string& path) -> std::string {
+            for (auto& l : comp.layers)
+                for (auto& x : l.merge)
+                    if (x == path) return l.name;
+            return {};
+        };
+        std::string why;
+        auto opWhere = resolveLayer(cs, m.operand, why);
+        if (!opWhere) {
+            problem("unknown_layer", "operand: " + why, "expose the layer in the child and name it as instance.layer");
+            continue;
+        }
+        std::vector<size_t> operandBodies;
+        for (size_t i = 0; i < res.bodies.size(); ++i)
+            if (bodyIn(res.bodies[i], *opWhere)) operandBodies.push_back(i);
+        if (operandBodies.empty()) {
+            std::string into = mergedAway(m.operand);
+            problem("empty_operand", into.empty() ? "the operand layer has no bodies"
+                                                  : "`" + m.operand + "` was merged into layer `" + into + "`; use that",
+                    "check that the operand's features build geometry");
+            continue;
+        }
+        for (auto& tpath : m.targets) {
+            auto tWhere = resolveLayer(cs, tpath, why);
+            if (!tWhere) {
+                problem("unknown_layer", "target: " + why, "expose the layer in the child and name it as instance.layer");
+                continue;
+            }
+            if (*tWhere == *opWhere) {
+                problem("invalid_modifier", "the target `" + tpath + "` is the operand itself", "name another target layer");
+                continue;
+            }
+            std::vector<size_t> targets;
+            for (size_t i = 0; i < res.bodies.size(); ++i)
+                if (bodyIn(res.bodies[i], *tWhere) && res.bodies[i].shape) targets.push_back(i);
+            if (targets.empty()) {
+                std::string into = mergedAway(tpath);
+                problem("empty_target", into.empty() ? "the target `" + tpath + "` has no bodies"
+                                                     : "`" + tpath + "` was merged into layer `" + into + "`; target that layer",
+                        "check the target's features");
+                continue;
+            }
+            // The operand, with through operands sized from these targets.
+            Bnd_Box tbox;
+            for (size_t i : targets) BRepBndLib::AddOptimal(*res.bodies[i].shape, tbox, false, false);
+            BRep_Builder bb;
+            TopoDS_Compound tool;
+            bb.MakeCompound(tool);
+            bool ok = true;
+            for (size_t i : operandBodies) {
+                const Body& ob = res.bodies[i];
+                if (ob.through) {
+                    auto sized = sizeThrough(*ob.through, tbox);
+                    if (!sized) {
+                        problem("through_misses", "the through operand points away from `" + tpath + "`",
+                                "reverse the operand's extrusion or move its sketch");
+                        ok = false;
+                        break;
+                    }
+                    bb.Add(tool, *sized);
+                } else if (ob.shape) bb.Add(tool, *ob.shape);
+            }
+            if (!ok) continue;
+            // Every target body of the layer, in turn.
+            std::vector<Body> produced;
+            bool touchedAny = false;
+            for (size_t i : targets) {
+                Body& tb = res.bodies[i];
+                std::string opName = m.op + " of `" + m.operand + "` from `" + bodyKey(tb) + "`";
+                try {
+                    double before = 0, after = 0, vol = 0;
+                    std::string why2;
+                    validSolid(*tb.shape, why2, before);
+                    TopoDS_Shape out;
+                    if (m.op == "intersect") {
+                        BRepAlgoAPI_Common op(*tb.shape, tool);
+                        op.SetFuzzyValue(kFuzzy);
+                        op.Build();
+                        if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
+                        op.SimplifyResult();
+                        out = op.Shape();
+                    } else {
+                        BRepAlgoAPI_Cut op;
+                        TopTools_ListOfShape args, tools;
+                        args.Append(*tb.shape);
+                        tools.Append(tool);
+                        op.SetArguments(args);
+                        op.SetTools(tools);
+                        op.SetFuzzyValue(kFuzzy);
+                        op.Build();
+                        if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
+                        op.SimplifyResult();
+                        out = op.Shape();
+                    }
+                    auto solids = solidsOf(out);
+                    for (auto& s2 : solids) {
+                        double v2;
+                        std::string w2;
+                        if (validSolid(s2, w2, v2)) after += v2;
+                    }
+                    if (std::fabs(after - before) > 1e-9 * std::max(1.0, before)) touchedAny = true;
+                    if (solids.empty()) {
+                        problem("removes_all", opName + " leaves nothing", "check the operand's size and position");
+                        produced.push_back(tb);   // keep the target unchanged so the rest can still be shown
+                        continue;
+                    }
+                    int index = 0;
+                    for (auto& s2 : solids) {
+                        std::string w2;
+                        ++index;
+                        // [KRN-4] A sliver thinner than the minimum feature size is not a part.
+                        if (bboxMinExtent(s2) < kMinFeatureSize) {
+                            problem("sliver", opName + " leaves a sliver thinner than " + expr::formatNumber(kMinFeatureSize) + " mm",
+                                    "make the cut coincide exactly with the face (a constraint), or keep clearly away from it [KRN-4]");
+                            continue;
+                        }
+                        if (!validSolid(s2, w2, vol)) {
+                            problem("geometry_invalid", opName + ": " + w2, "try slightly different values", Severity::Error, false);
+                            continue;
+                        }
+                        Body nb = tb;
+                        nb.name = solids.size() > 1 ? tb.layer + "#" + std::to_string(index) : tb.layer;
+                        nb.features.push_back(m.name);
+                        setShape(nb, s2);
+                        produced.push_back(std::move(nb));
+                    }
+                } catch (const Standard_Failure& e) {
+                    problem("kernel_failure", opName + " failed: " + (e.GetMessageString() ? e.GetMessageString() : "kernel exception"),
+                            "try slightly different values or another construction", Severity::Error, false);
+                    produced.push_back(tb);
+                }
+            }
+            if (!touchedAny)
+                problem("modifier_misses", "it does not touch `" + tpath + "`: nothing was removed",
+                        "check where the operand is (render_view with both layers)", Severity::Warning);
+            std::sort(targets.rbegin(), targets.rend());
+            for (size_t i : targets) res.bodies.erase(res.bodies.begin() + long(i));
+            for (auto& b : produced) res.bodies.push_back(std::move(b));
+            // operandBodies indices may have shifted
+            operandBodies.clear();
+            for (size_t i = 0; i < res.bodies.size(); ++i)
+                if (bodyIn(res.bodies[i], *opWhere)) operandBodies.push_back(i);
+        }
+    }
+}
+
+std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built) {
+    std::vector<Problem> out;
+    for (auto& k : built.bodies) {
+        if (k.role != "keep_out" || !k.shape) continue;
+        for (auto& m : built.bodies) {
+            if (m.construction || m.reference || !m.shape) continue;
+            // The instance that declares a keep-out may occupy it itself.
+            if (!k.instance.empty() && (m.instance == k.instance || m.instance.rfind(k.instance + "/", 0) == 0)) continue;
+            if (k.instance.empty() && m.instance.empty()) continue;
+            try {
+                BRepAlgoAPI_Common common(*k.shape, *m.shape);
+                common.SetFuzzyValue(kFuzzy);
+                common.Build();
+                if (!common.IsDone()) continue;
+                double vol = 0;
+                for (auto& s : solidsOf(common.Shape())) {
+                    GProp_GProps g;
+                    BRepGProp::VolumeProperties(s, g);
+                    vol += g.Mass();
+                }
+                if (vol <= std::pow(kMinFeatureSize, 3)) continue;
+                Bnd_Box box;
+                BRepBndLib::AddOptimal(common.Shape(), box, false, false);
+                double x0, y0, z0, x1, y1, z1;
+                box.Get(x0, y0, z0, x1, y1, z1);
+                Problem p;
+                p.code = "keep_out_violated";
+                p.component = component;
+                p.message = "part `" + bodyKey(m) + "` enters the keep-out `" + bodyKey(k) + "`; the overlap spans " +
+                            expr::formatNumber(x1 - x0) + " x " + expr::formatNumber(y1 - y0) + " x " +
+                            expr::formatNumber(z1 - z0) + " mm, from (" + expr::formatNumber(x0) + ", " +
+                            expr::formatNumber(y0) + ", " + expr::formatNumber(z0) + ")";
+                p.hint = "move the part, or cut it with the keep-out volume if that is the intent";
+                p.guide = "layers";
+                p.members = {bodyKey(m), bodyKey(k)};
+                out.push_back(p);
+            } catch (const Standard_Failure&) {
+            }
+        }
+    }
+    return out;
+}
+
 BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt) {
     BuildResult res;
     const Component& comp = cs.component();
@@ -204,6 +685,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
     };
 
     std::map<std::string, std::vector<std::pair<std::string, TopoDS_Shape>>> perLayer; // layer -> (feature, solid)
+    std::vector<Body> throughBodies;   // through operands, sized when used
 
     for (const Feature& f : comp.features) {
         try {
@@ -227,12 +709,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                               "create it with create_material", "layers", {layer->name});
                 continue;
             }
-            if (f.extent == "through") {
-                designProblem("not_implemented", fname + ": the through extent sizes an operand from its target; it "
-                                                         "needs modifiers, which come in milestone 3",
-                              "use a distance", "layers", {f.name});
-                continue;
-            }
+            const bool through = f.extent == "through" && !revolve;
             const Sketch* sk = comp.sketch(f.sketch);
             if (!sk) {
                 designProblem("unknown_sketch", fname + " uses sketch " + q(f.sketch) + ", which does not exist", {},
@@ -309,20 +786,21 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                                   "sketches", {f.name});
                     continue;
                 }
-            } else {
+            } else if (!through) {
             if (f.distance.empty()) {
                 designProblem("distance_needed", fname + " needs a distance", {}, "sketches", {f.name});
                 continue;
             }
             distance = cs.evaluateScalar(f.distance, expr::kLength, fname + " distance");
             }
-            if (!revolve && !(distance >= kMinFeatureSize)) {
+            if (!revolve && !through && !(distance >= kMinFeatureSize)) {
                 designProblem("distance_too_small",
                               fname + ": the distance is " + std::to_string(distance) + " mm; the minimum is " +
                                   std::to_string(kMinFeatureSize) + " mm",
                               {}, "sketches", {f.name});
                 continue;
             }
+            std::vector<TopoDS_Face> throughFaces;
             // Even-odd nesting among the selected loops: depth 0, 2, ... are outlines, odd ones are holes.
             auto depthOf = [&](const eval::Loop* l) {
                 int d = 0;
@@ -337,6 +815,24 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 if (d % 2) continue;
                 auto makeWire = [&](const eval::Loop* l, TopoDS_Wire& w) {
                     BRepBuilderAPI_MakeWire mw;
+                    if (l->entities.size() == 1) {
+                        const eval::EntityGeometry* g = nullptr;
+                        for (auto& e : geometry[f.sketch])
+                            if (e.name == l->entities[0]) g = &e;
+                        if (g && g->kind == EntityKind::Rectangle) {
+                            auto& v = g->v;
+                            if (!(std::fabs(v[2] - v[0]) >= kMinFeatureSize && std::fabs(v[3] - v[1]) >= kMinFeatureSize)) {
+                                fail(kernelProblem(qn, fname + ": rectangle " + q(g->name), "its width or height is below the "
+                                                   "minimum feature size", true, {f.name, g->name}));
+                                return false;
+                            }
+                            BRepBuilderAPI_MakePolygon poly;
+                            for (auto [u, w] : eval::samplePolyline(*g)) poly.Add(P(plane.toWorld(u, w)));
+                            poly.Close();
+                            w = poly.Wire();
+                            return true;
+                        }
+                    }
                     for (size_t i = 0; i < l->entities.size(); ++i) {
                         const eval::EntityGeometry* g = nullptr;
                         for (auto& e : geometry[f.sketch])
@@ -378,6 +874,11 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 ShapeFix_Face fix(mf.Face());
                 fix.Perform();
                 TopoDS_Face face = fix.Face();
+                if (through) {   // sized later, from the modifier's target [MOD-4]
+                    throughFaces.push_back(face);
+                    first = false;
+                    continue;
+                }
                 TopoDS_Shape solid;
                 if (revolve) {
                     bool full = revolveAngle > 2 * std::numbers::pi - 1e-9;
@@ -423,6 +924,29 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                     }
                     result = fuse.Shape();
                 }
+            }
+            if (through && !broken && !throughFaces.empty()) {
+                BRep_Builder bb;
+                TopoDS_Compound faces;
+                bb.MakeCompound(faces);
+                for (auto& fc : throughFaces) bb.Add(faces, fc);
+                Body b;
+                b.layer = f.layer;
+                b.name = f.layer;
+                b.construction = layer->kind == "construction";
+            b.role = layer->role;
+                b.role = layer->role;
+                b.material = layer->material;
+                if (auto m = project.material(layer->material)) b.colour = m->colour;
+                else if (b.construction) b.colour = "#80A0FF";
+                b.features = {f.name};
+                b.through = std::make_shared<Through>();
+                b.through->faces = std::make_shared<TopoDS_Shape>(faces);
+                Eigen::Vector3d d = plane.z * (f.reverse ? -1.0 : 1.0);
+                for (int k = 0; k < 3; ++k) b.through->dir[k] = d[k];
+                b.through->symmetric = f.symmetric;
+                throughBodies.push_back(std::move(b));
+                continue;
             }
             if (broken || first) {
                 if (!broken && first)
@@ -481,6 +1005,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 continue;
             }
             b.construction = layer->kind == "construction";
+            b.role = layer->role;
             b.material = layer->material;
             if (auto m = project.material(layer->material)) b.colour = m->colour;
             else if (b.construction) b.colour = "#80A0FF";
@@ -494,13 +1019,14 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
                 b.bboxMin[0] = x0; b.bboxMin[1] = y0; b.bboxMin[2] = z0;
                 b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
             }
-            if (opt.tessellate) b.mesh = tessellate(solid, opt);
             res.bodies.push_back(std::move(b));
         }
     }
 
+    for (auto& b : throughBodies) res.bodies.push_back(std::move(b));
+
     // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
-    // different instances never fuse here (exposed layers arrive with modifiers).
+    // different instances never fuse unless a layer of this Component merges them.
     for (auto& name : cs.childNames()) {
         eval::ComponentSystem* child = cs.child(name);
         const Instance* decl = comp.instance(name);
@@ -521,6 +1047,13 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
             b.instance = b.instance.empty() ? name : name + "/" + b.instance;
             b.reference = b.reference || (decl && decl->reference);
             try {
+                if (b.through) {
+                    auto t2 = std::make_shared<Through>(*b.through);
+                    t2->faces = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.through->faces, tr, true).Shape());
+                    Eigen::Vector3d d = R * Eigen::Vector3d(b.through->dir[0], b.through->dir[1], b.through->dir[2]);
+                    for (int k = 0; k < 3; ++k) t2->dir[k] = d[k];
+                    b.through = t2;
+                }
                 if (b.shape) {
                     b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
                     Bnd_Box box;
@@ -550,6 +1083,25 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
             res.bodies.push_back(std::move(b));
         }
     }
+
+    applyMerges(project, cs, res);
+    applyModifiers(project, cs, res);
+
+    // At the top of the build, a through operand nothing used is sized from all the
+    // other bodies, so that it can be shown.
+    if (!cs.parent()) {
+        Bnd_Box all;
+        for (auto& b : res.bodies)
+            if (b.shape && !b.through) BRepBndLib::AddOptimal(*b.shape, all, false, false);
+        for (auto& b : res.bodies)
+            if (b.through && !all.IsVoid()) {
+                if (auto s = sizeThrough(*b.through, all)) setShape(b, *s);
+            }
+        std::erase_if(res.bodies, [](const Body& b) { return b.through && !b.shape; });
+    }
+    if (opt.tessellate)
+        for (auto& b : res.bodies)
+            if (b.shape && b.mesh.empty()) b.mesh = tessellate(*b.shape, opt);
     return res;
 }
 

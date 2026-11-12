@@ -202,6 +202,58 @@ private slots:
         QVERIFY2(txt(r).contains("x axes"), r.text.c_str());
     }
 
+    // Milestone 3, the hollow shell: a through cavity cut out of the walls.
+    void hollowShell() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "shell_hollow.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("\"dof\": 4") && txt(r).contains("\"parts\": 1") && txt(r).contains("\"problems\": 0"), r.text.c_str());
+        // Hollow: the middle of the interior is 27 mm from the walls (the floor is 3 mm thick).
+        r = run(ses, "query", "return String(measure(\"box::Shell\", \"cavity_centre\", {layer: \"walls\"}).min_distance);");
+        QCOMPARE(txt(r).left(5), QString("27"));
+        auto box = run(ses, "query", "return get_bounding_box(\"box::Shell\", {layer: \"walls\"}).size.join(\",\");");
+        QCOMPARE(txt(box), QString("120,80,60"));
+        // A thinner wall re-cuts: the cavity follows the offset constraint.
+        r = run(ses, "edit", "add_constraint(\"box::Shell\", equation(\"wall = 2mm\")); return measure(\"box::Shell\", \"cavity_centre\", {layer: \"walls\"}).min_distance;");
+        QVERIFY2(!r.isError && txt(r).startsWith("28"), r.text.c_str());
+    }
+
+    // Milestone 3, shared clearance volumes: a cut into one instance only [MOD-5].
+    void sharedClearanceVolumes() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "clearance.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("\"parts\": 3") && txt(r).contains("\"problems\": 0"), r.text.c_str());
+        r = runFile(ses, "query", "clearance_verify.query.js");
+        QCOMPARE(txt(r), QString("true,0"));
+        // The right plate is untouched: a point at the same place on it is inside metal.
+        r = run(ses, "query", "return String(measure(\"demo::Mount\", \"translate(origin, 95mm, 20mm, 2.5mm)\", {instance: \"right_plate\"}).min_distance);");
+        QCOMPARE(txt(r), QString("0"));
+        // A keep-out volume entered by another part is reported [LAY-5].
+        r = runFile(ses, "edit", "keep_out.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("keep_out_violated") && txt(r).contains("cover/solid") && txt(r).contains("servo/horn_space"), r.text.c_str());
+        // A private layer of a child cannot be cut from above [MOD-8].
+        r = run(ses, "edit", "add_modifier(\"demo::Mount\", \"bad\", \"cut\", \"servo.case\", [\"left_plate.solid\"], \"x\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("private"), r.text.c_str());
+    }
+
+    // Milestone 3: the stack merged into one body [LAY-6].
+    void mergedStack() {
+        script::Session ses(Project::newProject(""), {});
+        runFile(ses, "edit", "founding_cylinder.edit.js");
+        runFile(ses, "edit", "stack_shapes.edit.js");
+        runFile(ses, "edit", "stack.edit.js");
+        auto r = runFile(ses, "edit", "stack_merged.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).startsWith("1,0"), r.text.c_str());
+        // A merge of different materials is rejected.
+        r = run(ses, "edit", "create_material(\"materials::ABS\", \"#303030\", \"ABS\"); set_material(\"shapes::Cone\", \"solid\", \"materials::ABS\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("one material"), r.text.c_str());
+    }
+
     // Mates: each removes exactly its documented DOF [17.5].
     void mateDofCounts() {
         script::Session ses(Project::newProject(""), {});

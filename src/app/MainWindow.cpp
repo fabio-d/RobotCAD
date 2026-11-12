@@ -408,8 +408,12 @@ void MainWindow::refreshOutline() {
     if (!c->layers.empty()) {
         auto* g = group("Layers");
         for (auto& l : c->layers)
-            item(g, l.name, q(l.kind == "material" ? l.material : "construction, " + l.role) + exposed("layer", l.name), l.doc,
+        {
+            std::string merge;
+            for (auto& m : l.merge) merge += (merge.empty() ? "  merges " : ", ") + m;
+            item(g, l.name, q((l.kind == "material" ? l.material : "construction, " + l.role) + merge) + exposed("layer", l.name), l.doc,
                  "layer:" + l.name);
+        }
     }
     if (!c->sketches.empty()) {
         auto* g = group("Sketches");
@@ -448,6 +452,14 @@ void MainWindow::refreshOutline() {
     if (!c->features.empty()) {
         auto* g = group("Features");
         for (auto& f : c->features) item(g, f.name, q(f.type + " of " + f.sketch + " into " + f.layer), f.doc, "");
+    }
+    if (!c->modifiers.empty()) {
+        auto* g = group("Modifiers");
+        for (auto& m : c->modifiers) {
+            std::string t;
+            for (auto& x : m.targets) t += (t.empty() ? "" : ", ") + x;
+            item(g, m.name, q(m.op + " " + m.operand + " from " + t), m.doc, "");
+        }
     }
     if (!c->constraints.empty()) {
         auto* g = group("Constraints");

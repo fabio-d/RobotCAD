@@ -1,0 +1,25 @@
+// DESIGN_DOC 16.3, the shell: the construction-layer pattern for a cavity.
+create_material("materials::plastics::PLA", "#E0C060", "Polylactic acid");
+const S = "box::Shell";
+create_component(S, "Open-top rectangular enclosure. Origin at the centre of the outer bottom face, Z up.");
+declare_dimension(S, "outer_width",  "mm", 120, "Outer size along X");
+declare_dimension(S, "outer_depth",  "mm", 80,  "Outer size along Y");
+declare_dimension(S, "outer_height", "mm", 60,  "Outer size along Z");
+declare_dimension(S, "wall",         "mm", 3,   "Wall and floor thickness");
+declare_layer(S, "walls",  "material", "materials::plastics::PLA", "The enclosure walls and floor");
+declare_layer(S, "cavity", "construction", {role: "operand"}, "Interior volume, used to hollow the block");
+create_sketch(S, "outer_profile", "origin.xy");
+add_sketch_entity(S, "outer_profile", rectangle("outline", {width: 120, height: 80, centre: [0, 0]}));
+add_constraint(S, sketch("outer_profile", coincident("outline.centre", "origin")));
+add_constraint(S, sketch("outer_profile", equation("outline.width = outer_width")));
+add_constraint(S, sketch("outer_profile", equation("outline.height = outer_depth")));
+add_feature(S, extrude("outer_block", {sketch: "outer_profile", distance: "outer_height", layer: "walls"}));
+declare_anchor(S, "floor_plane", "plane", "offset(origin.xy, wall)", "Inner floor surface, normal up");
+create_sketch(S, "inner_profile", "floor_plane");
+add_sketch_entity(S, "inner_profile", rectangle("inner_outline", {width: 114, height: 74, centre: [0, 0]}));
+add_constraint(S, sketch("inner_profile", offset("outer_profile.outline", "inner_outline", "-wall")));
+add_feature(S, extrude("cavity_block", {sketch: "inner_profile", extent: "through", layer: "cavity"}));
+add_modifier(S, "hollow", "cut", "cavity", ["walls"], "Removes the interior");
+declare_anchor(S, "cavity_centre", "point", "translate(origin, 0mm, 0mm, outer_height / 2)", "Middle of the interior");
+const d = check_design(S);
+return {dof: d.design_dof, parts: d.parts, problems: d.problems.length};

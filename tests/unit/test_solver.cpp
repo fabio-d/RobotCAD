@@ -276,10 +276,24 @@ private slots:
         addDimension(p, "a", 10);
         addDimension(p, "b", 20);
         addDimension(p, "c", 5);
-        addConstraint(p, "Main", "", con("total", "equation", {}, "a + b = 100mm"), {});
-        // c - b = 0 moves b (targeted) and therefore a (not targeted, free).
-        auto m = msgOf([&] { addConstraint(p, "Main", "", con("link", "equation", {}, "c * 2 = b"), {}); });
+        addConstraint(p, "Main", "", con("total", "equation", {}, "a + b + c = 100mm"), {});
+        // b = 150 mm cannot hold with a and c where they are: a (free, not targeted) moves.
+        auto m = msgOf([&] { addConstraint(p, "Main", "", con("link", "equation", {}, "b = 150mm"), {}); });
         QVERIFY2(m.startsWith("PROPOSAL") && m.contains("`a` moved"), qPrintable(m));
+    }
+
+    void untargetedDimensionStaysWhenPossible() {
+        Project p = baseProject();
+        addDimension(p, "a", 10);
+        addDimension(p, "b", 20);
+        addDimension(p, "c", 5);
+        addConstraint(p, "Main", "", con("total", "equation", {}, "a + b = 100mm"), {});
+        double a0 = val(p, "a"), b0 = val(p, "b");
+        // c * 2 = b can hold by moving c alone: a stays exactly where it is.
+        addConstraint(p, "Main", "", con("link", "equation", {}, "c * 2 = b"), {});
+        QVERIFY(val(p, "a") == a0);                       // not named by the change: bit for bit
+        QVERIFY(std::fabs(val(p, "b") - b0) < 1e-9);       // named: may be polished by the solve
+        QVERIFY(std::fabs(val(p, "c") - b0 / 2) < 1e-9);
     }
 
     void definitionIsOneWay() {

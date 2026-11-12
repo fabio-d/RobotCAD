@@ -460,10 +460,11 @@ void registerConstraintFunctions(Registry& r) {
            .returns = "{ design_dof, joint_dof, bodies, parts, problems: Problem[], not_checked: string }",
            .summary = "Aggregate soundness report (compile plus lint)",
            .description = "Solves, builds and checks a Component and lists every problem with severity, members, "
-                          "measured values and a hint [CD-*]. In this milestone it covers: solving, redundancy, "
-                          "references, body validity (valid, positive volume), declared checks and DOF. Interference, "
-                          "clearance, keep-outs, containment and floating bodies need instances and come later; the "
-                          "reply says so.",
+                          "measured values and a hint [CD-*]. It covers: solving, redundancy, references, body validity "
+                          "(valid, positive volume), layer merges and modifiers (misses, slivers, gaps, line contact), "
+                          "keep-out volumes (no part from outside the declaring instance may enter one), declared "
+                          "checks and DOF. Interference between parts, clearance, containment and floating bodies come "
+                          "later; the reply says so.",
            .reply = "{ design_dof, joint_dof, bodies: number of bodies, parts: bodies in material layers, problems: "
                     "array of { severity, code, message, members?, hint?, guide? }, not_checked: what this "
                     "report does not cover }.",
@@ -493,11 +494,12 @@ void registerConstraintFunctions(Registry& r) {
                    for (auto& b : built.bodies) parts += b.construction ? 0 : 1;
                    m["bodies"] = int(built.bodies.size());
                    m["parts"] = parts;
+                   for (auto& p : geom::checkKeepOuts(comp, built)) problems.push_back(toVariant(p));
                } catch (const Rejection&) {
                }
                m["problems"] = problems;
-               m["not_checked"] = "interference, clearance, keep-outs, containment and floating bodies (they "
-                                  "come with check_design's later milestones)";
+               m["not_checked"] = "interference between parts, clearance, containment and floating bodies (later "
+                                  "milestones)";
                return reply(ctx, m);
            }});
 }

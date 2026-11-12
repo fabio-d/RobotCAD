@@ -74,7 +74,7 @@ QByteArray renderSketch(const std::vector<eval::EntityGeometry>& entities, const
                 for (size_t i = 0; i + 3 < e.v.size(); i += 2) p.drawLine(map(e.v[i], e.v[i + 1]), map(e.v[i + 2], e.v[i + 3]));
             }
             // direction arrow at the end of open curves
-            if (e.kind != EntityKind::Circle && pts.size() >= 2) {
+            if (e.kind != EntityKind::Circle && e.kind != EntityKind::Rectangle && pts.size() >= 2) {
                 QPointF a = map(pts[pts.size() - 2].first, pts[pts.size() - 2].second), b = map(pts.back().first, pts.back().second);
                 QLineF l(b, a);
                 l.setLength(7);

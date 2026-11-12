@@ -90,6 +90,7 @@ std::vector<std::string> keyPointText(const ComponentSystem& cs, const std::stri
         case EntityKind::Line: out.push_back(g.name + " from " + fmt(g.v[0], g.v[1]) + " to " + fmt(g.v[2], g.v[3])); break;
         case EntityKind::Circle:
         case EntityKind::Arc: out.push_back(g.name + " centre " + fmt(g.v[0], g.v[1])); break;
+        case EntityKind::Rectangle: out.push_back(g.name + " from " + fmt(g.v[0], g.v[1]) + " to " + fmt(g.v[2], g.v[3])); break;
         case EntityKind::Bezier:
             out.push_back(g.name + " from " + fmt(g.v[0], g.v[1]) + " to " + fmt(g.v[g.v.size() - 2], g.v.back()));
             break;
@@ -356,6 +357,7 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
         BuildOptions opt;
         if (bc->branchCount > 1) opt.forcedBranch[con.name] = b;
         opt.alignStartFor = con.name;
+        opt.targets = targets;
         ComponentSystem trial(withIt, after, stored, opt);
         auto r = trial.solve();
         if (r.converged && bc->startBranch) {

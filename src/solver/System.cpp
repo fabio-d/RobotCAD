@@ -243,6 +243,7 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
             auto role = unknowns[size_t(cols[size_t(c)])].role;
             if (role == UnknownRole::Placement) scale[c] = kPlacementScale;
             if (opt.freezeDimensions && role == UnknownRole::Dimension) scale[c] = 0.0;
+            if (!opt.frozen.empty() && opt.frozen[size_t(cols[size_t(c)])]) scale[c] = 0.0;
         }
         Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(J * scale.asDiagonal());
         cod.setThreshold(1e-12);

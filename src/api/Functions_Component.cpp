@@ -406,13 +406,18 @@ void registerComponentFunctions(Registry& r) {
                                                                 "product", false},
                     {"material_or_options", "string | { role: \"operand\" | \"keep_out\" }",
                      "material layers: the material's qualified name; construction layers: { role }", false},
-                    {"doc", "string", "what the layer holds", false}},
+                    {"doc", "string", "what the layer holds", false},
+                    {"options", "{ merge?: string[], requires?: string }",
+                     "merge: instances' exposed layers whose bodies join this layer and fuse with it (\"cyl.solid\")", true}},
            .returns = "{ ok: true }",
            .summary = "Declare a material or construction layer",
            .description = "A layer is a named set of bodies in a Component [LAY-*]. Geometry added to the same layer "
                           "fuses; different layers never fuse. A material layer's bodies are parts made of its "
-                          "material. A construction layer holds operands (for modifiers, milestone 3) or keep-out "
-                          "volumes, and never appears in the product.",
+                          "material. A construction layer holds operands (for modifiers) or keep-out volumes (that "
+                          "must stay empty; check_design tests them), and never appears in the product. Bodies of "
+                          "different instances never fuse on their own, even of one material: list them in `merge` "
+                          "to make one body (same material only; bodies that touch only along a line or point, or "
+                          "nearly touch, are rejected).",
            .reply = "{ ok: true }.",
            .errors = {"duplicate name", "unknown material", "invalid kind or role"},
            .guides = {"layers"},
@@ -447,7 +452,77 @@ void registerComponentFunctions(Registry& r) {
                    if (l.role != "operand" && l.role != "keep_out")
                        throw badArgument(ctx, "a construction layer needs { role: \"operand\" } or { role: \"keep_out\" }");
                } else throw badArgument(ctx, "kind must be \"material\" or \"construction\"");
+               QJSValue more = argObject(ctx, a, 5, "options");
+               l.merge = stringListField(ctx, more, "merge");
+               for (auto& path : l.merge) requireMemberExists(ctx, c, "layer", path);
+               if (auto r2 = field(more, "requires")) l.requires_ = *r2;
                insertSorted(c.layers, l);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "add_modifier",
+           .category = "layers",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "modifier name: what it makes (\"hollow\", \"screw_holes\")", false},
+                    {"op", "\"cut\" | \"intersect\"", "cut removes the operand from the targets; intersect keeps only what is inside it", false},
+                    {"operand", "string", "a layer: own (\"cavity\") or an instance's exposed one (\"servo.screw_clearance\")", false},
+                    {"targets", "string[]", "layers to change: own or instances' exposed ones (\"plate.body\")", false},
+                    {"doc", "string", "what it is for", false},
+                    {"options", "{ requires?: string }", "optional condition", true}},
+           .returns = "{ ok: true }",
+           .summary = "Cut (or intersect) target layers with an operand layer",
+           .description = "Modifiers apply in the order they are added, after this Component's features and layer "
+                          "merges [MOD-3]. The operand is usually a construction layer, often from a child instance "
+                          "(a servo's screw clearance): holes then line up by construction (the \"several outputs\" "
+                          "pattern, guide \"layers\"). The material of what remains does not change [MOD-2]. A "
+                          "target in a child instance changes that instance only; the same Component used elsewhere "
+                          "is untouched [MOD-5]. An operand made with extent \"through\" has no length: the engine "
+                          "sizes it to pass right through the targets [MOD-4]; never make operands longer \"to be "
+                          "safe\". Layers deep in a child must be exposed up to this level [MOD-8].",
+           .reply = "{ ok: true }. The cut is built when the script ends; problems (a cut that misses, a sliver, a "
+                    "kernel failure) are named then.",
+           .errors = {"duplicate name", "unknown or private layer", "invalid op", "missing doc"},
+           .guides = {"layers"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"walls\", \"material\", \"materials::PLA\", \"The block\");\n"
+                    "declare_layer(\"Main\", \"bore\", \"construction\", {role: \"operand\"}, \"Volume of the bore\");\n"
+                    "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+                    "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+                    "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"walls\"}));\n"
+                    "add_sketch_entity(\"Main\", \"base\", circle(\"bore_outline\", {radius: 5}));\n"
+                    "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], extent: \"through\", layer: \"bore\"}));",
+           .example = "add_modifier(\"Main\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The through hole\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               std::string op = argString(ctx, a, 2, "op");
+               std::string operand = argString(ctx, a, 3, "operand");
+               if (a.size() < 5 || !isArrayLike(a[4])) throw badArgument(ctx, "targets must be an array of layer names");
+               std::vector<std::string> targets;
+               for (quint32 i = 0; i < quint32(a[4].property("length").toInt()); ++i)
+                   targets.push_back(a[4].property(i).toString().toStdString());
+               std::string doc = argString(ctx, a, 5, "doc");
+               QJSValue opts = argObject(ctx, a, 6, "options");
+               Component& c = ctx.editComponent(comp);
+               requireIdentifier(ctx, name, "a modifier");
+               requireUnique(ctx, c.modifiers, name, "modifier", comp);
+               requireDoc(ctx, doc, "a modifier");
+               if (op != "cut" && op != "intersect") throw badArgument(ctx, "op must be \"cut\" or \"intersect\"");
+               if (targets.empty()) throw badArgument(ctx, "a modifier needs at least one target layer");
+               requireMemberExists(ctx, c, "layer", operand);
+               for (auto& t : targets) {
+                   requireMemberExists(ctx, c, "layer", t);
+                   if (t == operand) throw badArgument(ctx, "the operand cannot also be a target");
+               }
+               Modifier m;
+               m.name = name;
+               m.op = op;
+               m.operand = operand;
+               m.targets = targets;
+               m.doc = doc;
+               m.requires_ = field(opts, "requires").value_or("");
+               c.modifiers.push_back(m);
                return reply(ctx, {{"ok", true}});
            }});
 
@@ -675,7 +750,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, constraint or check", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint or check", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused while anything refers to it)",
@@ -722,6 +797,7 @@ void registerComponentFunctions(Registry& r) {
                else if (kind == "sketch") done = eraseNamed(c.sketches);
                else if (kind == "feature") done = eraseNamed(c.features);
                else if (kind == "check") done = eraseNamed(c.checks);
+               else if (kind == "modifier") done = eraseNamed(c.modifiers);
                else if (kind == "instance") {
                    done = eraseNamed(c.instances);
                    // Its stored placement and values go with it.
@@ -753,7 +829,8 @@ void registerComponentFunctions(Registry& r) {
                     "default, doc, exposed_as?), anchors[] (name, type, definition, doc), layers[] (name, kind, "
                     "material or role, doc), sketches[] (name, plane, entities[] (name, kind, construction?, doc?), "
                     "constraints[] (name, type, refs, value?)), features[] (name, type, sketch, profile, distance, "
-                    "layer), instances[] (name, component, doc, reference?, bind?, exposes: { dimensions, anchors, "
+                    "layer), modifiers[] (name, op, operand, targets, doc; in order), instances[] (name, component, doc, "
+                    "reference?, bind?, exposes: { dimensions, anchors, "
                     "layers }, members? with show_hidden), constraints[] (equations and mates), checks[] (name, "
                     "expression, doc), exposures[] (kind, member, as) }.",
            .errors = {"unknown Component"},
@@ -800,6 +877,7 @@ void registerComponentFunctions(Registry& r) {
                    m["kind"] = QString::fromStdString(l.kind);
                    if (!l.material.empty()) m["material"] = QString::fromStdString(l.material);
                    if (!l.role.empty()) m["role"] = QString::fromStdString(l.role);
+                   if (!l.merge.empty()) m["merge"] = toVariant(l.merge);
                    layers.push_back(m);
                }
                auto conMap = [](const Constraint& k) {
@@ -867,6 +945,14 @@ void registerComponentFunctions(Registry& r) {
                    }
                    insts.push_back(m);
                }
+               QVariantList mods;
+               for (auto& md : c.modifiers) {
+                   auto m = memberMap(md);
+                   m["op"] = QString::fromStdString(md.op);
+                   m["operand"] = QString::fromStdString(md.operand);
+                   m["targets"] = toVariant(md.targets);
+                   mods.push_back(m);
+               }
                for (auto& k : c.constraints) cons.push_back(conMap(k));
                for (auto& ch : c.checks) {
                    auto m = memberMap(ch);
@@ -884,6 +970,7 @@ void registerComponentFunctions(Registry& r) {
                out["sketches"] = sketches;
                out["instances"] = insts;
                out["features"] = features;
+               out["modifiers"] = mods;
                out["constraints"] = cons;
                out["checks"] = checks;
                out["exposures"] = exps;

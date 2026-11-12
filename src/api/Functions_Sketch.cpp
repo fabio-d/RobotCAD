@@ -45,8 +45,8 @@ Impl entityBuilder(const std::string& kind) {
 
 SketchEntity entityFrom(script::CallContext& ctx, const QJSValue& o) {
     if (!o.isObject() || !field(o, "entity"))
-        throw badArgument(ctx, "expected a sketch entity built with point(), line(), circle(), arc(), bezier() or "
-                               "expression_curve()");
+        throw badArgument(ctx, "expected a sketch entity built with point(), line(), rectangle(), circle(), arc(), "
+                               "bezier() or expression_curve()");
     SketchEntity e;
     std::string kind = *field(o, "entity");
     e.name = field(o, "name").value_or("");
@@ -68,6 +68,16 @@ SketchEntity entityFrom(script::CallContext& ctx, const QJSValue& o) {
         e.kind = EntityKind::Circle;
         auto c = point2(ctx, o.property("centre"), "centre", {0, 0});
         e.start = {c[0], c[1], numberOr(ctx, o, "radius", "mm", 10)};
+    } else if (kind == "rectangle") {
+        e.kind = EntityKind::Rectangle;
+        double w = numberOr(ctx, o, "width", "mm", 20), h = numberOr(ctx, o, "height", "mm", 10);
+        std::vector<double> c = point2(ctx, o.property("centre"), "centre", {w / 2, h / 2});
+        if (!o.property("corner").isUndefined()) {
+            auto k = point2(ctx, o.property("corner"), "corner", {0, 0});
+            c = {k[0] + w / 2, k[1] + h / 2};
+        }
+        if (!(w > 0) || !(h > 0)) throw badArgument(ctx, "a rectangle's width and height must be positive");
+        e.start = {c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2};
     } else if (kind == "arc") {
         e.kind = EntityKind::Arc;
         auto c = point2(ctx, o.property("centre"), "centre", {0, 0});
@@ -169,6 +179,21 @@ void registerSketchFunctions(Registry& r) {
            .reply = kEntityReply, .errors = {}, .guides = {"sketches"},
            .example = "return line(\"base_edge\", {from: [0, 0], to: [40, 0]});",
            .impl = entityBuilder("line")});
+    r.add({.name = "rectangle", .category = "sketches", .readOnly = true,
+           .args = {{"name", "string", "entity name", false},
+                    {"options", "{ width?: number, height?: number, centre?: [x, y], corner?: [x, y], construction?: boolean, doc?: string }",
+                     "start geometry (mm): size (default 20 x 10) and the centre or the bottom-left corner", true}},
+           .returns = "EntityDescription",
+           .summary = "Describe an axis-aligned rectangle (one closed loop)",
+           .description = "A rectangle whose sides follow the sketch axes; 4 DOF (its corners). Members: width, "
+                          "height, centre, the corners bottom_left, bottom_right, top_left, top_right, and the "
+                          "sides bottom, right, top, left (lines, counter-clockwise, usable wherever a line is). "
+                          "It is one closed loop by itself. offset(a, b, d) between two rectangles makes b the "
+                          "rectangle a grown by d on every side (negative shrinks). For a rotated rectangle use "
+                          "four lines.",
+           .reply = kEntityReply, .errors = {}, .guides = {"sketches"},
+           .example = "return rectangle(\"outline\", {width: 120, height: 80, centre: [0, 0]});",
+           .impl = entityBuilder("rectangle")});
     r.add({.name = "circle", .category = "sketches", .readOnly = true,
            .args = {{"name", "string", "entity name", false},
                     {"options", "{ centre?: [x, y], radius?: number, construction?: boolean, doc?: string }",

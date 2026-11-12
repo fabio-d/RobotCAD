@@ -25,7 +25,16 @@ struct Mesh {
     bool empty() const { return indices.empty(); }
 };
 
+// [MOD-4] A "through" operand: a profile and a direction, no length. The
+// engine sizes it from the target when a modifier uses it.
+struct Through {
+    std::shared_ptr<TopoDS_Shape> faces;     // the profile faces, in the frame of the Component holding the body
+    double dir[3] = {0, 0, 1};               // unit extrusion direction
+    bool symmetric = false;                  // through in both directions
+};
+
 struct Body {
+    std::shared_ptr<Through> through;        // set for a through operand not yet sized (no shape)
     std::string instance;                    // instance path below the built Component ("" for its own bodies)
     bool reference = false;                  // [INS-4] from a reference instance: ghosted, not product
     std::string layer;
@@ -33,6 +42,7 @@ struct Body {
     std::string material;                    // qualified name; empty for construction
     std::string colour = "#B0B0B0";
     bool construction = false;
+    std::string role;                        // construction: operand | keep_out
     std::vector<std::string> features;       // features that contributed
     Mesh mesh;
     double bboxMin[3] = {0, 0, 0}, bboxMax[3] = {0, 0, 0};
@@ -54,5 +64,9 @@ struct BuildOptions {
 inline constexpr double kMinFeatureSize = 0.01;   // mm
 
 BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt = {});
+
+// [LAY-5] Keep-out volumes must stay empty: material parts from outside the instance
+// that declares a keep-out must not enter it.
+std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built);
 
 } // namespace rc::geom
