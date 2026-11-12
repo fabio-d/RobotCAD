@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <cstdio>
+#include <cmath>
 #include "script/Sandbox.h"
 
 #include "api/Convert.h"
@@ -283,11 +286,43 @@ if (!Array.prototype.flatMap) Object.defineProperty(Array.prototype, "flatMap", 
 }});
 )JS";
 
+namespace {
+// Replies show numbers to 12 significant digits, and values within 1e-9 of zero as 0,
+// so that floating-point noise (4.4e-16, 10.000000000000005) does not hide the value.
+// Scripts themselves always see full precision.
+QJsonValue tidyNumbers(const QJsonValue& v) {
+    if (v.isDouble()) {
+        double x = v.toDouble();
+        if (std::fabs(x) < 1e-9) return 0.0;
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%.12g", x);
+        return std::strtod(buf, nullptr);
+    }
+    if (v.isArray()) {
+        QJsonArray a;
+        for (const auto& e : v.toArray()) a.append(tidyNumbers(e));
+        return a;
+    }
+    if (v.isObject()) {
+        QJsonObject o;
+        auto in = v.toObject();
+        for (auto it = in.begin(); it != in.end(); ++it) o.insert(it.key(), tidyNumbers(it.value()));
+        return o;
+    }
+    return v;
+}
+} // namespace
+
 std::string jsonOf(const QJSValue& v) {
     if (v.isUndefined()) return "";
     if (v.isString()) return v.toString().toStdString();
     QVariant var = v.toVariant();
-    QJsonValue j = QJsonValue::fromVariant(var);
+    QJsonValue j = tidyNumbers(QJsonValue::fromVariant(var));
+    if (j.isDouble()) {
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%.12g", j.toDouble());
+        return buf;
+    }
     if (j.isObject()) return QJsonDocument(j.toObject()).toJson(QJsonDocument::Indented).toStdString();
     if (j.isArray()) return QJsonDocument(j.toArray()).toJson(QJsonDocument::Indented).toStdString();
     return v.toString().toStdString();

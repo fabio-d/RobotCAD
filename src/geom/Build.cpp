@@ -49,6 +49,7 @@
 #include <gp_Vec.hxx>
 
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <numbers>
 
@@ -287,8 +288,9 @@ std::optional<TopoDS_Shape> sizeThrough(const Through& t, const Bnd_Box& target)
         dmin = std::min(dmin, s);
         dmax = std::max(dmax, s);
     }
-    double size = gp_Pnt(x0, y0, z0).Distance(gp_Pnt(x1, y1, z1));
-    double margin = std::max(1.0, 0.05 * size);
+    // It ends 1 mm beyond the target's far side: far above the kernel's fuzzy
+    // tolerance, so no face of the operand lies on a face of the target [KRN-3].
+    const double margin = 1.0;
     double from = t.symmetric ? std::min(0.0, dmin) - margin : 0.0;
     double to = dmax + margin;
     if (to <= from + kMinFeatureSize) return std::nullopt;
@@ -536,6 +538,13 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         break;
                     }
                     bb.Add(tool, *sized);
+                    // Shown (and measured) at the size it was used at; the recipe stays for other targets.
+                    Body& keep = res.bodies[i];
+                    keep.shape = std::make_shared<TopoDS_Shape>(*sized);
+                    keep.mesh = Mesh{};
+                    Bnd_Box kb;
+                    BRepBndLib::AddOptimal(*sized, kb, false, false);
+                    if (!kb.IsVoid()) kb.Get(keep.bboxMin[0], keep.bboxMin[1], keep.bboxMin[2], keep.bboxMax[0], keep.bboxMax[1], keep.bboxMax[2]);
                 } else if (ob.shape) bb.Add(tool, *ob.shape);
             }
             if (!ok) continue;
@@ -650,10 +659,14 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
                 Problem p;
                 p.code = "keep_out_violated";
                 p.component = component;
+                auto num = [](double v) {
+                    char buf[40];
+                    std::snprintf(buf, sizeof buf, "%.10g", std::fabs(v) < 1e-9 ? 0.0 : v);
+                    return std::string(buf);
+                };
                 p.message = "part `" + bodyKey(m) + "` enters the keep-out `" + bodyKey(k) + "`; the overlap spans " +
-                            expr::formatNumber(x1 - x0) + " x " + expr::formatNumber(y1 - y0) + " x " +
-                            expr::formatNumber(z1 - z0) + " mm, from (" + expr::formatNumber(x0) + ", " +
-                            expr::formatNumber(y0) + ", " + expr::formatNumber(z0) + ")";
+                            num(x1 - x0) + " x " + num(y1 - y0) + " x " + num(z1 - z0) + " mm, from (" + num(x0) + ", " +
+                            num(y0) + ", " + num(z0) + ")";
                 p.hint = "move the part, or cut it with the keep-out volume if that is the intent";
                 p.guide = "layers";
                 p.members = {bodyKey(m), bodyKey(k)};
@@ -1094,7 +1107,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
         for (auto& b : res.bodies)
             if (b.shape && !b.through) BRepBndLib::AddOptimal(*b.shape, all, false, false);
         for (auto& b : res.bodies)
-            if (b.through && !all.IsVoid()) {
+            if (b.through && !b.shape && !all.IsVoid()) {
                 if (auto s = sizeThrough(*b.through, all)) setShape(b, *s);
             }
         std::erase_if(res.bodies, [](const Body& b) { return b.through && !b.shape; });

@@ -7,6 +7,8 @@ Building a Component from sketch to body: sketches, entities, profiles, extrude.
 3. create_material(...) once per material, and declare_layer(component, "solid", "material", "materials::PLA", doc).
 4. create_sketch(component, "profile", "origin.xy").
 5. add_sketch_entity(...) with point(), line(), rectangle(), circle(), arc(), bezier(), expression_curve().
+   Equations in a sketch may use the sketch's entities, the Component's dimensions and its parameters
+   (`outline.width = length` in a template Component).
    A rectangle is axis-aligned in the sketch and is one closed loop: members width, height, centre, corners
    (bottom_left, ...) and sides (bottom, right, top, left: lines). offset(outer, inner, "-wall") shrinks it on every side. Start near the intended shape: the solver goes to the nearest solution.
 6. Constrain the sketch until its geometry has no freedom you did not intend (get_dof_report). Finish the sketch before step 7.

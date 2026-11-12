@@ -345,7 +345,8 @@ void registerConstraintFunctions(Registry& r) {
                "affinity [AMB-*]. If the solve moves a free dimension that this constraint does not mention, or "
                "mirrors a loop, that also needs confirmation [AMB-6]. The chosen branch is kept by the stored "
                "values, not by a hidden constraint.",
-           .reply = "{ removed: DOF removed, design_dof: design DOF of the Component afterwards, free: up to 3 "
+           .reply = "{ name: the constraint's name (generated from its type and references unless given), removed: DOF "
+                    "removed, design_dof: design DOF of the Component afterwards, free: up to 3 "
                     "descriptions of the remaining freedom (by primitive path), flags: notices such as \"count "
                     "unreliable here\", chosen: the candidate applied }.",
            .errors = {"redundant: \"removes k of n; m already fixed by X\"", "conflicting with named constraints",

@@ -66,7 +66,8 @@ std::optional<Camera> standardCamera(const std::string& view) {
     else if (view == "front") { c.forward = Eigen::Vector3d(0, 1, 0); c.up = z; }
     else if (view == "back") { c.forward = Eigen::Vector3d(0, -1, 0); c.up = z; }
     else if (view == "top") { c.forward = Eigen::Vector3d(0, 0, -1); c.up = Eigen::Vector3d::UnitY(); }
-    else if (view == "bottom") { c.forward = Eigen::Vector3d(0, 0, 1); c.up = Eigen::Vector3d::UnitY(); }
+    // From below as if the object were tipped towards you: X stays to the right, Y points down.
+    else if (view == "bottom") { c.forward = Eigen::Vector3d(0, 0, 1); c.up = -Eigen::Vector3d::UnitY(); }
     else if (view == "left") { c.forward = Eigen::Vector3d(1, 0, 0); c.up = z; }
     else if (view == "right") { c.forward = Eigen::Vector3d(-1, 0, 0); c.up = z; }
     else return std::nullopt;

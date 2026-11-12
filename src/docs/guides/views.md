@@ -13,10 +13,23 @@ Operands are anchors (`"cyl.top_frame"`, `"tip_point"`, `"origin.xy"`) or bodies
 - There is no mass, volume or centre of mass.
 
 ## get_bounding_box(C, {instance?, layer?})
-The tight box in C's frame: min, max and size, in mm.
+The tight box in C's frame: min, max and size, in mm. Parts only by default: ghosted operands, keep-outs and reference
+instances count only when you name their layer or pass include_construction: true. A child's layer is
+{instance: "box_a", layer: "walls"} or {layer: "box_a/walls"}.
+
+## Probing holes and walls
+There is no volume and no face query, but a point tells a lot: measure(C, point, {instance: "box_a"}) gives 0 and
+`inside: true` when the point is inside the material, and otherwise the distance to the nearest surface. A point
+on a hole's axis at mid-thickness of a plate gives the hole's radius; a point in the middle of a cavity gives the
+distance to the nearest wall. Write the point as an anchor expression, e.g. "translate(origin, 12mm, 0mm, 1mm)".
 
 ## render_view(C, options)
-- `views: ["iso", "front", "top"]` gives one tiled image. The views are iso, front, back, top, bottom, left and right.
+- `views: ["iso", "front", "top"]` gives one tiled image. Each standard view, as seen on the image:
+  - front: looking along +Y; X to the right, Z up. back: looking along -Y; X to the left, Z up.
+  - top: looking down -Z; X to the right, Y up. bottom: looking up +Z, as if the object were tipped towards you;
+    X to the right, Y down.
+  - left: looking along +X; Y to the left, Z up. right: looking along -X; Y to the right, Z up.
+  - iso: from the +X, -Y, +Z side; Z up.
 - `cameras: [{anchor: "camera.frame", fov: 60}]` puts the eye at a frame, looking along its +z with +y up.
 - `items: {"cyl": {colour: "#FF0000"}, "cone": {style: "contour"}, "lid": {hidden: true}}`. An item is an instance
   path, a layer of C, or "instance/layer". Other keys: transparency 0..1, highlight, occlude: false (draw on top).

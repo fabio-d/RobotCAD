@@ -108,6 +108,20 @@ double System::conditioning(const std::vector<double>& x, const std::vector<int>
     Eigen::MatrixXd J;
     evaluate(x, blockIds, r, &J);
     if (J.rows() == 0 || J.cols() == 0) return 1.0;
+    // Equilibrate first. Instance placements mix units: a rotation moves points by
+    // their lever arm in mm (an instance 120 mm away turns 120 times faster than one
+    // at the origin). Their columns are scaled to unit length, so that a far instance
+    // does not look like near-dependence. Lengths (dimensions, sketch geometry) are
+    // all mm and keep their scale: a tiny column there is the near-tangency we look for.
+    for (Eigen::Index j = 0; j < J.cols(); ++j)
+        if (unknowns[size_t(j)].role == UnknownRole::Placement) {
+            double n = J.col(j).norm();
+            if (n > 1e-300) J.col(j) /= n;
+        }
+    for (Eigen::Index i = 0; i < J.rows(); ++i) {
+        double n = J.row(i).norm();
+        if (n > 1e-300) J.row(i) /= n;
+    }
     Eigen::JacobiSVD<Eigen::MatrixXd> svd(J);
     auto sv = svd.singularValues();
     double tol = rankTolerance(sv);

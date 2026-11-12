@@ -226,6 +226,12 @@ private slots:
         QVERIFY2(txt(r).contains("\"parts\": 3") && txt(r).contains("\"problems\": 0"), r.text.c_str());
         r = runFile(ses, "query", "clearance_verify.query.js");
         QCOMPARE(txt(r), QString("true,0"));
+        // A rigid assembly with instances far apart is not "near a special configuration".
+        r = run(ses, "query", "return get_dof_report(\"demo::Mount\").unreliable === undefined;");
+        QCOMPARE(txt(r), QString("true"));
+        // Bounding boxes count parts only; a child's layer can be written instance/layer.
+        r = run(ses, "query", "return get_bounding_box(\"demo::Mount\", {instance: \"servo\"}).size.join(\",\") + \";\" + get_bounding_box(\"demo::Mount\", {layer: \"servo/screw_clearance\"}).min[2];");
+        QCOMPARE(txt(r), QString("40,20,20;-1"));
         // The right plate is untouched: a point at the same place on it is inside metal.
         r = run(ses, "query", "return String(measure(\"demo::Mount\", \"translate(origin, 95mm, 20mm, 2.5mm)\", {instance: \"right_plate\"}).min_distance);");
         QCOMPARE(txt(r), QString("0"));

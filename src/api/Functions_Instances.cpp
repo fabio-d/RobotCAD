@@ -517,11 +517,14 @@ void registerInstanceFunctions(Registry& r) {
            .category = "views",
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
-                    {"options", "{ instance?: string, layer?: string, pose?: string }",
-                     "limit to an instance (path) and/or a layer; poses arrive in milestone 5", true}},
+                    {"options", "{ instance?: string, layer?: string, include_construction?: boolean, pose?: string }",
+                     "limit to an instance (path) and/or a layer (own, or \"instance/layer\"); construction and reference "
+                     "bodies count only when their layer is named or include_construction is true; poses arrive in milestone 5", true}},
            .returns = "{ min: number[3], max: number[3], size: number[3] }",
            .summary = "Axis-aligned bounding box in the Component's frame",
-           .description = "The tight box around the selected bodies, in mm, in the Component's frame [ME-3].",
+           .description = "The tight box around the selected bodies, in mm, in the Component's frame [ME-3]. By default "
+                          "only parts count (material layers of the product), not ghosted operands, keep-outs or "
+                          "reference instances.",
            .reply = "{ min, max, size: [x, y, z] in mm }.",
            .errors = {"no body matches", "nothing built"},
            .guides = {"views"},
@@ -536,6 +539,12 @@ void registerInstanceFunctions(Registry& r) {
                QJSValue opts = argObject(ctx, a, 1, "options");
                if (field(opts, "pose")) throw reject("not_implemented", "get_bounding_box: poses arrive with joints in milestone 5", {}, "views");
                std::string inst = field(opts, "instance").value_or(""), layer = field(opts, "layer").value_or("");
+               // "instance/layer" in `layer`, as render_view's items write it.
+               if (auto sl = layer.rfind('/'); sl != std::string::npos && inst.empty()) {
+                   inst = layer.substr(0, sl);
+                   layer = layer.substr(sl + 1);
+               }
+               bool construction = boolField(opts, "include_construction");
                eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
                geom::BuildOptions bo;
                bo.tessellate = false;
@@ -546,11 +555,20 @@ void registerInstanceFunctions(Registry& r) {
                    if (!inst.empty() && b.instance != inst && b.instance.rfind(inst + "/", 0) != 0) continue;
                    if (!layer.empty() && b.layer != layer) continue;
                    if (inst.empty() && !layer.empty() && !b.instance.empty()) continue;
+                   // Parts only, unless a construction layer is named or asked for: the ghosted
+                   // operands and keep-outs are not part of the object's size.
+                   if ((b.construction || b.reference) && layer.empty() && !construction) continue;
                    lo = lo.cwiseMin(Eigen::Vector3d(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2]));
                    hi = hi.cwiseMax(Eigen::Vector3d(b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]));
                    ++n;
                }
-               if (n == 0) throw reject("unknown_item", "get_bounding_box: no body matches in " + q(comp), {}, "views");
+               if (n == 0) {
+                   std::string list;
+                   for (auto& b : built.bodies) list += (list.empty() ? "" : ", ") + q(bodyKey(b));
+                   throw reject("unknown_item", "get_bounding_box: no body matches in " + q(comp) + "; the bodies are " +
+                                                    (list.empty() ? std::string("none") : list),
+                                "select with {instance: \"box_a\"}, {layer: \"walls\"}, both, or {layer: \"box_a/walls\"}", "views");
+               }
                return reply(ctx, {{"min", vec(lo)}, {"max", vec(hi)}, {"size", vec(hi - lo)}});
            }});
 
@@ -563,7 +581,8 @@ void registerInstanceFunctions(Registry& r) {
                      "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], section?: string }",
-                     "views: iso, front, back, top, bottom, left, right (default iso); several give one tiled image", true}},
+                     "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
+                     "orientation, e.g. bottom keeps X to the right); several give one tiled image", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
            .description = "Draws the Component with its instances [RV-*]. Several cameras in one call are tiled into "

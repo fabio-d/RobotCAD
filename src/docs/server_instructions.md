@@ -39,8 +39,9 @@ degrees of freedom changed as you expected (get_dof_report), measure what you ju
 placed (measure, get_resolved_values, list_anchors), run check_design, then render
 and look (render_view or render_sketch, then attach). Trust numbers over pictures.
 
-HOW TO WORK. At the start, read get_project_notes() and the outline (get_outline)
-of the Components involved. Then: explore, plan, edit in small scripts, verify,
+HOW TO WORK. At the start, read get_project_notes(), list_elements() and the outline
+(get_outline) of the Components involved. A new project already holds an empty
+Component `Main`: use it, do not create it. Then: explore, plan, edit in small scripts, verify,
 render, report. Use `query` scripts to inspect and `edit` scripts to change. An
 edit script is one transaction: it applies completely or not at all, and becomes
 one revision. Prefer several small edits; a failure rolls back the whole script.

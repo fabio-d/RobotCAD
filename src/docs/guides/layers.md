@@ -41,8 +41,11 @@ touch are still two parts. To make one body, the parent declares a layer that co
 
 ## Through extent
 An operand extruded with `extent: "through"` has a profile and a direction but no length: the engine sizes it to pass
-right through the targets of the modifier that uses it (forward along the sketch normal; `reverse: true` goes the other
-way, `symmetric: true` both ways). Never make operands "a bit longer to be safe": use through.
+right through the targets of the modifier that uses it. It starts at its sketch plane and goes forward along the
+sketch normal (`reverse: true`: the other way; `symmetric: true`: both ways), and ends 1 mm beyond the target's far
+side, so that no face of it lies on a face of the target. Put the sketch where the hole starts, e.g. a part's base
+plane with `reverse: true` for screw holes going down into what it stands on. It is drawn at the size it was used
+at. Never make operands "a bit longer to be safe": use through.
 
 ## Several outputs from one Component
 A through-hole shape used for subtraction belongs to the Component that owns the hole's position, as a construction
