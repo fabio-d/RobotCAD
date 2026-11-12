@@ -1,0 +1,209 @@
+// The design model: plain, explicit data [PRI-6]. No executable code, no
+// generated identifiers [XML-1]; everything is identified by name.
+//
+// Values are stored in internal units (mm, rad) where they are numbers, and as
+// expression text where they are expressions [XML-4].
+#pragma once
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace rc {
+
+// ---------------------------------------------------------------------------
+// Members of a Component
+// ---------------------------------------------------------------------------
+
+struct MemberBase {
+    std::string name;
+    std::string doc;
+    std::string requires_;           // `requires` condition over parameters [PAR-3]; empty = always
+    std::vector<std::string> notes;  // free text, searchable [NAME-4]
+};
+
+// [PAR-1] A template value bound at instantiation. Flows down.
+struct Parameter : MemberBase {
+    std::string type = "number";     // number | boolean | enum | enum_set
+    std::string unit;                // number only
+    std::vector<std::string> values; // enum, enum_set: allowed values
+    std::string defaultText;         // number/boolean: expression; enum: a value; enum_set: comma list
+};
+
+// [DIM-1] A continuous value with a unit, found by solving.
+struct Dimension : MemberBase {
+    std::string unit = "mm";
+    double defaultValue = 0.0;       // internal units (mm, rad)
+};
+
+enum class EntityKind { Point, Line, Circle, Arc, Bezier, ExpressionCurve };
+const char* entityKindName(EntityKind k);
+std::optional<EntityKind> entityKindFromName(const std::string& s);
+
+// [SK-2] A sketch entity. `start` holds the starting geometry (sketch coordinates,
+// internal units); the solver moves from there. Layouts:
+//   Point  [x, y]            Line [x1, y1, x2, y2]      Circle [cx, cy, r]
+//   Arc    [cx, cy, r, a0, a1] (counter-clockwise from a0 to a1)
+//   Bezier [x0, y0, x1, y1, ...] control points, degree = count - 1
+//   ExpressionCurve: no unknowns; x(t), y(t) over [t0, t1]
+struct SketchEntity : MemberBase {
+    EntityKind kind = EntityKind::Point;
+    std::vector<double> start;
+    bool construction = false;        // construction geometry is never part of a profile
+    std::string xExpr, yExpr;         // ExpressionCurve
+    std::string tFrom = "0", tTo = "1";
+    std::string tolerance = "0.01mm";
+};
+
+// A constraint. `type` is one of the sketch constraint types or "equation".
+// `refs` name entities or points; `value` is an expression (distance, angle,
+// radius, offset) or the equation text.
+struct Constraint : MemberBase {
+    std::string type;
+    std::vector<std::string> refs;
+    std::string value;
+};
+
+struct Sketch : MemberBase {
+    std::string plane = "origin.xy";  // a plane anchor [SK-1]
+    std::vector<SketchEntity> entities;   // kept sorted by name
+    std::vector<Constraint> constraints;  // in order of addition
+    const SketchEntity* entity(const std::string& n) const;
+    SketchEntity* entity(const std::string& n);
+};
+
+// [FT-*] A feature. Milestone 1 implements extrude.
+struct Feature : MemberBase {
+    std::string type = "extrude";
+    std::string sketch;
+    std::vector<std::string> profile;  // loops used, each named by one of its entities [SK-5]
+    std::string distance;              // expression
+    bool symmetric = false;
+    bool reverse = false;
+    std::string extent = "distance";   // distance | through
+    std::string layer;
+};
+
+// [LAY-*]
+struct Layer : MemberBase {
+    std::string kind = "material";     // material | construction
+    std::string material;              // qualified name of a material element
+    std::string role;                  // construction: operand | keep_out
+};
+
+// [ANC-*] An anchor. The definition is text in the anchor vocabulary (guide "anchors").
+struct Anchor : MemberBase {
+    std::string type = "frame";        // point | axis | plane | frame | curve | surface
+    std::string definition;
+};
+
+// [CHK-1] A declared check.
+struct Check : MemberBase {
+    std::string expression;
+};
+
+// [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
+struct Exposure {
+    std::string kind;                  // dimension | anchor | layer | joint
+    std::string member;                // path of the member inside this Component
+    std::string as;                    // public name
+    std::string requires_;
+};
+
+// ---------------------------------------------------------------------------
+// Elements
+// ---------------------------------------------------------------------------
+
+struct Component {
+    std::string qualifiedName;
+    std::string doc;
+    std::vector<std::string> notes;
+    std::vector<Parameter> parameters;     // sorted by name
+    std::vector<Dimension> dimensions;     // sorted by name
+    std::vector<Anchor> anchors;           // sorted by name
+    std::vector<Layer> layers;             // sorted by name
+    std::vector<Sketch> sketches;          // sorted by name
+    std::vector<Feature> features;         // in order
+    std::vector<Constraint> constraints;   // Component-level (equations), in order
+    std::vector<Check> checks;             // sorted by name
+    std::vector<Exposure> exposures;       // sorted by public name
+
+    bool isTemplate() const { return !parameters.empty(); }
+    std::string shortName() const;
+
+    const Parameter* parameter(const std::string& n) const;
+    const Dimension* dimension(const std::string& n) const;
+    Dimension* dimension(const std::string& n);
+    const Anchor* anchor(const std::string& n) const;
+    const Layer* layer(const std::string& n) const;
+    const Sketch* sketch(const std::string& n) const;
+    Sketch* sketch(const std::string& n);
+    const Feature* feature(const std::string& n) const;
+    const Check* check(const std::string& n) const;
+
+    // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
+    std::vector<std::string> kindsOf(const std::string& n) const;
+    void sortMembers();
+};
+
+// [LAY-4a] A material: a name and a colour, nothing else.
+struct Material {
+    std::string qualifiedName;
+    std::string colour = "#B0B0B0";
+    std::string doc;
+    std::vector<std::string> notes;
+};
+
+// [PRJ-3] Resolved values of one Component, by unknown path, internal units.
+struct ResolvedValues {
+    std::map<std::string, double> values;
+    bool operator==(const ResolvedValues&) const = default;
+};
+
+struct LibraryRef {
+    std::string path;     // may contain $HOME and $ROBOTCAD_INSTALL [LIB-1]
+    std::string prefix;   // namespace prefix [LIB-4]
+};
+
+struct ProjectSettings {
+    std::vector<std::string> notes;
+    std::vector<LibraryRef> libraries;
+};
+
+// The whole project in memory. Copying is cheap: elements are shared and
+// immutable; an edit replaces the element it changes (copy on write).
+class Project {
+public:
+    std::string root;                 // directory on disk (may be empty for a scratch project)
+    ProjectSettings settings;
+    std::map<std::string, std::shared_ptr<const Component>> components;
+    std::map<std::string, std::shared_ptr<const Material>> materials;
+    std::map<std::string, std::shared_ptr<const ResolvedValues>> resolved; // by Component
+    std::vector<std::string> folders;          // explicit (possibly empty) folders
+    std::vector<std::string> unknownFiles;     // adopted unknown files, relative paths [GIT-3]
+
+    const Component* component(const std::string& qn) const;
+    const Material* material(const std::string& qn) const;
+    const ResolvedValues& resolvedFor(const std::string& qn) const;
+
+    // Copy-on-write access: replaces the shared element with a private copy.
+    Component& editComponent(const std::string& qn);
+    Material& editMaterial(const std::string& qn);
+    ResolvedValues& editResolved(const std::string& qn);
+
+    bool elementExists(const std::string& qn) const;
+    std::vector<std::string> elementNames() const;   // components and materials
+    std::string elementType(const std::string& qn) const; // "component", "material" or ""
+
+    static Project newProject(const std::string& root); // [PRJ-5] one empty Component "Main"
+};
+
+// Qualified names [XML-1]: "folder::sub::Name".
+bool isValidIdentifier(const std::string& s);
+bool isValidQualifiedName(const std::string& s);
+std::string folderOf(const std::string& qn);   // "a::b" for "a::b::C"
+std::string leafOf(const std::string& qn);     // "C"
+
+} // namespace rc

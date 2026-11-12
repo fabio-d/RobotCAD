@@ -1,0 +1,768 @@
+#include "io/ProjectIO.h"
+
+#include "expr/Ast.h"
+#include "expr/Units.h"
+
+#include <QColor>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
+
+#include <algorithm>
+#include <set>
+#include <sstream>
+
+namespace rc::io {
+
+namespace {
+
+QString q(const std::string& s) { return QString::fromStdString(s); }
+std::string s(const QStringView& v) { return v.toString().toStdString(); }
+
+std::string joinNumbers(const std::vector<double>& v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i) out += ' ';
+        out += expr::formatNumber(v[i]);
+    }
+    return out;
+}
+
+std::string joinWords(const std::vector<std::string>& v, const char* sep = " ") {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i) out += sep;
+        out += v[i];
+    }
+    return out;
+}
+
+std::vector<std::string> splitWords(const std::string& t) {
+    std::vector<std::string> v;
+    std::istringstream in(t);
+    std::string w;
+    while (in >> w) v.push_back(w);
+    return v;
+}
+
+class Writer {
+public:
+    QString buffer;
+    QXmlStreamWriter w{&buffer};
+    Writer() {
+        w.setAutoFormatting(true);
+        w.setAutoFormattingIndent(4);
+        w.writeStartDocument();
+    }
+    void attr(const char* n, const std::string& v, bool always = false) {
+        if (always || !v.empty()) w.writeAttribute(QLatin1String(n), q(v));
+    }
+    void member(const MemberBase& m) {
+        attr("name", m.name, true);
+    }
+    void common(const MemberBase& m) {
+        attr("requires", m.requires_);
+        attr("doc", m.doc);
+    }
+    void notes(const std::vector<std::string>& ns) {
+        for (auto& n : ns) w.writeTextElement(QStringLiteral("note"), q(n));
+    }
+    std::string finish() {
+        w.writeEndDocument();
+        return buffer.toStdString();
+    }
+};
+
+std::string dimensionDefaultText(const Dimension& d) {
+    auto u = expr::parseUnitSpec(d.unit);
+    double f = u ? u->factor : 1.0;
+    return expr::formatNumber(d.defaultValue / f);
+}
+
+void writeConstraint(Writer& x, const Constraint& c) {
+    x.w.writeStartElement("constraint");
+    x.member(c);
+    x.attr("type", c.type, true);
+    x.attr("refs", joinWords(c.refs));
+    x.attr("value", c.value);
+    x.common(c);
+    x.notes(c.notes);
+    x.w.writeEndElement();
+}
+
+} // namespace
+
+std::string componentToXml(const Component& c) {
+    Writer x;
+    x.w.writeStartElement("component");
+    x.attr("name", c.qualifiedName, true);
+    x.w.writeAttribute("format", QString::number(kFormatVersion));
+    if (!c.doc.empty()) x.w.writeTextElement("doc", q(c.doc));
+    x.notes(c.notes);
+    for (auto& p : c.parameters) {
+        x.w.writeStartElement("parameter");
+        x.member(p);
+        x.attr("type", p.type, true);
+        x.attr("unit", p.unit);
+        x.attr("values", joinWords(p.values));
+        x.attr("default", p.defaultText, true);
+        x.common(p);
+        x.notes(p.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& d : c.dimensions) {
+        x.w.writeStartElement("dimension");
+        x.member(d);
+        x.attr("unit", d.unit, true);
+        x.attr("default", dimensionDefaultText(d), true);
+        x.common(d);
+        x.notes(d.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& a : c.anchors) {
+        x.w.writeStartElement("anchor");
+        x.member(a);
+        x.attr("type", a.type, true);
+        x.attr("definition", a.definition, true);
+        x.common(a);
+        x.notes(a.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& l : c.layers) {
+        x.w.writeStartElement("layer");
+        x.member(l);
+        x.attr("kind", l.kind, true);
+        x.attr("material", l.material);
+        x.attr("role", l.role);
+        x.common(l);
+        x.notes(l.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& sk : c.sketches) {
+        x.w.writeStartElement("sketch");
+        x.member(sk);
+        x.attr("plane", sk.plane, true);
+        x.common(sk);
+        x.notes(sk.notes);
+        for (auto& e : sk.entities) {
+            x.w.writeStartElement(QLatin1String(entityKindName(e.kind)));
+            x.member(e);
+            if (e.kind == EntityKind::ExpressionCurve) {
+                x.attr("x", e.xExpr, true);
+                x.attr("y", e.yExpr, true);
+                x.attr("t_from", e.tFrom, true);
+                x.attr("t_to", e.tTo, true);
+                x.attr("tolerance", e.tolerance, true);
+            } else {
+                x.attr("start", joinNumbers(e.start), true);
+            }
+            if (e.construction) x.attr("construction", "true");
+            x.common(e);
+            x.notes(e.notes);
+            x.w.writeEndElement();
+        }
+        for (auto& con : sk.constraints) writeConstraint(x, con);
+        x.w.writeEndElement();
+    }
+    for (auto& f : c.features) {
+        x.w.writeStartElement("feature");
+        x.member(f);
+        x.attr("type", f.type, true);
+        x.attr("sketch", f.sketch, true);
+        x.attr("profile", joinWords(f.profile));
+        x.attr("extent", f.extent == "distance" ? std::string() : f.extent);
+        x.attr("distance", f.distance);
+        if (f.symmetric) x.attr("symmetric", "true");
+        if (f.reverse) x.attr("reverse", "true");
+        x.attr("layer", f.layer, true);
+        x.common(f);
+        x.notes(f.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& con : c.constraints) writeConstraint(x, con);
+    for (auto& ch : c.checks) {
+        x.w.writeStartElement("check");
+        x.member(ch);
+        x.attr("expression", ch.expression, true);
+        x.common(ch);
+        x.notes(ch.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& e : c.exposures) {
+        x.w.writeStartElement("expose");
+        x.attr("kind", e.kind, true);
+        x.attr("member", e.member, true);
+        x.attr("as", e.as, true);
+        x.attr("requires", e.requires_);
+        x.w.writeEndElement();
+    }
+    x.w.writeEndElement();
+    return x.finish();
+}
+
+std::string resolvedToXml(const std::string& qn, const ResolvedValues& r) {
+    Writer x;
+    x.w.writeStartElement("resolved");
+    x.attr("component", qn, true);
+    x.w.writeAttribute("format", QString::number(kFormatVersion));
+    for (auto& [k, v] : r.values) {
+        x.w.writeEmptyElement("value");
+        x.attr("of", k, true);
+        x.attr("v", expr::formatNumber(v), true);
+    }
+    x.w.writeEndElement();
+    return x.finish();
+}
+
+std::string materialToXml(const Material& m) {
+    Writer x;
+    x.w.writeStartElement("material");
+    x.attr("name", m.qualifiedName, true);
+    x.w.writeAttribute("format", QString::number(kFormatVersion));
+    x.attr("colour", m.colour, true);
+    x.attr("doc", m.doc);
+    x.notes(m.notes);
+    x.w.writeEndElement();
+    return x.finish();
+}
+
+std::string projectSettingsToXml(const ProjectSettings& st) {
+    Writer x;
+    x.w.writeStartElement("project");
+    x.w.writeAttribute("format", QString::number(kFormatVersion));
+    x.notes(st.notes);
+    for (auto& l : st.libraries) {
+        x.w.writeEmptyElement("library");
+        x.attr("path", l.path, true);
+        x.attr("prefix", l.prefix, true);
+    }
+    x.w.writeEndElement();
+    return x.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Reading with validation
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct Reader {
+    QXmlStreamReader r;
+    std::string file;
+    std::vector<Problem>& problems;
+    bool failed = false;
+
+    Reader(const std::string& text, std::string f, std::vector<Problem>& p)
+        : r(QByteArray::fromStdString(text)), file(std::move(f)), problems(p) {}
+
+    void problem(const std::string& msg, const std::string& hint = {}) {
+        Problem p;
+        p.code = "invalid_file";
+        p.file = file;
+        p.line = int(r.lineNumber());
+        p.message = msg;
+        p.hint = hint;
+        p.guide = "problems";
+        problems.push_back(p);
+        failed = true;
+    }
+
+    std::string element() const { return r.name().toString().toStdString(); }
+
+    // Validates the attribute set of the current element.
+    bool attrs(std::initializer_list<const char*> required, std::initializer_list<const char*> optional) {
+        bool ok = true;
+        auto a = r.attributes();
+        for (auto req : required)
+            if (!a.hasAttribute(QLatin1String(req))) {
+                problem("element <" + element() + "> is missing the required attribute `" + req + "`");
+                ok = false;
+            }
+        for (auto& at : a) {
+            std::string n = s(at.name());
+            bool known = false;
+            for (auto x : required) known |= n == x;
+            for (auto x : optional) known |= n == x;
+            if (!known) {
+                problem("element <" + element() + "> has an unknown attribute `" + n + "`");
+                ok = false;
+            }
+        }
+        return ok;
+    }
+    std::string get(const char* n) const { return s(r.attributes().value(QLatin1String(n))); }
+
+    bool nextChild() {
+        while (!r.atEnd()) {
+            auto t = r.readNext();
+            if (t == QXmlStreamReader::StartElement) return true;
+            if (t == QXmlStreamReader::EndElement) return false;
+            if (t == QXmlStreamReader::Characters && !r.isWhitespace()) {
+                problem("unexpected text inside <" + element() + ">");
+            }
+        }
+        return false;
+    }
+
+    std::string text() { return r.readElementText().toStdString(); }
+
+    void unknownElement(const std::string& parent) {
+        problem("unknown element <" + element() + "> inside <" + parent + ">");
+        r.skipCurrentElement();
+    }
+
+    bool finish() {
+        if (r.hasError()) {
+            problem("XML is not well formed: " + r.errorString().toStdString());
+        }
+        return !failed;
+    }
+
+    template <class M>
+    void readMemberCommon(M& m) {
+        m.name = get("name");
+        m.doc = get("doc");
+        m.requires_ = get("requires");
+        if (!isValidIdentifier(m.name)) problem("`" + m.name + "` is not a valid name in <" + element() + ">");
+    }
+
+    void readNotes(std::vector<std::string>& notes, const std::string& parent) {
+        while (nextChild()) {
+            if (r.name() == QLatin1String("note")) notes.push_back(text());
+            else unknownElement(parent);
+        }
+    }
+
+    std::vector<double> numbers(const std::string& t) {
+        std::vector<double> v;
+        for (auto& w : splitWords(t)) {
+            try {
+                size_t used = 0;
+                v.push_back(std::stod(w, &used));
+                if (used != w.size()) throw std::invalid_argument(w);
+            } catch (...) {
+                problem("`" + w + "` is not a number in <" + element() + ">");
+            }
+        }
+        return v;
+    }
+
+    Constraint readConstraint() {
+        Constraint c;
+        attrs({"name", "type"}, {"refs", "value", "requires", "doc"});
+        readMemberCommon(c);
+        c.type = get("type");
+        c.refs = splitWords(get("refs"));
+        c.value = get("value");
+        readNotes(c.notes, "constraint");
+        return c;
+    }
+};
+
+bool isTrue(const std::string& v) { return v == "true"; }
+
+size_t expectedStartCount(EntityKind k) {
+    switch (k) {
+    case EntityKind::Point: return 2;
+    case EntityKind::Line: return 4;
+    case EntityKind::Circle: return 3;
+    case EntityKind::Arc: return 5;
+    default: return 0;
+    }
+}
+
+} // namespace
+
+std::optional<Component> componentFromXml(const std::string& text, const std::string& file,
+                                          std::vector<Problem>& problems) {
+    Reader x(text, file, problems);
+    Component c;
+    if (!x.nextChild() || x.r.name() != QLatin1String("component")) {
+        x.problem("the root element must be <component>");
+        return std::nullopt;
+    }
+    x.attrs({"name", "format"}, {});
+    c.qualifiedName = x.get("name");
+    if (!isValidQualifiedName(c.qualifiedName)) x.problem("`" + c.qualifiedName + "` is not a valid qualified name");
+    if (x.get("format") != std::to_string(kFormatVersion))
+        x.problem("unsupported format version `" + x.get("format") + "`");
+    while (x.nextChild()) {
+        auto el = x.element();
+        if (el == "doc") c.doc = x.text();
+        else if (el == "note") c.notes.push_back(x.text());
+        else if (el == "parameter") {
+            Parameter p;
+            x.attrs({"name", "type", "default"}, {"unit", "values", "requires", "doc"});
+            x.readMemberCommon(p);
+            p.type = x.get("type");
+            p.unit = x.get("unit");
+            p.values = splitWords(x.get("values"));
+            p.defaultText = x.get("default");
+            if (p.type != "number" && p.type != "boolean" && p.type != "enum" && p.type != "enum_set")
+                x.problem("parameter `" + p.name + "` has unknown type `" + p.type + "`");
+            x.readNotes(p.notes, "parameter");
+            c.parameters.push_back(p);
+        } else if (el == "dimension") {
+            Dimension d;
+            x.attrs({"name", "unit", "default"}, {"requires", "doc"});
+            x.readMemberCommon(d);
+            d.unit = x.get("unit");
+            auto u = expr::parseUnitSpec(d.unit);
+            if (!u) x.problem("dimension `" + d.name + "` has unknown unit `" + d.unit + "`");
+            auto v = x.numbers(x.get("default"));
+            if (v.size() != 1) x.problem("dimension `" + d.name + "` needs one number as default");
+            else d.defaultValue = v[0] * (u ? u->factor : 1.0);
+            x.readNotes(d.notes, "dimension");
+            c.dimensions.push_back(d);
+        } else if (el == "anchor") {
+            Anchor a;
+            x.attrs({"name", "type", "definition"}, {"requires", "doc"});
+            x.readMemberCommon(a);
+            a.type = x.get("type");
+            a.definition = x.get("definition");
+            x.readNotes(a.notes, "anchor");
+            c.anchors.push_back(a);
+        } else if (el == "layer") {
+            Layer l;
+            x.attrs({"name", "kind"}, {"material", "role", "requires", "doc"});
+            x.readMemberCommon(l);
+            l.kind = x.get("kind");
+            l.material = x.get("material");
+            l.role = x.get("role");
+            if (l.kind != "material" && l.kind != "construction")
+                x.problem("layer `" + l.name + "` has unknown kind `" + l.kind + "`");
+            x.readNotes(l.notes, "layer");
+            c.layers.push_back(l);
+        } else if (el == "sketch") {
+            Sketch sk;
+            x.attrs({"name", "plane"}, {"requires", "doc"});
+            x.readMemberCommon(sk);
+            sk.plane = x.get("plane");
+            while (x.nextChild()) {
+                auto se = x.element();
+                if (se == "note") sk.notes.push_back(x.text());
+                else if (se == "constraint") sk.constraints.push_back(x.readConstraint());
+                else if (auto k = entityKindFromName(se)) {
+                    SketchEntity e;
+                    e.kind = *k;
+                    if (*k == EntityKind::ExpressionCurve) {
+                        x.attrs({"name", "x", "y", "t_from", "t_to", "tolerance"}, {"construction", "requires", "doc"});
+                        e.xExpr = x.get("x");
+                        e.yExpr = x.get("y");
+                        e.tFrom = x.get("t_from");
+                        e.tTo = x.get("t_to");
+                        e.tolerance = x.get("tolerance");
+                    } else {
+                        x.attrs({"name", "start"}, {"construction", "requires", "doc"});
+                        e.start = x.numbers(x.get("start"));
+                        size_t n = expectedStartCount(*k);
+                        if (*k == EntityKind::Bezier) {
+                            if (e.start.size() < 6 || e.start.size() % 2)
+                                x.problem("bezier `" + x.get("name") + "` needs at least 3 control points (x y pairs)");
+                        } else if (e.start.size() != n) {
+                            x.problem(std::string(entityKindName(*k)) + " `" + x.get("name") + "` needs " +
+                                      std::to_string(n) + " start numbers");
+                        }
+                    }
+                    x.readMemberCommon(e);
+                    e.construction = isTrue(x.get("construction"));
+                    x.readNotes(e.notes, se);
+                    sk.entities.push_back(e);
+                } else x.unknownElement("sketch");
+            }
+            c.sketches.push_back(sk);
+        } else if (el == "feature") {
+            Feature f;
+            x.attrs({"name", "type", "sketch", "layer"},
+                    {"profile", "extent", "distance", "symmetric", "reverse", "requires", "doc"});
+            x.readMemberCommon(f);
+            f.type = x.get("type");
+            f.sketch = x.get("sketch");
+            f.profile = splitWords(x.get("profile"));
+            f.extent = x.get("extent").empty() ? "distance" : x.get("extent");
+            f.distance = x.get("distance");
+            f.symmetric = isTrue(x.get("symmetric"));
+            f.reverse = isTrue(x.get("reverse"));
+            f.layer = x.get("layer");
+            x.readNotes(f.notes, "feature");
+            c.features.push_back(f);
+        } else if (el == "constraint") {
+            c.constraints.push_back(x.readConstraint());
+        } else if (el == "check") {
+            Check ch;
+            x.attrs({"name", "expression"}, {"requires", "doc"});
+            x.readMemberCommon(ch);
+            ch.expression = x.get("expression");
+            x.readNotes(ch.notes, "check");
+            c.checks.push_back(ch);
+        } else if (el == "expose") {
+            Exposure e;
+            x.attrs({"kind", "member", "as"}, {"requires"});
+            e.kind = x.get("kind");
+            e.member = x.get("member");
+            e.as = x.get("as");
+            e.requires_ = x.get("requires");
+            x.r.skipCurrentElement();
+            c.exposures.push_back(e);
+        } else {
+            x.unknownElement("component");
+        }
+    }
+    if (!x.finish()) return std::nullopt;
+    c.sortMembers();
+    return c;
+}
+
+std::optional<ResolvedValues> resolvedFromXml(const std::string& text, const std::string& file,
+                                              std::vector<Problem>& problems) {
+    Reader x(text, file, problems);
+    ResolvedValues rv;
+    if (!x.nextChild() || x.r.name() != QLatin1String("resolved")) {
+        x.problem("the root element must be <resolved>");
+        return std::nullopt;
+    }
+    x.attrs({"component", "format"}, {});
+    while (x.nextChild()) {
+        if (x.element() == "value") {
+            x.attrs({"of", "v"}, {});
+            auto v = x.numbers(x.get("v"));
+            if (v.size() == 1) rv.values[x.get("of")] = v[0];
+            x.r.skipCurrentElement();
+        } else x.unknownElement("resolved");
+    }
+    if (!x.finish()) return std::nullopt;
+    return rv;
+}
+
+std::optional<Material> materialFromXml(const std::string& text, const std::string& file,
+                                        std::vector<Problem>& problems) {
+    Reader x(text, file, problems);
+    Material m;
+    if (!x.nextChild() || x.r.name() != QLatin1String("material")) {
+        x.problem("the root element must be <material>");
+        return std::nullopt;
+    }
+    x.attrs({"name", "format", "colour"}, {"doc"});
+    m.qualifiedName = x.get("name");
+    m.colour = x.get("colour");
+    m.doc = x.get("doc");
+    if (!QColor::isValidColorName(q(m.colour)) || m.colour.size() != 7 || m.colour[0] != '#')
+        x.problem("material colour `" + m.colour + "` must be written #RRGGBB");
+    x.readNotes(m.notes, "material");
+    if (!x.finish()) return std::nullopt;
+    return m;
+}
+
+ProjectSettings projectSettingsFromXml(const std::string& text, const std::string& file,
+                                       std::vector<Problem>& problems) {
+    Reader x(text, file, problems);
+    ProjectSettings st;
+    if (!x.nextChild() || x.r.name() != QLatin1String("project")) {
+        x.problem("the root element must be <project>");
+        return st;
+    }
+    x.attrs({"format"}, {});
+    while (x.nextChild()) {
+        if (x.element() == "note") st.notes.push_back(x.text());
+        else if (x.element() == "library") {
+            x.attrs({"path", "prefix"}, {});
+            st.libraries.push_back({x.get("path"), x.get("prefix")});
+            x.r.skipCurrentElement();
+        } else x.unknownElement("project");
+    }
+    x.finish();
+    return st;
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+namespace {
+std::string qnToPath(const std::string& qn) {
+    std::string p;
+    size_t start = 0;
+    while (true) {
+        size_t k = qn.find("::", start);
+        if (k == std::string::npos) { p += qn.substr(start); break; }
+        p += qn.substr(start, k - start) + "/";
+        start = k + 2;
+    }
+    return p;
+}
+} // namespace
+
+std::string componentPath(const std::string& qn) { return qnToPath(qn) + ".component.xml"; }
+std::string resolvedPath(const std::string& qn) { return qnToPath(qn) + ".resolved.xml"; }
+std::string materialPath(const std::string& qn) { return qnToPath(qn) + ".material.xml"; }
+
+std::map<std::string, std::string> projectFiles(const Project& p) {
+    std::map<std::string, std::string> files;
+    files["project.xml"] = projectSettingsToXml(p.settings);
+    for (auto& [qn, c] : p.components) {
+        files[componentPath(qn)] = componentToXml(*c);
+        files[resolvedPath(qn)] = resolvedToXml(qn, p.resolvedFor(qn));
+    }
+    for (auto& [qn, m] : p.materials) files[materialPath(qn)] = materialToXml(*m);
+    return files;
+}
+
+void writeFileAtomic(const std::string& path, const std::string& content) {
+    QFileInfo fi(q(path));
+    QDir().mkpath(fi.absolutePath());
+    QSaveFile f(q(path));
+    if (!f.open(QIODevice::WriteOnly))
+        throw reject("save_failed", "cannot write `" + path + "`: " + f.errorString().toStdString());
+    f.write(content.data(), qint64(content.size()));
+    if (!f.commit())
+        throw reject("save_failed", "cannot write `" + path + "`: " + f.errorString().toStdString());
+}
+
+namespace {
+bool isOwnedFile(const QString& rel) {
+    return rel == "project.xml" || rel.endsWith(".component.xml") || rel.endsWith(".resolved.xml") ||
+           rel.endsWith(".material.xml");
+}
+
+std::string pathToQn(QString rel, const QString& suffix) {
+    rel.chop(suffix.size());
+    return rel.replace('/', "::").toStdString();
+}
+
+std::string readAll(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return f.readAll().toStdString();
+}
+} // namespace
+
+Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) {
+    QDir dir(q(dirPath));
+    Project p;
+    p.root = dir.absolutePath().toStdString();
+    bool anyFile = false;
+
+    if (dir.exists("project.xml")) {
+        anyFile = true;
+        p.settings = projectSettingsFromXml(readAll(dir.filePath("project.xml")), "project.xml", problems);
+    }
+
+    std::map<std::string, std::string> origin; // qualified name -> file, for duplicate detection
+    QDirIterator it(dir.absolutePath(), QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+    std::vector<QString> rels;
+    while (it.hasNext()) rels.push_back(dir.relativeFilePath(it.next()));
+    std::sort(rels.begin(), rels.end());
+    std::set<std::string> folders;
+    for (auto& rel : rels) {
+        if (rel.startsWith(".git/") || rel == ".git" || rel == ".gitignore") continue;
+        std::string relS = rel.toStdString();
+        if (rel.contains('/')) folders.insert(rel.section('/', 0, -2).toStdString());
+        if (!isOwnedFile(rel)) {
+            p.unknownFiles.push_back(relS);
+            continue;
+        }
+        anyFile = true;
+        if (rel == "project.xml") continue;
+        std::string text = readAll(dir.filePath(rel));
+        if (rel.endsWith(".component.xml")) {
+            std::string qn = pathToQn(rel, ".component.xml");
+            auto c = componentFromXml(text, relS, problems);
+            if (!c) continue;
+            if (c->qualifiedName != qn) {
+                Problem pr;
+                pr.code = "name_mismatch";
+                pr.file = relS;
+                pr.message = "the file declares Component `" + c->qualifiedName + "` but its path means `" + qn + "`";
+                pr.hint = "rename the file or fix the name attribute; the path decides the qualified name";
+                pr.guide = "problems";
+                problems.push_back(pr);
+                c->qualifiedName = qn;
+            }
+            if (origin.count(qn)) {
+                Problem pr;
+                pr.code = "duplicate_element";
+                pr.file = relS;
+                pr.message = "two elements are named `" + qn + "`: `" + origin[qn] + "` and `" + relS + "`";
+                pr.guide = "problems";
+                problems.push_back(pr);
+                continue;
+            }
+            origin[qn] = relS;
+            p.components[qn] = std::make_shared<Component>(std::move(*c));
+        } else if (rel.endsWith(".resolved.xml")) {
+            std::string qn = pathToQn(rel, ".resolved.xml");
+            if (auto rv = resolvedFromXml(text, relS, problems))
+                p.resolved[qn] = std::make_shared<ResolvedValues>(std::move(*rv));
+        } else if (rel.endsWith(".material.xml")) {
+            std::string qn = pathToQn(rel, ".material.xml");
+            auto m = materialFromXml(text, relS, problems);
+            if (!m) continue;
+            if (m->qualifiedName != qn) {
+                Problem pr;
+                pr.code = "name_mismatch";
+                pr.file = relS;
+                pr.message = "the file declares material `" + m->qualifiedName + "` but its path means `" + qn + "`";
+                pr.guide = "problems";
+                problems.push_back(pr);
+                m->qualifiedName = qn;
+            }
+            if (origin.count(qn)) {
+                Problem pr;
+                pr.code = "duplicate_element";
+                pr.file = relS;
+                pr.message = "two elements are named `" + qn + "`: `" + origin[qn] + "` and `" + relS + "`";
+                pr.guide = "problems";
+                problems.push_back(pr);
+                continue;
+            }
+            origin[qn] = relS;
+            p.materials[qn] = std::make_shared<Material>(std::move(*m));
+        }
+    }
+    // Resolved values whose Component does not exist.
+    for (auto it2 = p.resolved.begin(); it2 != p.resolved.end();) {
+        if (!p.components.count(it2->first)) {
+            Problem pr;
+            pr.severity = Severity::Warning;
+            pr.code = "orphan_resolved_values";
+            pr.file = resolvedPath(it2->first);
+            pr.message = "resolved values for `" + it2->first + "`, which does not exist; they are ignored and will "
+                         "be removed on the next save";
+            problems.push_back(pr);
+            it2 = p.resolved.erase(it2);
+        } else ++it2;
+    }
+    p.folders.assign(folders.begin(), folders.end());
+    if (!anyFile) {
+        auto fresh = Project::newProject(p.root);
+        fresh.unknownFiles = p.unknownFiles;
+        fresh.folders = p.folders;
+        return fresh;
+    }
+    return p;
+}
+
+void saveProject(const Project& p) {
+    if (p.root.empty()) throw reject("save_failed", "the project has no directory to save to");
+    QDir dir(q(p.root));
+    auto files = projectFiles(p);
+    for (auto& [rel, content] : files) {
+        std::string path = dir.filePath(q(rel)).toStdString();
+        // Skip unchanged files so that timestamps stay meaningful.
+        if (readAll(q(path)) == content) continue;
+        writeFileAtomic(path, content);
+    }
+    // Remove owned files of elements that no longer exist.
+    QDirIterator it(dir.absolutePath(), QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QString rel = dir.relativeFilePath(it.next());
+        if (rel.startsWith(".git/")) continue;
+        if (isOwnedFile(rel) && !files.count(rel.toStdString())) QFile::remove(dir.filePath(rel));
+    }
+}
+
+} // namespace rc::io

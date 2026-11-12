@@ -1,0 +1,62 @@
+// Reading and writing the project files [PRJ-*, XML-*].
+//
+// Layout on disk:
+//   project.xml                       project settings, libraries, notes
+//   <folders>/<Name>.component.xml    one Component per file (design intent)
+//   <folders>/<Name>.resolved.xml     its resolved values (sidecar) [PRJ-3]
+//   <folders>/<Name>.material.xml     one material per file [PRJ-8]
+//
+// Output is deterministic: the same design always produces the same bytes
+// [XML-2]. Every member is one element, normally one line [XML-3].
+// Loading validates against the format and reports problems naming the file,
+// the line, the element and the reason [XML-6]; the project still opens.
+#pragma once
+
+#include "core/Model.h"
+#include "core/Problem.h"
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace rc::io {
+
+inline constexpr int kFormatVersion = 1;
+
+std::string componentToXml(const Component& c);
+std::string resolvedToXml(const std::string& qn, const ResolvedValues& r);
+std::string materialToXml(const Material& m);
+std::string projectSettingsToXml(const ProjectSettings& s);
+
+std::optional<Component> componentFromXml(const std::string& text, const std::string& file,
+                                          std::vector<Problem>& problems);
+std::optional<ResolvedValues> resolvedFromXml(const std::string& text, const std::string& file,
+                                              std::vector<Problem>& problems);
+std::optional<Material> materialFromXml(const std::string& text, const std::string& file,
+                                        std::vector<Problem>& problems);
+ProjectSettings projectSettingsFromXml(const std::string& text, const std::string& file,
+                                       std::vector<Problem>& problems);
+
+// Relative path of an element's file: "a/b/Name.component.xml".
+std::string componentPath(const std::string& qn);
+std::string resolvedPath(const std::string& qn);
+std::string materialPath(const std::string& qn);
+
+// All files of the project as relative path -> content. Used by save and,
+// later, to materialize git commits directly from a revision [GIT-4].
+std::map<std::string, std::string> projectFiles(const Project& p);
+
+// Loads a project directory. A directory with no project files gives a new
+// project with one empty Component "Main" [PRJ-5]. Load-time problems are
+// appended; they never prevent opening.
+Project loadProject(const std::string& dir, std::vector<Problem>& problems);
+
+// Writes all project files atomically (temporary file + rename) [SAVE-5] and
+// removes element files of elements that no longer exist. Throws Rejection.
+void saveProject(const Project& p);
+
+// Writes one file atomically.
+void writeFileAtomic(const std::string& path, const std::string& content);
+
+} // namespace rc::io

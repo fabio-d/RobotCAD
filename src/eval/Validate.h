@@ -1,0 +1,75 @@
+// Engine operations that solve and validate: adding a constraint with the
+// redundancy rule and candidates, moving a free element, and the full
+// validation of a Component.
+#pragma once
+
+#include "core/Model.h"
+#include "core/Problem.h"
+#include "eval/ComponentSystem.h"
+
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace rc::eval {
+
+// [AMB-2, AMB-3] One branch offered to the model.
+struct Candidate {
+    std::string id;                        // "A", "B", ... stable between runs [SCR-6]
+    std::string description;
+    std::vector<std::string> keyPoints;    // where key anchors end up, as text
+    ResolvedValues values;
+    std::map<std::string, std::vector<EntityGeometry>> geometry; // for the preview image
+};
+
+// [AMB-6] A change that needs the model's explicit choice before it is applied.
+struct Proposal {
+    std::string component;
+    std::string reason;                    // what needs deciding and why
+    std::vector<Candidate> candidates;
+    std::string how;                       // how to confirm in a script
+};
+
+// Thrown to abort a script: nothing is applied [SCR-6].
+struct ProposalAbort : std::runtime_error {
+    Proposal proposal;
+    explicit ProposalAbort(Proposal p) : std::runtime_error(p.reason), proposal(std::move(p)) {}
+};
+
+// The model's explicit choice, written into the script.
+struct Choice {
+    std::optional<std::string> candidate;  // candidate id
+    std::optional<std::string> affinity;   // expression to minimize over the candidates [AMB-5]
+};
+
+struct ChangeOutcome {
+    int removed = 0;                       // DOF removed by this change (constraints)
+    DofReport dof;
+    std::vector<std::string> flags;        // notices that are not errors
+    std::string chosen;                    // candidate applied, if any
+};
+
+// [RED-*, AMB-*, START-*] Adds a constraint to a sketch (or the Component when
+// sketch is empty), applying the redundancy rule and resolving branches.
+// Throws Rejection or ProposalAbort; on success `project` holds the result.
+ChangeOutcome addConstraint(Project& project, const std::string& component, const std::string& sketch,
+                            const Constraint& c, const Choice& choice);
+
+// [START-4] Moves a free unknown to a new value and re-solves with it pinned.
+ChangeOutcome moveUnknown(Project& project, const std::string& component, const std::string& path, double value,
+                          const Choice& choice);
+
+// Re-solves a Component from its stored values after a structural edit and stores the result.
+// Rejects on non-convergence or a branch change that was not confirmed.
+ChangeOutcome resolveComponent(Project& project, const std::string& component, const Choice& choice = {});
+
+// Full validation of one Component, run at the end of every edit script
+// [SCR-4]: parameters, references, redundancy, solving, declared checks.
+// Returns the problems found (errors reject the transaction).
+std::vector<Problem> validateComponent(const Project& project, const std::string& component);
+
+// Declared checks evaluated at the current resolved values [CHK-2].
+std::vector<Problem> evaluateChecks(ComponentSystem& cs);
+
+} // namespace rc::eval
