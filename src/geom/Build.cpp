@@ -51,6 +51,11 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <cstdint>
+#include <cstdlib>
+#include "io/ProjectIO.h"
 #include <numbers>
 
 namespace rc::geom {
@@ -678,7 +683,17 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
     return out;
 }
 
-BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt) {
+namespace {
+// [BLD-C1] Identity of a Component's build: a 128-bit hash of everything the build reads.
+struct BuildKey {
+    uint64_t a = 0, b = 0;
+    auto operator<=>(const BuildKey&) const = default;
+};
+using KeyMemo = std::map<const eval::ComponentSystem*, BuildKey>;
+BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo);
+} // namespace
+
+static BuildResult buildUncached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
     BuildResult res;
     const Component& comp = cs.component();
     const std::string& qn = comp.qualifiedName;
@@ -1043,7 +1058,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
     for (auto& name : cs.childNames()) {
         eval::ComponentSystem* child = cs.child(name);
         const Instance* decl = comp.instance(name);
-        BuildResult sub = build(project, *child, opt);
+        BuildResult sub = buildCached(project, *child, opt, memo);
         for (auto p : sub.problems) {
             p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
             p.component = qn;
@@ -1116,6 +1131,226 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
         for (auto& b : res.bodies)
             if (b.shape && b.mesh.empty()) b.mesh = tessellate(*b.shape, opt);
     return res;
+}
+
+// ---------------------------------------------------------------------------
+// [BLD-C1..C5] Build cache. A Component's build result is kept, keyed by a hash
+// of its definition, the solved values and parameters it uses, the materials,
+// the build options, and recursively the same for every instance below it plus
+// each instance's placement. A child is built in its own frame, so a cached
+// child is reused under any placement. Shapes are shared, never modified in
+// place; meshes are copied with the result.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct Hasher {
+    uint64_t a = 0xcbf29ce484222325ull, b = 0x84222325cbf29ce4ull;
+    void bytes(const void* p, size_t n) {
+        auto* c = static_cast<const unsigned char*>(p);
+        for (size_t i = 0; i < n; ++i) {
+            a = (a ^ c[i]) * 0x100000001b3ull;
+            b = ((b ^ c[i]) * 0x880355f21e6d1965ull);
+            b ^= b >> 29;
+        }
+    }
+    void str(const std::string& s) { size_t n = s.size(); bytes(&n, sizeof n); bytes(s.data(), n); }
+    void num(double v) {   // rounded: solver noise must not cause misses
+        char buf[40];
+        if (std::fabs(v) < 1e-10) v = 0;
+        int n = std::snprintf(buf, sizeof buf, "%.10g", v);
+        str(std::string(buf, size_t(n)));
+    }
+    void key(const BuildKey& k) { bytes(&k.a, sizeof k.a); bytes(&k.b, sizeof k.b); }
+};
+
+BuildKey keyOf(const Project& project, const eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
+    if (auto it = memo.find(&cs); it != memo.end()) return it->second;
+    Hasher h;
+    h.str("rc-build-1");
+    h.num(cs.parent() ? 0 : 1);           // the top of a build sizes unused through operands
+    h.num(opt.linearDeflection);
+    h.num(opt.angularDeflection);
+    h.num(opt.tessellate ? 1 : 0);
+    const Component& comp = cs.component();
+    h.str(comp.qualifiedName);
+    h.str(io::componentToXml(comp));
+    for (auto& [n, v] : cs.params().numbers) { h.str(n); h.num(v); }
+    for (auto& [n, v] : cs.params().enums) { h.str(n); h.str(v); }
+    for (auto& [n, set] : cs.params().sets) { h.str(n); for (auto& v : set) h.str(v); }
+    // Solved values of this level. The instance's own placement lives in the
+    // parent ("<prefix>placement.*") and is left out: it does not change the
+    // child's geometry in its own frame.
+    const std::string& prefix = cs.prefix();
+    const std::string ownPlacement = prefix + "placement.";
+    for (auto& u : cs.system().unknowns) {
+        if (u.path.compare(0, prefix.size(), prefix) != 0) continue;
+        if (!prefix.empty() && u.path.compare(0, ownPlacement.size(), ownPlacement) == 0) continue;
+        h.str(u.path);
+        h.num(u.value);
+    }
+    for (auto& [qn, m] : project.materials) { h.str(qn); h.str(m ? m->colour : std::string()); }
+    for (auto& name : cs.childNames()) {
+        const eval::ComponentSystem* child = cs.child(name);
+        h.str(name);
+        if (!child) continue;
+        h.key(keyOf(project, *child, opt, memo));
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        cs.childTransform(name, R, t);
+        for (int i = 0; i < 9; ++i) h.num(R.data()[i]);
+        for (int i = 0; i < 3; ++i) h.num(t[i]);
+        const Instance* decl = cs.instanceDecl(name);
+        h.num(decl && decl->reference ? 1 : 0);
+    }
+    BuildKey k{h.a, h.b};
+    memo[&cs] = k;
+    return k;
+}
+
+enum class CacheMode { On, Off, Verify };
+
+CacheMode cacheMode() {
+    static const CacheMode mode = [] {
+        const char* e = std::getenv("ROBOTCAD_BUILD_CACHE");
+        std::string v = e ? e : "";
+        if (v == "off" || v == "0") return CacheMode::Off;
+        if (v == "verify") return CacheMode::Verify;
+        return CacheMode::On;
+    }();
+    return mode;
+}
+
+constexpr size_t kMaxEntries = 256;
+constexpr size_t kMaxBytes = size_t(512) << 20;
+
+struct CacheEntry {
+    BuildResult result;
+    size_t bytes = 0;
+    uint64_t lastUse = 0;
+};
+
+struct Cache {
+    std::mutex mutex;
+    std::map<BuildKey, CacheEntry> entries;
+    size_t bytes = 0;
+    uint64_t tick = 0;
+    BuildCacheStats stats;
+};
+
+Cache& cache() {
+    static Cache c;
+    return c;
+}
+
+size_t approxBytes(const BuildResult& r) {
+    size_t n = 1024;
+    for (auto& b : r.bodies) {
+        n += 4096;   // shape and bookkeeping, rough
+        n += (b.mesh.positions.size() + b.mesh.normals.size()) * sizeof(float) + b.mesh.indices.size() * sizeof(unsigned);
+        for (auto& e : b.mesh.edges) n += e.size() * sizeof(float);
+        if (b.shape) {
+            int faces = 0;
+            for (TopExp_Explorer ex(*b.shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
+            n += size_t(faces) * 2048;
+        }
+    }
+    return n;
+}
+
+// What verification compares: everything a caller can observe, at a tolerance
+// far below any feature size.
+std::string fingerprint(const BuildResult& r) {
+    std::string out;
+    char buf[256];
+    auto n = [](double v) { return std::fabs(v) < 1e-7 ? 0.0 : v; };   // the key ignores noise below this too
+    for (auto& b : r.bodies) {
+        out += b.instance + "|" + b.name + "|" + b.layer + "|" + b.material + "|" + b.colour + "|" + b.role + "|" +
+               (b.construction ? "c" : "") + (b.reference ? "r" : "") + (b.through ? "t" : "") + "|";
+        for (auto& f : b.features) out += f + ",";
+        if (b.shape) {
+            GProp_GProps g;
+            BRepGProp::VolumeProperties(*b.shape, g);
+            int faces = 0, edges = 0;
+            for (TopExp_Explorer ex(*b.shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
+            for (TopExp_Explorer ex(*b.shape, TopAbs_EDGE); ex.More(); ex.Next()) ++edges;
+            std::snprintf(buf, sizeof buf, " vol=%.6g faces=%d edges=%d", n(g.Mass()), faces, edges);
+            out += buf;
+        }
+        std::snprintf(buf, sizeof buf, " box=%.6g,%.6g,%.6g/%.6g,%.6g,%.6g tris=%zu\n", n(b.bboxMin[0]), n(b.bboxMin[1]),
+                      n(b.bboxMin[2]), n(b.bboxMax[0]), n(b.bboxMax[1]), n(b.bboxMax[2]), b.mesh.indices.size() / 3);
+        out += buf;
+    }
+    for (auto& p : r.problems) out += "problem " + p.code + ": " + p.message + "\n";
+    return out;
+}
+
+BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
+    const CacheMode mode = cacheMode();
+    if (mode == CacheMode::Off) return buildUncached(project, cs, opt, memo);
+    const BuildKey key = keyOf(project, cs, opt, memo);
+    Cache& c = cache();
+    std::optional<BuildResult> hit;
+    {
+        std::lock_guard lock(c.mutex);
+        if (auto it = c.entries.find(key); it != c.entries.end()) {
+            it->second.lastUse = ++c.tick;
+            ++c.stats.hits;
+            hit = it->second.result;   // shapes shared, meshes copied
+        } else {
+            ++c.stats.misses;
+        }
+    }
+    if (hit) {
+        if (mode == CacheMode::Verify) {
+            BuildResult fresh = buildUncached(project, cs, opt, memo);
+            std::string a = fingerprint(*hit), b = fingerprint(fresh);
+            if (a != b) {
+                std::fprintf(stderr, "build cache mismatch for %s\n--- cached\n%s--- fresh\n%s",
+                             cs.component().qualifiedName.c_str(), a.c_str(), b.c_str());
+                std::abort();
+            }
+        }
+        return std::move(*hit);
+    }
+    BuildResult res = buildUncached(project, cs, opt, memo);
+    size_t bytes = approxBytes(res);
+    std::lock_guard lock(c.mutex);
+    if (bytes <= kMaxBytes / 4 && !c.entries.count(key)) {
+        c.entries[key] = CacheEntry{res, bytes, ++c.tick};
+        c.bytes += bytes;
+        while (c.entries.size() > kMaxEntries || c.bytes > kMaxBytes) {   // least recently used goes first
+            auto oldest = c.entries.begin();
+            for (auto it = c.entries.begin(); it != c.entries.end(); ++it)
+                if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+            c.bytes -= oldest->second.bytes;
+            c.entries.erase(oldest);
+            ++c.stats.evictions;
+        }
+    }
+    return res;
+}
+
+} // namespace
+
+BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt) {
+    KeyMemo memo;
+    return buildCached(project, cs, opt, memo);
+}
+
+BuildCacheStats buildCacheStats() {
+    Cache& c = cache();
+    std::lock_guard lock(c.mutex);
+    BuildCacheStats s = c.stats;
+    s.entries = c.entries.size();
+    s.bytes = c.bytes;
+    return s;
+}
+
+void clearBuildCache() {
+    Cache& c = cache();
+    std::lock_guard lock(c.mutex);
+    c.entries.clear();
+    c.bytes = 0;
 }
 
 } // namespace rc::geom

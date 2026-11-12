@@ -8,6 +8,7 @@
 #include "eval/Anchors.h"
 #include "eval/ComponentSystem.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,7 +64,17 @@ struct BuildOptions {
 // Smallest feature the engine accepts [KRN-3, KRN-4].
 inline constexpr double kMinFeatureSize = 0.01;   // mm
 
+// Builds the Component and every instance below it. Results are cached per
+// Component [BLD-C1]; ROBOTCAD_BUILD_CACHE=off disables the cache, =verify
+// rebuilds on every hit and aborts if the cached result differs (tests).
 BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt = {});
+
+struct BuildCacheStats {
+    uint64_t hits = 0, misses = 0, evictions = 0;
+    size_t entries = 0, bytes = 0;
+};
+BuildCacheStats buildCacheStats();
+void clearBuildCache();
 
 // [LAY-5] Keep-out volumes must stay empty: material parts from outside the instance
 // that declares a keep-out must not enter it.

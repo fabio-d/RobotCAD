@@ -98,5 +98,6 @@ foreach(src ${TEST_SOURCES})
   target_compile_definitions(${name} PRIVATE ROBOTCAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
   # Offscreen windows, but a real display for OpenGL (render_view draws with it).
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY}")
+  # Every build-cache hit is checked against a fresh build [BLD-C4].
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY};ROBOTCAD_BUILD_CACHE=verify")
 endforeach()
