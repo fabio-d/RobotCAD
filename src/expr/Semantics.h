@@ -46,6 +46,7 @@ struct TypeInfo {
     ValueKind kind = ValueKind::Scalar;
     Dim dim;
     bool solved = false;   // depends on a solved value
+    bool zero = false;     // a bare literal 0: zero in any unit, it takes the unit of what it meets
 };
 
 struct CheckResult {

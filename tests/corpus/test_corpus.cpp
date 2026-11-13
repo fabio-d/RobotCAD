@@ -6,6 +6,7 @@
 #include "io/ProjectIO.h"
 #include "script/Session.h"
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QtTest>
 
@@ -736,6 +737,34 @@ private slots:
                              "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {pose: \"look_left_upp\", doc: \"Spare\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("did you mean `look_left_up`"), r.text.c_str());
+        // [SBX-8] A long motion check stops at the time limit, within one sample of it.
+        {
+            const int saved = ses.limits().timeoutMs;
+            ses.limits().timeoutMs = 1500;
+            QElapsedTimer clock;
+            clock.start();
+            r = run(ses, "query", "return check_motion(\"Rig\", {random: 3000, seed: 1}).clear;");
+            ses.limits().timeoutMs = saved;
+            QVERIFY(r.isError);
+            QVERIFY2(txt(r).contains("exceeded the time limit"), r.text.c_str());
+            QVERIFY2(clock.elapsed() < 6000, QByteArray::number(clock.elapsed()).constData());
+        }
+        // [DIAG-4] An instance with no mate: one group, in words.
+        r = run(ses, "edit", "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {doc: \"A loose spare head\"});");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "return get_dof_report(\"Rig\").free.join(\"; \");");
+        QVERIFY2(txt(r).contains("`spare` is not placed: free to move and rotate (6 DOF)") && !txt(r).contains("slide"),
+                 r.text.c_str());
+        r = run(ses, "edit", "remove_member(\"Rig\", \"dimension\", \"spare\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("`spare` is a instance") || txt(r).contains("`spare` is an instance"), r.text.c_str());
+        QVERIFY2(txt(r).contains("remove_member(\"Rig\", \"instance\", \"spare\")"), r.text.c_str());
+        r = run(ses, "edit", "remove_member(\"Rig\", \"instance\", \"spare\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // A grid count of 1 holds the joint at home: 5 samples, not 5 x 2.
+        r = run(ses, "query", "var m = check_motion(\"Rig\", {grid: {\"head.pan\": 5, \"head.tilt\": 1}});\n"
+                              "return m.not_checked.split(\" \")[2];");
+        QVERIFY2(txt(r) == "5", r.text.c_str());
         // [Q-8] show_pose: combined instance poses in one call; ranges enforced unless allowed; query only.
         r = run(ses, "query", "var s = show_pose(\"Rig\", {head: \"look_left_up\"}, {note: \"Look here\"});\n"
                               "return JSON.stringify([s.shown, s.values]);");

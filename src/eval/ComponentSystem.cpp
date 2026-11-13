@@ -2441,6 +2441,24 @@ DofReport ComponentSystem::computeDofReport() const {
             for (int j : supports[size_t(a)]) overlap |= supports[size_t(b)].count(j) > 0;
             if (overlap) group[size_t(find(int(b)))] = find(int(a));
         }
+    // [DIAG-4] Directions that only move one instance's placement are one group: that instance's
+    // placement freedom, described in words ("not placed", "free to rotate about ..."), not one
+    // line per translation axis.
+    {
+        std::map<std::string, int> byOwner;
+        for (Eigen::Index r = 0; r < k; ++r) {
+            std::string owner;
+            bool only = !supports[size_t(r)].empty();
+            for (int j : supports[size_t(r)]) {
+                const auto& u = sys_.unknowns[size_t(j)];
+                if (u.role != solver::UnknownRole::Placement || (!owner.empty() && u.owner != owner)) { only = false; break; }
+                owner = u.owner;
+            }
+            if (!only) continue;
+            auto [it, fresh] = byOwner.emplace(owner, int(r));
+            if (!fresh) group[size_t(find(int(r)))] = find(it->second);
+        }
+    }
     // Merged unknowns: one name per shared value, whatever level the merges come from.
     const int nu = int(sys_.unknowns.size());
     std::vector<int> cls(static_cast<size_t>(nu));

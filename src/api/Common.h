@@ -24,6 +24,14 @@ inline void requireDoc(script::CallContext& ctx, const std::string& doc, const s
                      "pass the doc as the last argument", "glossary");
 }
 
+// [SBX-8] The time limit interrupts JavaScript only; long native work (motion sampling, pose
+// solving) calls this between steps so that it stops too, within one step of the limit.
+inline void checkStopped(script::CallContext& ctx) {
+    if (ctx.engine && ctx.engine->isInterrupted())
+        throw reject("timeout", ctx.currentFunction + ": stopped at the script time limit",
+                     "split the work into several smaller calls", "scripts");
+}
+
 // [NAME-1] Names are identifiers, unique per kind of member.
 inline void requireIdentifier(script::CallContext& ctx, const std::string& name, const std::string& what) {
     if (!isValidIdentifier(name))

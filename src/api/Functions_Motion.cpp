@@ -497,8 +497,9 @@ void registerMotionFunctions(Registry& r) {
            .category = "motion",
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
-                    {"options", "{ pose?: string | object }", "pose for joint values and axis directions (default home)", true}},
-           .returns = "{ links, joints, loops, drivers, mechanism_dof, design_dof, flags, problems, summary }",
+                    {"options", "{ pose?: string | object, brief?: boolean }",
+                     "pose for joint values and axis directions (default home); brief: only summary and text", true}},
+           .returns = "{ links, joints, loops, drivers, mechanism_dof, design_dof, flags, problems, summary, text }",
            .summary = "The kinematic structure: links, joints, drivers, mechanism DOF [GM-*]",
            .description = "Links are computed, never declared: everything mated together, at any level, is one link "
                           "[LNK-1]. This is the only way to see them [LNK-6]: use it after mating to confirm which "
@@ -580,6 +581,9 @@ void registerMotionFunctions(Registry& r) {
                            (mj.link[1] >= 0 ? mech.links[size_t(mj.link[1])].name : "?") + ", axis " + describeAxis(mj.axis) + "\n";
                }
                auto dof = cs->dofReport();
+               if (boolField(opts, "brief"))
+                   return reply(ctx, {{"summary", QString::fromStdString(mech.summary())},
+                                      {"text", QString::fromStdString(text)}});
                return reply(ctx, {{"links", links},
                                   {"joints", joints},
                                   {"loops", QVariantList{}},
@@ -713,6 +717,7 @@ void registerMotionFunctions(Registry& r) {
                    double lambda = 1e-3;
                    const size_t n = q.size();
                    for (int it = 0; it < 80 && r.norm() > 1e-10; ++it) {
+                       checkStopped(ctx);
                        auto here = sys.values();
                        Eigen::MatrixXd J(r.size(), Eigen::Index(n));
                        for (size_t i = 0; i < n; ++i) {
@@ -964,7 +969,7 @@ void registerMotionFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false},
                     {"options", "{ path?: (string | object)[], grid?: { [joint]: number }, random?: number, seed?: number, steps?: number, exclude?: string[] }",
                      "one mode: path (poses in order, `steps` samples per segment, default 10), grid (samples per joint over "
-                     "its range), random (number of samples, with `seed`)", false}},
+                     "its range; 1 holds it at home; joints not named stay at home), random (number of samples, with `seed`)", false}},
            .returns = "{ samples, clear, problems, segments?, regions?, effective_ranges?, not_checked }",
            .summary = "Interference and keep-out checks while joints move [CM-*]",
            .description = "Runs the interference and keep-out tests of check_design at sampled poses [CM-1]. path: "
@@ -1067,12 +1072,15 @@ void registerMotionFunctions(Registry& r) {
                        it.next();
                        std::string key = it.name().toStdString();
                        auto ref = requireJoint(ctx, c, key);
-                       if (!ref.bounded)
+                       const int n = it.value().toInt();
+                       if (!ref.bounded && n != 1)
                            throw reject("unbounded_joint", ctx.currentFunction + ": " + q(key) + " has no range to step over",
                                         "use path or random mode for it, or give the joint a range", "joints");
-                       int n = std::max(2, it.value().toInt());
+                       if (n < 1) throw badArgument(ctx, "grid." + key + " is the number of samples over its range (1 = held at home)");
                        std::vector<double> vs;
-                       for (int i = 0; i < n; ++i) vs.push_back(ref.lo + (ref.hi - ref.lo) * i / (n - 1));
+                       if (n == 1) vs.push_back((home.at(ref.path()) - ref.offset) / ref.scale);   // held at its home value
+                       else
+                           for (int i = 0; i < n; ++i) vs.push_back(ref.lo + (ref.hi - ref.lo) * i / (n - 1));
                        keys.push_back(key);
                        refs[key] = ref;
                        axes.push_back(vs);
@@ -1173,6 +1181,7 @@ void registerMotionFunctions(Registry& r) {
                geom::BuildOptions bo;
                bo.tessellate = false;
                for (size_t k = 0; k < samples.size(); ++k) {
+                   checkStopped(ctx);
                    auto& sm = samples[k];
                    auto r = cs->moveToPose(sm.target);
                    if (!r.converged) {

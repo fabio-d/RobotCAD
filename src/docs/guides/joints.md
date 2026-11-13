@@ -91,5 +91,8 @@ seed: 1} samples every joint over the range this Component sees (a child's expos
 sampled_ranges lists them. Joints are named as this Component sees them: `head.pan` for what `head` exposes. Each sample rebuilds the geometry (typically 20-100 ms) and a script has 120 s: keep to a
 few hundred samples per call. A keep-out (a construction layer with role keep_out, e.g. a camera's field of view,
 made as a loft from the lens point to a rectangle: guide "sketches") is checked against parts from outside the
-instance that declares it. A clear result covers the samples only: it is not a proof, and contact is not
+instance that declares it. A grid count of 1 holds that
+joint at home; joints the grid does not name also stay at home. Samples can step over a narrow collision band:
+after setting a joint limit from a coarse grid, check near the limit with a fine grid over a narrow range (a path
+between two poses either side of the limit) or check_design at fixed values. A clear result covers the samples only: it is not a proof, and contact is not
 modelled (a part pushed by another must be posed by hand or with solve_pose).

@@ -703,7 +703,8 @@ void registerComponentFunctions(Registry& r) {
     r.add({.name = "list_anchors",
            .category = "anchors",
            .readOnly = true,
-           .args = {{"component", "string", "qualified name", false}},
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ names?: string[] }", "only these anchors (default: all)", true}},
            .returns = "{ name, type, definition, doc, origin, x?, y?, z? }[]",
            .summary = "Anchors of a Component, evaluated at the current values",
            .description = "Lists the declared anchors with their definitions and current placement. The implicit "
@@ -718,12 +719,21 @@ void registerComponentFunctions(Registry& r) {
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
                const Component& c = ctx.component(comp);
+               QJSValue opts = argObject(ctx, a, 1, "options");
+               std::set<std::string> only;
+               if (!opts.isUndefined() && !opts.property("names").isUndefined())
+                   for (auto& n : stringListField(ctx, opts, "names")) {
+                       if (!c.anchor(n))
+                           throw reject("unknown_anchor", "list_anchors: " + q(comp) + " has no anchor " + q(n), {}, "anchors");
+                       only.insert(n);
+                   }
                eval::ComponentSystem cs(ctx.project, c, ctx.project.resolvedFor(comp));
                eval::AnchorEvaluator ae(cs);
                QVariantList out;
                auto vec = [](const Eigen::Vector3d& v) { return QVariantList{v.x(), v.y(), v.z()}; };
                std::optional<geom::BuildResult> built;
                for (auto& an : c.anchors) {
+                   if (!only.empty() && !only.count(an.name)) continue;
                    QVariantMap m = memberMap(an);
                    m["type"] = QString::fromStdString(an.type);
                    m["definition"] = QString::fromStdString(an.definition);
@@ -914,8 +924,40 @@ void registerComponentFunctions(Registry& r) {
                } else if (kind == "constraint") {
                    done = eraseNamed(c.constraints);
                    for (auto& s : c.sketches) done = done || eraseNamed(s.constraints);
-               } else throw badArgument(ctx, "unknown kind " + q(kind));
-               if (!done) throw reject("unknown_member", "remove_member: " + q(comp) + " has no " + kind + " " + q(name), {}, "glossary");
+               } else if (kind != "entity") {
+                   done = false;
+               }
+               if (!done) {
+                   // Name the kind the member actually is, with the call that removes it.
+                   std::vector<std::string> kinds;
+                   auto has = [&](const auto& v) { return std::any_of(v.begin(), v.end(), [&](const auto& m) { return m.name == name; }); };
+                   if (has(c.parameters)) kinds.push_back("parameter");
+                   if (has(c.dimensions)) kinds.push_back("dimension");
+                   if (has(c.anchors)) kinds.push_back("anchor");
+                   if (has(c.layers)) kinds.push_back("layer");
+                   if (has(c.sketches)) kinds.push_back("sketch");
+                   if (has(c.features)) kinds.push_back("feature");
+                   if (has(c.modifiers)) kinds.push_back("modifier");
+                   if (has(c.checks)) kinds.push_back("check");
+                   if (has(c.instances)) kinds.push_back("instance");
+                   if (has(c.joints)) kinds.push_back("joint");
+                   if (has(c.poses)) kinds.push_back("pose");
+                   bool isConstraint = has(c.constraints);
+                   for (auto& sk : c.sketches) isConstraint = isConstraint || has(sk.constraints);
+                   if (isConstraint) kinds.push_back("constraint");
+                   static const char* known = "parameter, dimension, anchor, layer, sketch, entity, instance, feature, "
+                                              "modifier, constraint, check, joint or pose";
+                   std::string m = "remove_member: " + q(comp) + " has no " + kind + " " + q(name);
+                   std::string hint;
+                   if (!kinds.empty()) {
+                       const char first = kinds[0][0];
+                       m += "; " + q(name) + " is " + (std::string("aeio").find(first) != std::string::npos ? "an " : "a ") + kinds[0];
+                       hint = "remove_member(\"" + comp + "\", \"" + kinds[0] + "\", \"" + name + "\")";
+                   } else {
+                       hint = std::string("kind is one of: ") + known + "; get_outline lists the members";
+                   }
+                   throw reject("unknown_member", m, hint, "glossary");
+               }
                return reply(ctx, {{"ok", true}});
            }});
 

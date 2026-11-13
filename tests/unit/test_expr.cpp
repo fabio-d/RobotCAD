@@ -118,6 +118,15 @@ private slots:
         QVERIFY(!r.ok());
         r = typeCheck(*parse("3furlong").statement, t, Phase::Solve);
         QVERIFY(QString::fromStdString(r.error).contains("unknown unit"));
+        // A bare 0 is zero in any unit; any other bare number is not.
+        r = typeCheck(*parse("a = 0").statement, t, Phase::Solve);
+        QVERIFY2(r.ok(), r.error.c_str());
+        r = typeCheck(*parse("a - b = -0").statement, t, Phase::Solve);
+        QVERIFY2(r.ok(), r.error.c_str());
+        r = typeCheck(*parse("a + 0 = 5mm").statement, t, Phase::Solve);
+        QVERIFY2(r.ok(), r.error.c_str());
+        r = typeCheck(*parse("a = 1").statement, t, Phase::Solve);
+        QVERIFY(!r.ok());
     }
 
     void phases() {

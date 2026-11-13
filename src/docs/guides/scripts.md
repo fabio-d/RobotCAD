@@ -12,7 +12,8 @@ Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
   calls. The answer to "how do I do X again" is the documentation.
 - Time limit 120 s and a memory limit; a script that exceeds them is stopped and nothing changes.
 - Images are returned only when attached: attach(render_sketch(...), "label"). At most 8 per call.
-- Return summaries, not whole reports; replies over 60000 characters are cut.
+- Return summaries, not whole reports; replies over 60000 characters are cut. Pick fields in the script:
+  `list_anchors(C, {names: ["tip_point"]})`, `get_mechanism(C, {brief: true})`, `list_poses(C).map(p => p.name)`.
 
 Advice: several small edits are better than one large one, because a failure rolls back the whole script. For
 repeated items, build the first one in small, verified steps until the recipe works, then add the other copies in

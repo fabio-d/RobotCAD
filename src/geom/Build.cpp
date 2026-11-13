@@ -87,8 +87,13 @@ Problem kernelProblem(const std::string& component, const std::string& op, const
     p.code = designError ? "geometry_invalid" : "kernel_failure";
     p.component = component;
     p.message = op + " failed: " + detail + (designError ? " (likely a design error)" : " (likely a limitation of the geometry kernel)");
-    p.hint = designError ? "check the profile and the values that size it"
-                         : "try slightly different values or a different construction; report it if it persists";
+    // A frequent cause of both: surfaces that coincide exactly or touch tangentially.
+    const std::string coincident = "; surfaces that coincide exactly or touch tangentially (two cylinders of the "
+                                   "same radius on one axis, flush faces) are a common cause: make one about "
+                                   "0.1 mm larger or smaller, or build both from one profile";
+    p.hint = designError ? "check the profile and the values that size it" + coincident
+                         : "try slightly different values or a different construction" + coincident +
+                               "; report it if it persists";
     p.guide = "problems";
     p.members = std::move(members);
     return p;

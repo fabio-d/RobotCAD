@@ -52,6 +52,12 @@ public:
     std::vector<std::string> warnings;
 
     TypeInfo scalar(Dim d, bool solved) { return {ValueKind::Scalar, d, solved}; }
+    // A bare 0 meeting a quantity takes its unit.
+    static void unify(TypeInfo& a, TypeInfo& b) {
+        if (a.kind != ValueKind::Scalar || b.kind != ValueKind::Scalar) return;
+        if (a.zero && !b.zero) a.dim = b.dim;
+        else if (b.zero && !a.zero) b.dim = a.dim;
+    }
     TypeInfo boolean(bool solved) { return {ValueKind::Bool, kNone, solved}; }
 
     [[noreturn]] void fail(const Node& n, const std::string& m) { throw Fail{m, n.column}; }
@@ -77,7 +83,9 @@ public:
         case NodeKind::Number: {
             auto u = lookupUnit(n.unit);
             if (!u) fail(n, "unknown unit `" + n.unit + "`; known units: " + knownUnitsText());
-            return scalar(u->dim, false);
+            TypeInfo t = scalar(u->dim, false);
+            t.zero = n.unit.empty() && n.number == 0.0;   // `0` fits any unit
+            return t;
         }
         case NodeKind::Bool: return boolean(false);
         case NodeKind::Name: {
@@ -117,6 +125,7 @@ public:
             auto t = check(n.args[1]);
             auto e = check(n.args[2]);
             forbidOverSolved(n, c.solved || t.solved || e.solved, "a conditional (`? :`)");
+            unify(t, e);
             if (t.kind != e.kind || t.dim != e.dim)
                 fail(n, "both branches of a conditional must have the same type and unit (" + dimName(t.dim) +
                             " vs " + dimName(e.dim) + ")");
@@ -148,6 +157,7 @@ public:
             }
             requireScalar(*n.args[0], a, "a comparison");
             requireScalar(*n.args[1], b, "a comparison");
+            unify(a, b);
             if (a.dim != b.dim)
                 fail(n, "cannot compare " + dimName(a.dim) + " with " + dimName(b.dim) + " (unit mismatch)");
             forbidOverSolved(n, solved, "a comparison");
@@ -156,10 +166,15 @@ public:
         case BinOp::Sub:
             requireScalar(*n.args[0], a, "`+`/`-`");
             requireScalar(*n.args[1], b, "`+`/`-`");
+            unify(a, b);
             if (a.dim != b.dim)
                 fail(n, "unit mismatch: cannot add or subtract " + dimName(a.dim) + " and " + dimName(b.dim) +
                             " (see guide \"expressions\")");
-            return scalar(a.dim, solved);
+            {
+                TypeInfo t = scalar(a.dim, solved);
+                t.zero = a.zero && b.zero;
+                return t;
+            }
         case BinOp::Mul:
             requireScalar(*n.args[0], a, "`*`");
             requireScalar(*n.args[1], b, "`*`");
@@ -316,6 +331,7 @@ CheckResult typeCheck(const Statement& s, const SymbolTable& symbols, Phase phas
             auto b = c.check(s.rhs);
             if (a.kind != ValueKind::Scalar || b.kind != ValueKind::Scalar)
                 throw Fail{"both sides of an equation must be numbers", s.lhs->column};
+            Checker::unify(a, b);
             if (a.dim != b.dim)
                 throw Fail{"unit mismatch: the left side is " + dimName(a.dim) + " and the right side is " +
                                dimName(b.dim) + " (see guide \"expressions\")",
@@ -325,6 +341,7 @@ CheckResult typeCheck(const Statement& s, const SymbolTable& symbols, Phase phas
             auto b = c.check(s.rhs);
             if (b.kind != ValueKind::Scalar) throw Fail{"a definition must have a number on its right side", s.rhs->column};
             if (auto d = symbols.lookup(s.defined)) {
+                if (b.zero) b.dim = d->dim;
                 if (d->dim != b.dim)
                     throw Fail{"unit mismatch: `" + s.defined + "` is " + dimName(d->dim) + " but the right side is " +
                                    dimName(b.dim),
