@@ -73,6 +73,9 @@ struct DofReport {
     std::string text(const std::string& component) const;
 };
 
+// "N values are free: the part keeps its current sizes until something sets them".
+std::string freeValuesNote(int dof);
+
 // Solved 2D geometry of one sketch entity (sketch coordinates, internal units).
 struct EntityGeometry {
     std::string name;

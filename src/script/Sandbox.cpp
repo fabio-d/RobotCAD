@@ -643,6 +643,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 eval::ComponentSystem cs(ctx.project, *ctx.project.component(qn), ctx.project.resolvedFor(qn));
                 auto d = cs.dofReport();
                 o << "\n" << qn << ": design DOF " << d.designDof;
+                if (d.designDof > 0) o << " (" << eval::freeValuesNote(d.designDof) << ")";
                 if (d.designDof > 0 && d.designDof <= 3)
                     for (auto& g : d.groups) o << "; " << g.text;
                 if (d.unreliable) o << " (count unreliable here)";

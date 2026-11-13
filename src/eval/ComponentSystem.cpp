@@ -2272,11 +2272,18 @@ std::string ComponentSystem::describePlacementFreedom(const std::string& instPat
            std::to_string(dof - rot) + " translations";
 }
 
+// [DIAG-10] Freedom is information, not a fault: the design still evaluates.
+std::string freeValuesNote(int dof) {
+    return std::to_string(dof) + (dof == 1 ? " value is" : " values are") +
+           " free: the part keeps its current sizes until something sets them";
+}
+
 std::string DofReport::text(const std::string& component) const {
     std::ostringstream o;
     o << "design DOF " << designDof;
     if (!component.empty()) o << " in " << component;
     if (designDof == 0) o << " (fully constrained)";
+    else o << " (" << freeValuesNote(designDof) << ")";
     o << "; joint DOF " << jointDof;
     if (unreliable) o << "\n  WARNING: " << unreliableReason;
     for (auto& g : groups) o << "\n  " << g.text;

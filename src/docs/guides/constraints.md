@@ -19,6 +19,36 @@ get_dof_report(C) lists design DOF by primitive path, never by alias: `section.o
 A Component is finished when its design DOF is 0. Until then it still evaluates and renders with current values.
 Nothing removes a DOF for you: a circle's centre that may slide is a DOF even if it looks harmless.
 
+## Fixing a dimension
+A declared dimension starts at its default and stays free until something sets it. There are three ways to deal with
+it; pick by what the number means.
+
+1. A size you choose (wall thickness, plate width): fix it with an equation. This is the recommended way.
+   ```
+   declare_dimension(C, "wall", "mm", 2, "Wall thickness of the shell, all four sides");
+   add_constraint(C, equation("wall = 2mm"));
+   ```
+   The value is written in the design, reads well in the outline and in notes, and is changed later by editing the
+   equation. Use it also for relations between chosen sizes: `equation("lid_width = shell_width")`.
+2. A size that follows from others (inner width of a shell): define it one way with `:=`.
+   ```
+   declare_dimension(C, "inner_width", "mm", 76, "Inside width of the shell, wall to wall");
+   add_constraint(C, equation("inner_width := outer_width - 2 * wall"));
+   ```
+   `:=` computes `inner_width` from the other two every time: it is no longer an unknown (so it is not listed by
+   get_resolved_values) and it takes nothing from `outer_width` and `wall`, which still need their own equations.
+   Use it when the value is a consequence and you would never set it directly. A plain `=` in the same place would
+   remove 1 DOF too, but the solver could satisfy it by moving any of the three; `:=` says which one is derived.
+3. A size that geometry decides (a gap that a mate closes, a length a sketch constraint already fixes): add nothing
+   for the dimension itself. If a constraint already determines it, an equation on it is rejected as redundant.
+
+Leave a dimension free only while you are still working out the shape. A free dimension is not an error: the part
+keeps its current size, and get_dof_report lists it. A finished Component has design DOF 0, so before reporting the
+work as done, fix each free dimension with 1. or 2.
+
+set_start_value moves a free dimension but does not fix it: the next edit may move it again. To keep a size, use an
+equation.
+
 ## Counts are estimates
 The count comes from a numeric rank. At special configurations - tangent curves, collinear points, zero-size
 geometry, coincidence written as distance 0 - it is wrong; the report says "count unreliable here". Coincidence is

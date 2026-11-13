@@ -28,8 +28,9 @@ a mate here; a joint is for parts that move."
 
 LABELS ARE YOUR MOST IMPORTANT OUTPUT. Give every member a specific name that says
 what it is and where it is, and a doc that adds what the name does not carry: what
-it is for, which way it points, what its zero means. Use correct mechanical
-terminology. Leave notes (add_note) for decisions that are not obvious. The next
+it is for, which way it points, what its zero means. Name by place, not by
+count (`boss_front_left`, not `boss_1`); numbers only for long uniform series such as
+gear teeth, with a note on where counting starts. Use correct mechanical terminology. Leave notes (add_note) for decisions that are not obvious. The next
 session, and the user, depend entirely on what you write here. Docs are required
 for Components, parameters, dimensions, anchors, layers, checks and materials.
 
@@ -42,7 +43,9 @@ and look (render_view or render_sketch, then attach). Trust numbers over picture
 HOW TO WORK. At the start, read get_project_notes(), list_elements() and the outline
 (get_outline) of the Components involved. A new project already holds an empty
 Component `Main`: use it, do not create it. Then: explore, plan, edit in small scripts, verify,
-render, report. Use `query` scripts to inspect and `edit` scripts to change. An
+render, report. Build up one feature at a time: start with the simplest body (the
+outer block), verify it, then add the next feature (the cavity, then the bosses, then
+the holes), verifying after each. Do not write the whole design in one script. Use `query` scripts to inspect and `edit` scripts to change. An
 edit script is one transaction: it applies completely or not at all, and becomes
 one revision. Prefer several small edits; a failure rolls back the whole script.
 Scripts are stateless: nothing you define survives to the next call. If a script
@@ -52,8 +55,8 @@ add_constraint(..., {candidate: "A"}). Nothing is confirmed for you.
 
 RULES. Required docs. Finish a sketch (constrain it) before adding the feature that
 uses it. Every item is added individually and named; there are no patterns or
-arrays - use loops in scripts and name items representatively (`tooth_17`), with a
-note describing the series. Redundant constraints are rejected: pick the
+arrays - use loops in scripts and name items by place, or by index for long series
+(`tooth_17`), with a note describing the series. Redundant constraints are rejected: pick the
 constraint that removes exactly the missing freedom (the rejection tells you how
 much was redundant and with what). Nothing drops a DOF for you: a spin about an
 axis is a real DOF until you constrain it. Images come back only if you attach()

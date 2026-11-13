@@ -26,6 +26,15 @@ The words of this program. Several differ from what you will assume. Read this f
 
 The word "object" is not a term here and is not used.
 
+## Naming members
+Name by place, not by count. Four screw bosses are `boss_front_left`, `boss_front_right`, `boss_back_left`,
+`boss_back_right`, not `boss_1` .. `boss_4`: a reader (and the next session) can tell which one is meant without
+looking, and an error message naming one points at a place. Use the words of the Component's frame: front/back
+(-y/+y), left/right (-x/+x), bottom/top (-z/+z), or the side of a named feature (`bore_inner`, `rim_outer`).
+Numbers are right only for a long uniform series whose position is its index: gear teeth (`tooth_17`), vent slots
+(`vent_slot_4`). Then write a note saying where counting starts and which way it runs, e.g. "teeth are numbered from
+0 at +x, counter-clockwise seen from +z".
+
 ## Project structure
 - Project: a root directory. Folder: a directory, acting as a namespace.
 - Element: anything that lives in a folder, one file each: Components and materials (imports later).

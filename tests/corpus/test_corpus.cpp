@@ -556,6 +556,18 @@ private slots:
     }
 
     // [BLD-1] Features and modifiers in one build order.
+    void fixingDimensions() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "fixing_dimensions.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).startsWith("0"), r.text.c_str());
+        // A defined dimension is not an unknown: it is not among the resolved values.
+        r = run(ses, "query", "return JSON.stringify(get_resolved_values(\"Main\").values);");
+        QVERIFY2(!txt(r).contains("inner_width"), r.text.c_str());
+        r = run(ses, "edit", "add_constraint(\"Main\", equation(\"inner_width = 70mm\"));");
+        QVERIFY2(r.isError, r.text.c_str());
+    }
+
     void buildOrder() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "build_order.edit.js");

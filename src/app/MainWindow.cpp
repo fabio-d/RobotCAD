@@ -694,7 +694,7 @@ void MainWindow::refreshProblems() {
             Problem p;
             p.severity = Severity::Info;
             p.code = "design_dof";
-            p.message = "design DOF: " + g.text;
+            p.message = "free (keeps its current value): " + g.text;
             p.members = g.members;
             add(p);
         }
