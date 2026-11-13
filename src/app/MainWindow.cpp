@@ -444,7 +444,26 @@ void MainWindow::refreshOutline() {
                     QString detail = q(in.component) + (in.reference ? " (reference)" : "");
                     auto* it = item(parent, in.name, detail, in.doc, "instance:" + path);
                     const Component* cc = project->component(in.component);
-                    if (cc && depth < 8) addInstances(it, *cc, path, depth + 1);
+                    if (!cc) continue;
+                    // The instance's own layers, each hideable: construction operands deep in
+                    // the tree can be switched off without hiding the whole instance.
+                    for (auto& l : cc->layers) {
+                        std::string into;
+                        if (depth == 0)
+                            for (auto& pl : c->layers)
+                                for (auto& m : pl.merge)
+                                    if (m == in.name + "." + l.name) into = pl.name;
+                        QString what = q(l.kind == "material" ? l.material : "construction, " + l.role);
+                        if (!into.empty()) what += q("  (merged into this Component's layer " + into + ")");
+                        auto* li = item(it, l.name, what, l.doc, into.empty() ? "instance:" + path + "/" + l.name : "");
+                        if (l.kind == "construction") {
+                            QFont f = li->font(0);
+                            f.setItalic(true);
+                            li->setFont(0, f);
+                            li->setFont(1, f);
+                        }
+                    }
+                    if (depth < 8) addInstances(it, *cc, path, depth + 1);
                 }
             };
         addInstances(g, *c, "", 0);

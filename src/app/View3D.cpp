@@ -82,8 +82,9 @@ void View3D::setScene(Scene scene, bool keepCamera) {
 bool View3D::isHidden(const std::string& id) const {
     if (hidden_.count(id)) return true;
     // An instance hides everything under it: "instance:cyl" hides "instance:cyl/solid".
+    // A layer row hides every body of that layer: "instance:cyl/solid" hides "instance:cyl/solid#2".
     for (auto& h : hidden_)
-        if (id.size() > h.size() && id.compare(0, h.size(), h) == 0 && id[h.size()] == '/') return true;
+        if (id.size() > h.size() && id.compare(0, h.size(), h) == 0 && (id[h.size()] == '/' || id[h.size()] == '#')) return true;
     return false;
 }
 
