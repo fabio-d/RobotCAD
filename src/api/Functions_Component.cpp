@@ -482,11 +482,14 @@ void registerComponentFunctions(Registry& r) {
                     {"operand", "string", "a layer: own (\"cavity\") or an instance's exposed one (\"servo.screw_clearance\")", false},
                     {"targets", "string[]", "layers to change: own or instances' exposed ones (\"plate.body\")", false},
                     {"doc", "string", "what it is for", false},
-                    {"options", "{ requires?: string }", "optional condition", true}},
+                    {"options", "{ requires?: string, before?: string, after?: string }",
+                     "optional condition; before / after: another feature or modifier, to place this step there in "
+                     "the build order (default: at the end)", true}},
            .returns = "{ ok: true }",
            .summary = "Cut (or intersect) target layers with an operand layer",
-           .description = "Modifiers apply in the order they are added, after this Component's features and layer "
-                          "merges [MOD-3]. The operand is usually a construction layer, often from a child instance "
+           .description = "A modifier is a step in the build order shared with features [BLD-1, MOD-3]: it cuts what the "
+                          "targets hold at that step, after instances and layer merges; features added later are not "
+                          "cut (so bosses added after a cavity cut stand). The operand is usually a construction layer, often from a child instance "
                           "(a servo's screw clearance): holes then line up by construction (the \"several outputs\" "
                           "pattern, guide \"layers\"). The material of what remains does not change [MOD-2]. A "
                           "target in a child instance changes that instance only; the same Component used elsewhere "
@@ -535,8 +538,59 @@ void registerComponentFunctions(Registry& r) {
                m.targets = targets;
                m.doc = doc;
                m.requires_ = field(opts, "requires").value_or("");
+               m.step = placeStep(ctx, c, opts);
                c.modifiers.push_back(m);
                return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "move_operation",
+           .category = "features",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"name", "string", "a feature or modifier", false},
+                    {"position", "{ before: string } | { after: string }", "another feature or modifier", false}},
+           .returns = "{ ok: true, order: string[] }",
+           .summary = "Move a feature or modifier to another place in the build order",
+           .description = "Features and modifiers are built in one order [BLD-1]; each works on the geometry left by "
+                          "the steps before it. This moves one step without removing and re-adding it (removing would "
+                          "also remove what refers to it). Query anchors a fillet uses are evaluated at the fillet's new "
+                          "place.",
+           .reply = "{ ok: true, order: the feature and modifier names in build order }.",
+           .errors = {"unknown feature or modifier (the order is listed)", "both before and after"},
+           .guides = {"layers"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"walls\", \"material\", \"materials::PLA\", \"The block\");\n"
+                    "declare_layer(\"Main\", \"bore\", \"construction\", {role: \"operand\"}, \"Volume of the bore\");\n"
+                    "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+                    "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+                    "add_sketch_entity(\"Main\", \"base\", circle(\"bore_outline\", {radius: 5}));\n"
+                    "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"walls\"}));\n"
+                    "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], extent: \"through\", layer: \"bore\"}));\n"
+                    "add_modifier(\"Main\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The through hole\");",
+           .example = "return move_operation(\"Main\", \"bore_volume\", {before: \"block\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "name");
+               QJSValue pos = argObject(ctx, a, 2, "position", false);
+               Component& c = ctx.editComponent(comp);
+               int* mine = nullptr;
+               for (auto& f : c.features)
+                   if (f.name == name) mine = &f.step;
+               for (auto& m : c.modifiers)
+                   if (m.name == name) {
+                       if (mine) throw badArgument(ctx, q(name) + " names both a feature and a modifier; rename one first");
+                       mine = &m.step;
+                   }
+               if (!mine) throw reject("unknown_member", "move_operation: " + q(comp) + " has no feature or modifier " + q(name), {}, "layers");
+               if (!field(pos, "before") && !field(pos, "after")) throw badArgument(ctx, "position is {before: name} or {after: name}");
+               *mine = placeStep(ctx, c, pos, name);
+               std::vector<std::pair<int, std::string>> order;
+               for (auto& f : c.features) order.push_back({f.step, f.name});
+               for (auto& m : c.modifiers) order.push_back({m.step, m.name});
+               std::sort(order.begin(), order.end());
+               QVariantList names;
+               for (auto& o : order) names.push_back(QString::fromStdString(o.second));
+               return reply(ctx, {{"ok", true}, {"order", names}});
            }});
 
     r.add({.name = "set_material",

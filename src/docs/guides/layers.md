@@ -12,10 +12,31 @@ fuses into bodies; geometry in different layers never fuses, even when it touche
 Materials are elements, one file each, with a name and a colour only (create_material). No density or other physical
 data exists; nothing physical is computed. Changing a colour rebuilds nothing.
 
-## Order of building in a Component
-1. Features, in order, each into its layer.
-2. Layer merges (below).
-3. Modifiers, in the order they were added. Cut-then-merge is not possible in one Component: merge in a parent.
+## Build order
+A Component is built in this order [BLD-1]:
+1. Instances, each built completely (its own cuts included) and placed.
+2. Layer merges (below): child bodies join this Component's layers.
+3. Features and modifiers, in ONE sequence, in the order you added them. Each step works on the geometry left by the
+   steps before it: a feature fuses with what its layer holds at that moment, a modifier cuts what exists at that
+   moment, a fillet or chamfer rounds the edges that exist at that moment (edges made by earlier cuts included).
+
+So order decides the result. A boss added before a cavity cut is cut away; added after it, it stays and fuses with the
+walls and floor. add_feature and add_modifier take {before: "name"} or {after: "name"} to place a step; by default it
+goes at the end. move_operation(C, name, {before | after}) moves an existing step without removing it.
+
+Example: an open box with screw bosses in its corners, fused to the walls.
+
+    add_feature(C, extrude("block", {sketch: "outline_sketch", distance: "height", layer: "shell"}));
+    add_feature(C, extrude("cavity_block", {sketch: "cavity_sketch", distance: "height", layer: "cavity"}));
+    add_modifier(C, "hollow", "cut", "cavity", ["shell"], "Hollows the box");          // 1. cut the cavity
+    add_feature(C, extrude("boss_front_left", {sketch: "boss_sketch", profile: ["boss_front_left_rim"],
+                                               distance: "boss_height", layer: "shell"}));  // 2. bosses after the cut
+    add_feature(C, extrude("pilot_volume", {sketch: "pilot_sketch", distance: "pilot_depth", reverse: true, layer: "pilots"}));
+    add_modifier(C, "drill", "cut", "pilots", ["shell"], "Pilot holes in the bosses"); // 3. then the pilot holes
+
+Draw each boss as a plain circle that overlaps the walls; it fuses with them because it comes after the cut. Do not try
+to keep material standing by leaving holes in the cavity's profile.
+
 Every instance's geometry is its own copy: a cut a parent makes in `left_plate` changes that instance only.
 
 ## Merging layers of instances

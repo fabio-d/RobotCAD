@@ -183,7 +183,15 @@ std::string componentToXml(const Component& c) {
         x.notes(in.notes);
         x.w.writeEndElement();
     }
-    for (auto& f : c.features) {
+    // [BLD-1] Features and modifiers interleaved, in build order.
+    {
+        std::vector<std::pair<int, std::pair<const Feature*, const Modifier*>>> ops;
+        for (auto& f : c.features) ops.push_back({f.step, {&f, nullptr}});
+        for (auto& m : c.modifiers) ops.push_back({m.step, {nullptr, &m}});
+        std::stable_sort(ops.begin(), ops.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        for (auto& [step, op] : ops) {
+            if (op.first) {
+                const Feature& f = *op.first;
         x.w.writeStartElement("feature");
         x.member(f);
         x.attr("type", f.type, true);
@@ -203,8 +211,8 @@ std::string componentToXml(const Component& c) {
         x.common(f);
         x.notes(f.notes);
         x.w.writeEndElement();
-    }
-    for (auto& m : c.modifiers) {
+                } else {
+                const Modifier& m = *op.second;
         x.w.writeStartElement("modifier");
         x.member(m);
         x.attr("op", m.op, true);
@@ -213,6 +221,8 @@ std::string componentToXml(const Component& c) {
         x.common(m);
         x.notes(m.notes);
         x.w.writeEndElement();
+                }
+        }
     }
     for (auto& con : c.constraints) writeConstraint(x, con);
     for (auto& ch : c.checks) {
@@ -413,6 +423,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                                           std::vector<Problem>& problems) {
     Reader x(text, file, problems);
     Component c;
+    int buildStep = 0;
     if (!x.nextChild() || x.r.name() != QLatin1String("component")) {
         x.problem("the root element must be <component>");
         return std::nullopt;
@@ -546,6 +557,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             f.reverse = isTrue(x.get("reverse"));
             f.layer = x.get("layer");
             x.readNotes(f.notes, "feature");
+            f.step = ++buildStep;   // [BLD-1] file order is build order
             c.features.push_back(f);
         } else if (el == "modifier") {
             Modifier m;
@@ -556,6 +568,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             m.targets = splitWords(x.get("targets"));
             if (m.op != "cut" && m.op != "intersect") x.problem("modifier `" + m.name + "` has unknown op `" + m.op + "` (cut or intersect)");
             x.readNotes(m.notes, "modifier");
+            m.step = ++buildStep;
             c.modifiers.push_back(m);
         } else if (el == "constraint") {
             c.constraints.push_back(x.readConstraint());

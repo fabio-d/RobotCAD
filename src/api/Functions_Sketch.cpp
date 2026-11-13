@@ -408,11 +408,15 @@ void registerSketchFunctions(Registry& r) {
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
                     {"feature", "FeatureDescription", "from extrude(), revolve(), sweep(), fillet() or chamfer()", false},
-                    {"options", "{ doc?: string, requires?: string }", "optional doc and condition", true}},
+                    {"options", "{ doc?: string, requires?: string, before?: string, after?: string }",
+                     "optional doc and condition; before / after: another feature or modifier, to place this step "
+                     "there in the build order (default: at the end)", true}},
            .returns = "{ ok: true }",
            .summary = "Add a feature (makes geometry in a layer)",
-           .description = "Adds a feature. Its result goes into the named layer [FT-6]; geometry in the same layer "
-                          "fuses. The geometry is built and validated when the script ends; problems are named "
+           .description = "Adds a feature. Its result goes into the named layer [FT-6] and fuses with what that layer "
+                          "holds at this step. Features and modifiers form one build order [BLD-1]: each works on the "
+                          "geometry left by the steps before it (a boss added after a cavity cut stays; one added "
+                          "before is cut away). The geometry is built and validated when the script ends; problems are named "
                           "then (open profiles, missing layers or materials, kernel failures).",
            .reply = "{ ok: true }.",
            .errors = {"unknown sketch or layer", "duplicate feature name", "distance with a wrong unit"},
@@ -457,6 +461,7 @@ void registerSketchFunctions(Registry& r) {
                    if (type == "fillet") f.radius = valueText(ctx, v, "mm", "radius");
                    else f.distance = valueText(ctx, v, "mm", "distance");
                    applyCommonOptions(opts, f);
+                   f.step = placeStep(ctx, c, opts);
                    c.features.push_back(f);
                    return reply(ctx, {{"ok", true}});
                }
@@ -492,6 +497,7 @@ void registerSketchFunctions(Registry& r) {
                    if (!c.sketch(f.sketch)->entity(p))
                        throw reject("unknown_member", "add_feature: sketch " + q(f.sketch) + " has no entity " + q(p), {}, "sketches");
                applyCommonOptions(opts, f);
+               f.step = placeStep(ctx, c, opts);
                c.features.push_back(f);
                return reply(ctx, {{"ok", true}});
            }});

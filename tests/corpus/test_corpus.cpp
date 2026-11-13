@@ -543,7 +543,7 @@ private slots:
         // [REF-5, REF-6] Removing a clearance hole from the lid breaks the assembly, which is named.
         r = run(ses, "edit", "remove_member(\"enclosure::Lid\", \"feature\", \"clearance_holes\");\n"
                              "add_feature(\"enclosure::Lid\", extrude(\"clearance_holes\", {sketch: \"clearance_sketch\", "
-                             "profile: [\"hole_front_left\", \"hole_front_right\", \"hole_back_right\"], extent: \"through\", symmetric: true, layer: \"clearance\"}));");
+                             "profile: [\"hole_front_left\", \"hole_front_right\", \"hole_back_right\"], extent: \"through\", symmetric: true, layer: \"clearance\"}), {before: \"drill_clearance\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("this edit breaks enclosure::Enclosure") && txt(r).contains("`lid_hole_walls` expects exactly 4 faces but finds 3"),
                  r.text.c_str());
@@ -553,6 +553,33 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         r = run(ses, "query", "return check_design(\"enclosure::Enclosure\").problems.filter(p => p.code == \"interference\").map(p => p.members.join(\" x \")).join(\"; \");");
         QCOMPARE(txt(r), QString("base/shell x lid/plate"));
+    }
+
+    // [BLD-1] Features and modifiers in one build order.
+    void buildOrder() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "build_order.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // One body: the boss added after the cut fused with the walls and floor.
+        r = run(ses, "query", "return list_labels(\"Main\").filter(b => !b.construction).map(b => b.body).join(\",\");");
+        QCOMPARE(txt(r), QString("shell"));
+        QString labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"Main\"")));
+        QVERIFY2(labels.contains("boss_post:boss:side") && labels.contains("pilot_volume:pilot_hole:side") &&
+                     labels.contains("pilot_lead_in:[block:end + boss_post:end | pilot_volume:pilot_hole:side]:chamfer"),
+                 qPrintable(labels));
+        // Moving the boss before the cut: the cut removes it, and the queries that relied on it fail.
+        r = run(ses, "edit", "return move_operation(\"Main\", \"boss_post\", {before: \"hollow\"});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("pilot_rim") && txt(r).contains("finds 0"), r.text.c_str());
+        // The order is reported; an unknown name lists it.
+        r = run(ses, "edit", "return move_operation(\"Main\", \"pilot_lead_in\", {after: \"nothing\"});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("the build order is `block`, `cavity_block`, `hollow`, `boss_post`, `pilot_volume`, `drill`, `pilot_lead_in`"),
+                 r.text.c_str());
+        // The order survives saving: features and modifiers interleave in the file.
+        auto files = io::projectFiles(*ses.revisions().current().project);
+        std::string xml = files["Main.component.xml"];
+        QVERIFY(xml.find("name=\"hollow\"") < xml.find("name=\"boss_post\"") && xml.find("name=\"boss_post\"") < xml.find("name=\"drill\""));
     }
 };
 

@@ -549,10 +549,11 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
 
 // [MOD-*] Modifiers in file order: each cuts (or intersects) its target layers with
 // its operand. Targets in instances change for this instance only [MOD-5].
-void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res) {
+void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res, const std::string* only) {
     const Component& comp = cs.component();
     const std::string& qn = comp.qualifiedName;
     for (auto& m : comp.modifiers) {
+        if (only && m.name != *only) continue;
         if (!eval::requiresHolds(m.requires_, comp, cs.params())) continue;
         std::string what = "modifier `" + m.name + "` (" + m.op + " of `" + m.operand + "`)";
         auto problem = [&](const std::string& code, const std::string& msg, const std::string& hint,
@@ -889,9 +890,175 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         fail(p);
     };
 
-    std::map<std::string, std::vector<std::pair<std::string, LabelledShape>>> perLayer; // layer -> (feature, solid)
-    std::vector<Body> throughBodies;   // through operands, sized when used
-    std::map<std::string, std::vector<std::string>> layerFeatures;   // features that made each layer, in order
+    // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
+    // different instances never fuse unless a layer of this Component merges them.
+    for (auto& name : cs.childNames()) {
+        eval::ComponentSystem* child = cs.child(name);
+        const Instance* decl = comp.instance(name);
+        BuildResult sub = buildCached(project, *child, opt, memo);
+        for (auto p : sub.problems) {
+            p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
+            p.component = qn;
+            res.problems.push_back(p);
+        }
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        cs.childTransform(name, R, t);
+        Eigen::Quaterniond qr(R);
+        gp_Trsf tr;
+        tr.SetRotation(gp_Quaternion(qr.x(), qr.y(), qr.z(), qr.w()));
+        tr.SetTranslationPart(gp_Vec(t.x(), t.y(), t.z()));
+        for (auto& b : sub.bodies) {
+            b.instance = b.instance.empty() ? name : name + "/" + b.instance;
+            b.reference = b.reference || (decl && decl->reference);
+            try {
+                if (b.through) {
+                    auto t2 = std::make_shared<Through>(*b.through);
+                    Eigen::Vector3d d = R * Eigen::Vector3d(b.through->dir[0], b.through->dir[1], b.through->dir[2]);
+                    for (int k = 0; k < 3; ++k) t2->dir[k] = d[k];
+                    // The profile's edges, through the same transform, with the instance in front.
+                    BRepBuilderAPI_Transform moved(*b.through->faces, tr, true);
+                    t2->faces = std::make_shared<TopoDS_Shape>(moved.Shape());
+                    t2->sideLabels.clear();
+                    auto prefixed = [&](FaceLabel l) {
+                        l.instance = l.instance.empty() ? name : name + "/" + l.instance;
+                        return l;
+                    };
+                    for (auto& [e, l] : b.through->sideLabels) {
+                        TopoDS_Shape m = moved.ModifiedShape(e);
+                        if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) t2->sideLabels.push_back({TopoDS::Edge(m), prefixed(l)});
+                    }
+                    t2->startLabel = prefixed(b.through->startLabel);
+                    t2->endLabel = prefixed(b.through->endLabel);
+                    b.through = t2;
+                }
+                if (b.shape) {
+                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
+                    if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
+                    // The child's box, transformed: exact for axis-aligned placements, a little loose
+                    // otherwise; recomputing a tight box over curved faces is slow.
+                    Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
+                    for (int c = 0; c < 8; ++c) {
+                        Eigen::Vector3d p((c & 1) ? b.bboxMax[0] : b.bboxMin[0], (c & 2) ? b.bboxMax[1] : b.bboxMin[1],
+                                          (c & 4) ? b.bboxMax[2] : b.bboxMin[2]);
+                        p = R * p + t;
+                        lo = lo.cwiseMin(p);
+                        hi = hi.cwiseMax(p);
+                    }
+                    for (int k = 0; k < 3; ++k) { b.bboxMin[k] = lo[k]; b.bboxMax[k] = hi[k]; }
+                }
+            } catch (const Standard_Failure& e) {
+                fail(kernelProblem(qn, "placing instance " + q(name), e.GetMessageString() ? e.GetMessageString() : "kernel exception", false, {name}));
+                continue;
+            }
+            auto& m = b.mesh;
+            for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+                Eigen::Vector3d v = R * Eigen::Vector3d(m.positions[i], m.positions[i + 1], m.positions[i + 2]) + t;
+                Eigen::Vector3d n = R * Eigen::Vector3d(m.normals[i], m.normals[i + 1], m.normals[i + 2]);
+                for (int k = 0; k < 3; ++k) { m.positions[i + size_t(k)] = float(v[k]); m.normals[i + size_t(k)] = float(n[k]); }
+            }
+            for (auto& e : m.edges)
+                for (size_t i = 0; i + 2 < e.size(); i += 3) {
+                    Eigen::Vector3d v = R * Eigen::Vector3d(e[i], e[i + 1], e[i + 2]) + t;
+                    for (int k = 0; k < 3; ++k) e[i + size_t(k)] = float(v[k]);
+                }
+            res.bodies.push_back(std::move(b));
+        }
+    }
+
+    // [LAY-6] Layers that collect child layers, before this Component's own steps:
+    // own features then fuse with the merged bodies, and modifiers cut them.
+    applyMerges(project, cs, res);
+
+    // This Component's own bodies of a layer (merged child bodies included).
+    auto layerBodies = [&](const std::string& layerName) {
+        std::vector<size_t> idx;
+        for (size_t i = 0; i < res.bodies.size(); ++i) {
+            const Body& b = res.bodies[i];
+            if (b.instance.empty() && b.layer == layerName && b.shape && !b.through) idx.push_back(i);
+        }
+        return idx;
+    };
+    // Replaces a layer's bodies by the solids of `shape` [LAY-2]: one body per solid.
+    auto replaceLayer = [&](const std::string& layerName, const std::vector<size_t>& old, const LabelledShape& shape,
+                            const std::vector<std::string>& features) {
+        const Layer* layer = comp.layer(layerName);
+        std::vector<size_t> idx = old;
+        std::sort(idx.rbegin(), idx.rend());
+        for (size_t i : idx) res.bodies.erase(res.bodies.begin() + long(i));
+        auto solids = solidsOf(shape.shape);
+        int index = 0;
+        for (auto& solid : solids) {
+            std::string why;
+            double vol;
+            ++index;
+            Body b;
+            b.layer = layerName;
+            b.name = solids.size() > 1 ? layerName + "#" + std::to_string(index) : layerName;
+            if (!validSolid(solid, why, vol)) {
+                fail(kernelProblem(qn, "body " + q(b.name), why, false, {layerName}));
+                continue;
+            }
+            b.construction = layer->kind == "construction";
+            b.role = layer->role;
+            b.material = layer->material;
+            if (auto m = project.material(layer->material)) b.colour = m->colour;
+            else if (b.construction) b.colour = "#80A0FF";
+            b.features = features;
+            setShape(b, solid, shape.labels ? restrictLabels(*shape.labels, solid) : nullptr);
+            res.bodies.push_back(std::move(b));
+        }
+    };
+    // The layer's bodies as one labelled shape (a compound when there are several).
+    auto layerShape = [&](const std::vector<size_t>& idx, std::vector<std::string>& features) {
+        BRep_Builder bb;
+        TopoDS_Compound comp2;
+        bb.MakeCompound(comp2);
+        std::vector<const Body*> bodies;
+        for (size_t i : idx) {
+            bb.Add(comp2, *res.bodies[i].shape);
+            bodies.push_back(&res.bodies[i]);
+            for (auto& f : res.bodies[i].features)
+                if (std::find(features.begin(), features.end(), f) == features.end()) features.push_back(f);
+        }
+        TopoDS_Shape shape = idx.size() == 1 ? *res.bodies[idx[0]].shape : TopoDS_Shape(comp2);
+        auto labels = labelFaces(shape, [&](const TopoDS_Face& face) {
+            for (auto* b : bodies)
+                if (b->labels)
+                    if (auto* ls = b->labels->find(face)) return *ls;
+            return LabelSet{};
+        });
+        return LabelledShape{shape, labels};
+    };
+    // [LAY-2] A feature's solid fuses with what its layer holds at this step.
+    auto fuseIntoLayer = [&](const std::string& layerName, const std::string& featureName, const LabelledShape& part) {
+        auto idx = layerBodies(layerName);
+        std::vector<std::string> features;
+        LabelledShape cur = part;
+        if (!idx.empty()) {
+            std::vector<LabelledShape> inputs;
+            for (size_t i : idx) {
+                inputs.push_back({*res.bodies[i].shape, res.bodies[i].labels});
+                for (auto& f : res.bodies[i].features)
+                    if (std::find(features.begin(), features.end(), f) == features.end()) features.push_back(f);
+            }
+            inputs.push_back(part);
+            std::string err;
+            std::optional<LabelledShape> fused;
+            try {
+                fused = fuseAll(inputs, err);
+            } catch (const Standard_Failure& e) {
+                err = e.GetMessageString() ? e.GetMessageString() : "kernel exception";
+            }
+            if (!fused) {
+                fail(kernelProblem(qn, "fuse of " + q(featureName) + " into layer " + q(layerName), err, false, {featureName}));
+                return;
+            }
+            cur = *fused;
+        }
+        features.push_back(featureName);
+        replaceLayer(layerName, idx, cur, features);
+    };
 
     auto vecText = [](const Eigen::Vector3d& v) {
         char b[96];
@@ -908,24 +1075,16 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
 
     // [FT-4, LBL-5] Fillet or chamfer: the layer's body so far, its edges found by query anchors.
     auto applyRounding = [&](const Feature& f, const std::string& fname) {
-        auto& parts = perLayer[f.layer];
-        if (parts.empty()) {
-            designProblem("nothing_to_round", fname + ": layer " + q(f.layer) + " has no body yet when this feature comes",
-                          "add the fillet after the features that make the body (features apply in order)", "labels", {f.name});
+        auto layerIdx = layerBodies(f.layer);
+        if (layerIdx.empty()) {
+            designProblem("nothing_to_round", fname + ": layer " + q(f.layer) + " has no body yet at this step",
+                          "add the fillet after the features that make the body (steps apply in order)", "labels", {f.name});
             return;
         }
-        TopoDS_Shape body = parts[0].second.shape;
-        FaceLabelsPtr labels = parts[0].second.labels;
-        for (size_t i = 1; i < parts.size(); ++i) {
-            BRepAlgoAPI_Fuse fuse(body, parts[i].second.shape);
-            if (!fuse.IsDone() || fuse.HasErrors()) {
-                fail(kernelProblem(qn, fname + ": fusing layer " + q(f.layer) + " before it", "the boolean operation did not complete", false, {f.name}));
-                return;
-            }
-            fuse.SimplifyResult();
-            labels = carryLabels(fuse, {{body, labels}, parts[i].second}, fuse.Shape());
-            body = fuse.Shape();
-        }
+        std::vector<std::string> layerFeatureNames;
+        LabelledShape current = layerShape(layerIdx, layerFeatureNames);
+        TopoDS_Shape body = current.shape;
+        FaceLabelsPtr labels = current.labels;
         // The edges, with each query's expected count [QRY-3].
         std::vector<QueryBody> qb{{f.layer, body, labels}};
         std::vector<TopoDS_Edge> edges;
@@ -1054,11 +1213,26 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         std::string why;
         double vol;
         if (!validSolid(result, why, vol)) { tooLarge(why); return; }
-        parts = {{f.name, LabelledShape{result, resultLabels}}};
-        layerFeatures[f.layer].push_back(f.name);
+        layerFeatureNames.push_back(f.name);
+        replaceLayer(f.layer, layerIdx, LabelledShape{result, resultLabels}, layerFeatureNames);
     };
 
-    for (const Feature& f : comp.features) {
+    // [BLD-1] Features and modifiers, in their declared order (step).
+    struct Step {
+        int step;
+        const Feature* feature;
+        const Modifier* modifier;
+    };
+    std::vector<Step> steps;
+    for (auto& f : comp.features) steps.push_back({f.step, &f, nullptr});
+    for (auto& m : comp.modifiers) steps.push_back({m.step, nullptr, &m});
+    std::stable_sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) { return a.step < b.step; });
+    for (const Step& st : steps) {
+        if (st.modifier) {
+            applyModifiers(project, cs, res, &st.modifier->name);
+            continue;
+        }
+        const Feature& f = *st.feature;
         try {
             if (!eval::requiresHolds(f.requires_, comp, cs.params())) continue;
             const std::string fname = "feature " + q(f.name) + " of " + q(qn);
@@ -1519,7 +1693,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 b.through->sideLabels = throughSides;
                 b.through->startLabel = startLabel;
                 b.through->endLabel = endLabel;
-                throughBodies.push_back(std::move(b));
+                res.bodies.push_back(std::move(b));
                 continue;
             }
             if (broken || first) {
@@ -1527,8 +1701,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     designProblem("profile_invalid", fname + ": the selected loops contain no outline", {}, "sketches", {f.name});
                 continue;
             }
-            perLayer[f.layer].push_back({f.name, LabelledShape{result, resultLabels}});
-            layerFeatures[f.layer].push_back(f.name);
+            fuseIntoLayer(f.layer, f.name, LabelledShape{result, resultLabels});
         } catch (const Rejection& r) {
             Problem p = r.problem;
             p.component = qn;
@@ -1538,149 +1711,6 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                                false, {f.name}));
         }
     }
-
-    // [LAY-2] Geometry in the same layer fuses; different layers never fuse.
-    for (auto& [layerName, parts] : perLayer) {
-        const Layer* layer = comp.layer(layerName);
-        TopoDS_Shape fused = parts[0].second.shape;
-        FaceLabelsPtr fusedLabels = parts[0].second.labels;
-        std::vector<std::string> features = {parts[0].first};
-        bool ok = true;
-        for (size_t i = 1; i < parts.size(); ++i) {
-            try {
-                BRepAlgoAPI_Fuse fuse(fused, parts[i].second.shape);
-                if (!fuse.IsDone() || fuse.HasErrors()) {
-                    fail(kernelProblem(qn, "fuse of " + q(parts[i - 1].first) + " and " + q(parts[i].first) + " in layer " + q(layerName),
-                                       "the boolean operation did not complete", false, {parts[i - 1].first, parts[i].first}));
-                    ok = false;
-                    break;
-                }
-                fuse.SimplifyResult();
-                fusedLabels = carryLabels(fuse, {{fused, fusedLabels}, parts[i].second}, fuse.Shape());
-                fused = fuse.Shape();
-                features.push_back(parts[i].first);
-            } catch (const Standard_Failure& e) {
-                fail(kernelProblem(qn, "fuse in layer " + q(layerName), e.GetMessageString() ? e.GetMessageString() : "kernel exception", false, {}));
-                ok = false;
-                break;
-            }
-        }
-        if (!ok) continue;
-        int index = 0;
-        int count = 0;
-        for (TopExp_Explorer ex(fused, TopAbs_SOLID); ex.More(); ex.Next()) ++count;
-        for (TopExp_Explorer ex(fused, TopAbs_SOLID); ex.More(); ex.Next()) {
-            const TopoDS_Shape& solid = ex.Current();
-            std::string why;
-            double vol;
-            ++index;
-            Body b;
-            b.layer = layerName;
-            b.name = count > 1 ? layerName + "#" + std::to_string(index) : layerName;
-            if (!validSolid(solid, why, vol)) {
-                fail(kernelProblem(qn, "body " + q(b.name), why, false, {layerName}));
-                continue;
-            }
-            b.construction = layer->kind == "construction";
-            b.role = layer->role;
-            b.material = layer->material;
-            if (auto m = project.material(layer->material)) b.colour = m->colour;
-            else if (b.construction) b.colour = "#80A0FF";
-            b.features = layerFeatures[layerName];
-            b.shape = std::make_shared<TopoDS_Shape>(solid);
-            b.labels = fusedLabels ? restrictLabels(*fusedLabels, solid) : nullptr;
-            Bnd_Box box;
-            BRepBndLib::AddOptimal(solid, box, false, false);
-            if (!box.IsVoid()) {
-                double x0, y0, z0, x1, y1, z1;
-                box.Get(x0, y0, z0, x1, y1, z1);
-                b.bboxMin[0] = x0; b.bboxMin[1] = y0; b.bboxMin[2] = z0;
-                b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
-            }
-            res.bodies.push_back(std::move(b));
-        }
-    }
-
-    for (auto& b : throughBodies) res.bodies.push_back(std::move(b));
-
-    // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
-    // different instances never fuse unless a layer of this Component merges them.
-    for (auto& name : cs.childNames()) {
-        eval::ComponentSystem* child = cs.child(name);
-        const Instance* decl = comp.instance(name);
-        BuildResult sub = buildCached(project, *child, opt, memo);
-        for (auto p : sub.problems) {
-            p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
-            p.component = qn;
-            res.problems.push_back(p);
-        }
-        Eigen::Matrix3d R;
-        Eigen::Vector3d t;
-        cs.childTransform(name, R, t);
-        Eigen::Quaterniond qr(R);
-        gp_Trsf tr;
-        tr.SetRotation(gp_Quaternion(qr.x(), qr.y(), qr.z(), qr.w()));
-        tr.SetTranslationPart(gp_Vec(t.x(), t.y(), t.z()));
-        for (auto& b : sub.bodies) {
-            b.instance = b.instance.empty() ? name : name + "/" + b.instance;
-            b.reference = b.reference || (decl && decl->reference);
-            try {
-                if (b.through) {
-                    auto t2 = std::make_shared<Through>(*b.through);
-                    Eigen::Vector3d d = R * Eigen::Vector3d(b.through->dir[0], b.through->dir[1], b.through->dir[2]);
-                    for (int k = 0; k < 3; ++k) t2->dir[k] = d[k];
-                    // The profile's edges, through the same transform, with the instance in front.
-                    BRepBuilderAPI_Transform moved(*b.through->faces, tr, true);
-                    t2->faces = std::make_shared<TopoDS_Shape>(moved.Shape());
-                    t2->sideLabels.clear();
-                    auto prefixed = [&](FaceLabel l) {
-                        l.instance = l.instance.empty() ? name : name + "/" + l.instance;
-                        return l;
-                    };
-                    for (auto& [e, l] : b.through->sideLabels) {
-                        TopoDS_Shape m = moved.ModifiedShape(e);
-                        if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) t2->sideLabels.push_back({TopoDS::Edge(m), prefixed(l)});
-                    }
-                    t2->startLabel = prefixed(b.through->startLabel);
-                    t2->endLabel = prefixed(b.through->endLabel);
-                    b.through = t2;
-                }
-                if (b.shape) {
-                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
-                    if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
-                    // The child's box, transformed: exact for axis-aligned placements, a little loose
-                    // otherwise; recomputing a tight box over curved faces is slow.
-                    Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
-                    for (int c = 0; c < 8; ++c) {
-                        Eigen::Vector3d p((c & 1) ? b.bboxMax[0] : b.bboxMin[0], (c & 2) ? b.bboxMax[1] : b.bboxMin[1],
-                                          (c & 4) ? b.bboxMax[2] : b.bboxMin[2]);
-                        p = R * p + t;
-                        lo = lo.cwiseMin(p);
-                        hi = hi.cwiseMax(p);
-                    }
-                    for (int k = 0; k < 3; ++k) { b.bboxMin[k] = lo[k]; b.bboxMax[k] = hi[k]; }
-                }
-            } catch (const Standard_Failure& e) {
-                fail(kernelProblem(qn, "placing instance " + q(name), e.GetMessageString() ? e.GetMessageString() : "kernel exception", false, {name}));
-                continue;
-            }
-            auto& m = b.mesh;
-            for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
-                Eigen::Vector3d v = R * Eigen::Vector3d(m.positions[i], m.positions[i + 1], m.positions[i + 2]) + t;
-                Eigen::Vector3d n = R * Eigen::Vector3d(m.normals[i], m.normals[i + 1], m.normals[i + 2]);
-                for (int k = 0; k < 3; ++k) { m.positions[i + size_t(k)] = float(v[k]); m.normals[i + size_t(k)] = float(n[k]); }
-            }
-            for (auto& e : m.edges)
-                for (size_t i = 0; i + 2 < e.size(); i += 3) {
-                    Eigen::Vector3d v = R * Eigen::Vector3d(e[i], e[i + 1], e[i + 2]) + t;
-                    for (int k = 0; k < 3; ++k) e[i + size_t(k)] = float(v[k]);
-                }
-            res.bodies.push_back(std::move(b));
-        }
-    }
-
-    applyMerges(project, cs, res);
-    applyModifiers(project, cs, res);
 
     // At the top of the build, a through operand nothing used is sized from all the
     // other bodies, so that it can be shown.

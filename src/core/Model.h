@@ -91,6 +91,7 @@ struct Feature : MemberBase {
     std::string radius;                // fillet: radius expression
     std::string pathSketch;            // sweep: the sketch holding the path
     std::vector<std::string> path;     // sweep: the path's entities, in order from its start [FT-3]
+    int step = 0;                      // [BLD-1] position in the build order, shared with modifiers
 };
 
 // [LAY-*]
@@ -109,6 +110,7 @@ struct Modifier : MemberBase {
     std::string op = "cut";            // cut | intersect
     std::string operand;               // own layer, or an instance's exposed layer ("servo.screw_clearance")
     std::vector<std::string> targets;  // own layers or instances' exposed layers
+    int step = 0;                      // [BLD-1] position in the build order, shared with features
 };
 
 // [ANC-*] An anchor. The definition is text in the anchor vocabulary (guide "anchors").

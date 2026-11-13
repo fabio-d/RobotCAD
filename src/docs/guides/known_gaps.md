@@ -7,8 +7,6 @@ What this version does not do, so you can tell the user.
   mates, 3D views (with query highlights), measurements, interference checks, branch retry, revisions and save.
   Not yet: joints and poses (5), envelopes (6), libraries, import and mirroring (7), loops (8), git, export and
   drawings (9).
-- Fillets and chamfers round edges of a layer's own features, before merges and modifiers: an edge made by a
-  modifier cut (a hole's rim) cannot be rounded yet.
 - A sweep labels all faces made by one profile curve alike, whichever path curve they follow (count them with
   {count: N}).
 - Query anchors cannot place things (mates, sketch planes): use analytic anchors.

@@ -57,7 +57,7 @@ profile's size folds the solid and is rejected.
 
 ## Fillet and chamfer
 fillet(name, {edges, radius, layer}) and chamfer(name, {edges, distance, layer}) take edges query anchors (guide
-"labels"), evaluated on the layer as built by the features before them. Order matters: a fillet's rim query counts the
+"labels"), evaluated on the layer as built by the steps before them (cuts included; guide "layers", Build order). Order matters: a fillet's rim query counts the
 edges that exist at that point. Rounds that meet other rounds are hard for the kernel: round connected edges in one
 feature when you can.
 

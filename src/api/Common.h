@@ -60,6 +60,50 @@ void applyCommonOptions(const QJSValue& opts, M& m) {
     if (auto n = field(opts, "note")) m.notes.push_back(*n);
 }
 
+// [BLD-1] Position of a new feature or modifier in the build order: the end, or
+// {before: "name"} / {after: "name"} another feature or modifier. Renumbers the
+// steps so they stay 1..n. Rejects an unknown name.
+inline int placeStep(script::CallContext& ctx, Component& c, const QJSValue& opts, const std::string& self = {}) {
+    auto before = field(opts, "before"), after = field(opts, "after");
+    std::vector<int*> ops;   // in build order
+    std::vector<std::string> names;
+    {
+        std::vector<std::tuple<int, int*, std::string>> all;
+        for (auto& f : c.features)
+            if (f.name != self) all.push_back({f.step, &f.step, f.name});
+        for (auto& m : c.modifiers)
+            if (m.name != self) all.push_back({m.step, &m.step, m.name});
+        std::stable_sort(all.begin(), all.end(), [](auto& a, auto& b) { return std::get<0>(a) < std::get<0>(b); });
+        for (auto& [st, p, n] : all) { ops.push_back(p); names.push_back(n); }
+    }
+    if (!before && !after) {
+        int mx = 0;
+        for (int* p : ops) mx = std::max(mx, *p);
+        return mx + 1;
+    }
+    if (before && after) throw reject("invalid_argument", ctx.currentFunction + ": give `before` or `after`, not both", {}, "sketches");
+    const std::string& ref = before ? *before : *after;
+    auto it = std::find(names.begin(), names.end(), ref);
+    if (it == names.end()) {
+        std::vector<std::pair<int, std::string>> full;   // the whole order, the moved step included
+        for (auto& f : c.features) full.push_back({f.step, f.name});
+        for (auto& m : c.modifiers) full.push_back({m.step, m.name});
+        std::stable_sort(full.begin(), full.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        std::string list;
+        for (auto& n : full) list += (list.empty() ? "" : ", ") + q(n.second);
+        throw reject("unknown_member", ctx.currentFunction + ": there is no feature or modifier " + q(ref) + " in " + q(c.qualifiedName) +
+                                           (list.empty() ? std::string() : "; the build order is " + list),
+                     {}, "layers");
+    }
+    size_t pos = size_t(it - names.begin()) + (after ? 1 : 0);
+    int step = 0, mine = 0;
+    for (size_t i = 0; i <= ops.size(); ++i) {
+        if (i == pos) mine = ++step;
+        if (i < ops.size()) *ops[i] = ++step;
+    }
+    return mine;
+}
+
 } // namespace rc::api
 
 namespace rc::geom { struct BuildResult; }
