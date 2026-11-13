@@ -1,4 +1,5 @@
 #include "eval/Validate.h"
+#include "solver/Profile.h"
 #include "eval/Mechanism.h"
 #include "eval/Poses.h"
 
@@ -637,6 +638,7 @@ ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Ch
 }
 
 std::vector<Problem> validateComponent(const Project& project, const std::string& qn) {
+    solver::profile::Scope ps(solver::profile::Validations);
     std::vector<Problem> out;
     const Component* comp = project.component(qn);
     if (!comp) return out;

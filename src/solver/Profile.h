@@ -29,6 +29,9 @@ enum Counter : int {
     AnalysisCacheMisses,
     PoseCacheHits,
     PoseCacheMisses,
+    GeometryBuilds,
+    InterferenceChecks,
+    Validations,
     kCount
 };
 
@@ -36,7 +39,8 @@ inline const char* name(int c) {
     static const char* n[] = {"systems built", "dof reports", "jacobians", "rank dense", "rank sparse",
                               "sparse untrusted", "step dense", "step sparse", "newton iterations",
                               "conditioning dense", "conditioning sparse", "nullspace dense", "nullspace sparse",
-                              "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses"};
+                              "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses",
+                              "geometry builds", "interference checks", "validations"};
     return n[c];
 }
 

@@ -179,6 +179,7 @@ public:
 
     // Analysis at the current values.
     DofReport dofReport() const;
+    DofReport computeDofReport() const;   // without the cache [PERF-4]
     std::vector<int> blocks() const { return sys_.allBlocks(); }
 
     // Geometry of each sketch after solving.

@@ -1,4 +1,5 @@
 #include "geom/Build.h"
+#include "solver/Profile.h"
 
 #include "eval/Loops.h"
 
@@ -801,6 +802,7 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
 }
 
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built) {
+    solver::profile::Scope ps(solver::profile::InterferenceChecks);
     // [CD-1] Two different material bodies must not share volume. Touching is
     // fine (the common part has no volume); construction layers and reference
     // instances never count.
@@ -2252,6 +2254,7 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
 } // namespace
 
 BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt) {
+    solver::profile::Scope ps(solver::profile::GeometryBuilds);
     KeyMemo memo;
     return buildCached(project, cs, opt, memo);
 }

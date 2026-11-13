@@ -4,14 +4,22 @@
 #include "eval/Anchors.h"
 #include "eval/Poses.h"
 #include "eval/Loops.h"
+#include "io/ProjectIO.h"
 #include "expr/Ast.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <list>
+#include <mutex>
+#include <unordered_map>
 #include <numbers>
 #include <numeric>
+#include <set>
 #include <sstream>
 
 namespace rc::eval {
@@ -2198,7 +2206,139 @@ std::string quote(const std::string& s) { return "`" + s + "`"; }
 constexpr double kNearSingular = 1e-4;
 } // namespace
 
+namespace {
+// [PERF-4] DOF reports by content. One edit used to analyse the same system up to twelve times
+// (script checks, change report, validation, the window's panes). The key is the solver system
+// itself (unknowns with exact values, blocks, the expression graph) plus the definitions of every
+// Component in the tree (the report names their anchors): equal keys give equal reports.
+// ROBOTCAD_ANALYSIS_CACHE=off disables it, =verify recomputes every hit and aborts on a difference.
+struct KeyHasher {
+    std::uint64_t a = 0xcbf29ce484222325ull, b = 0x84222325cbf29ce4ull;
+    void bytes(const void* p, size_t n) {
+        auto* c = static_cast<const unsigned char*>(p);
+        for (size_t i = 0; i < n; ++i) {
+            a = (a ^ c[i]) * 0x100000001b3ull;
+            b = (b ^ c[i]) * 0x880355f21e6d1965ull;
+            b ^= b >> 29;
+        }
+    }
+    template <class T> void pod(const T& v) { bytes(&v, sizeof v); }
+    void str(const std::string& s) { pod(s.size()); bytes(s.data(), s.size()); }
+};
+struct AnalysisKey {
+    std::uint64_t a, b;
+    bool operator==(const AnalysisKey&) const = default;
+};
+struct AnalysisKeyHash {
+    size_t operator()(const AnalysisKey& k) const { return size_t(k.a ^ (k.b * 0x9E3779B97F4A7C15ull)); }
+};
+enum class CacheMode { On, Off, Verify };
+CacheMode analysisCacheMode() {
+    static const CacheMode m = [] {
+        const char* e = std::getenv("ROBOTCAD_ANALYSIS_CACHE");
+        if (e && !std::strcmp(e, "off")) return CacheMode::Off;
+        if (e && !std::strcmp(e, "verify")) return CacheMode::Verify;
+        return CacheMode::On;
+    }();
+    return m;
+}
+struct AnalysisCache {
+    std::mutex mutex;
+    std::list<std::pair<AnalysisKey, DofReport>> lru;   // most recent first
+    std::unordered_map<AnalysisKey, std::list<std::pair<AnalysisKey, DofReport>>::iterator, AnalysisKeyHash> index;
+    static constexpr size_t kMax = 256;
+};
+AnalysisCache& analysisCache() {
+    static AnalysisCache c;
+    return c;
+}
+std::string reportFingerprint(const DofReport& r) {
+    std::string s = r.text("") + "|" + std::to_string(r.jointDof) + "|" + (r.unreliable ? r.unreliableReason : "");
+    for (auto& g : r.groups) {
+        s += "|" + std::to_string(g.dof) + ":" + g.text;
+        for (auto& m : g.members) s += "," + m;
+    }
+    return s;
+}
+} // namespace
+
 DofReport ComponentSystem::dofReport() const {
+    const CacheMode mode = analysisCacheMode();
+    if (mode == CacheMode::Off) return computeDofReport();
+    KeyHasher h;
+    h.str("dof-report-1");
+    h.str(comp_.qualifiedName);
+    h.str(prefix_);
+    for (auto& u : sys_.unknowns) {
+        h.str(u.path);
+        h.pod(int(u.role));
+        h.pod(u.value);
+    }
+    for (auto& bl : sys_.blocks) {
+        h.str(bl.name);
+        h.str(bl.declaredIn);
+        h.pod(bl.rows.size());
+        for (int r : bl.rows) h.pod(r);
+        h.pod(bl.aux);
+        h.pod(bl.nominal);
+        h.pod(bl.merges.size());
+        for (auto [x, y] : bl.merges) { h.pod(x); h.pod(y); }
+        h.pod(char(bl.temporary));
+        h.pod(char(bl.internal));
+        h.pod(char(bl.posePin));
+        h.pod(char(bl.pinnedByParent));
+    }
+    h.pod(sys_.graph.size());
+    for (size_t i = 0; i < sys_.graph.size(); ++i) {
+        const auto& n = sys_.graph.node(int(i));
+        h.pod(n.op);
+        h.pod(n.a);
+        h.pod(n.b);
+        h.pod(n.c);
+    }
+    {   // the definitions of every Component in the tree
+        std::set<std::string> seen;
+        std::function<void(const Component&)> walk = [&](const Component& c) {
+            if (!seen.insert(c.qualifiedName).second) return;
+            h.str(io::componentToXml(c));
+            for (auto& in : c.instances)
+                if (const Component* cc = project_.component(in.component)) walk(*cc);
+        };
+        walk(comp_);
+    }
+    const AnalysisKey key{h.a, h.b};
+    AnalysisCache& cache = analysisCache();
+    {
+        std::lock_guard lock(cache.mutex);
+        if (auto it = cache.index.find(key); it != cache.index.end()) {
+            cache.lru.splice(cache.lru.begin(), cache.lru, it->second);
+            DofReport hit = it->second->second;
+            solver::profile::add(solver::profile::AnalysisCacheHits);
+            if (mode != CacheMode::Verify) return hit;
+            DofReport fresh = computeDofReport();
+            if (reportFingerprint(fresh) != reportFingerprint(hit)) {
+                std::fprintf(stderr, "ROBOTCAD_ANALYSIS_CACHE=verify: cached DOF report differs for %s\n",
+                             comp_.qualifiedName.c_str());
+                std::abort();
+            }
+            return fresh;
+        }
+    }
+    solver::profile::add(solver::profile::AnalysisCacheMisses);
+    DofReport rep = computeDofReport();
+    std::lock_guard lock(cache.mutex);
+    if (!cache.index.count(key)) {
+        cache.lru.emplace_front(key, rep);
+        cache.index[key] = cache.lru.begin();
+        if (cache.lru.size() > AnalysisCache::kMax) {
+            cache.index.erase(cache.lru.back().first);
+            cache.lru.pop_back();
+        }
+    }
+    return rep;
+}
+
+DofReport ComponentSystem::computeDofReport() const {
     solver::profile::Scope ps(solver::profile::DofReports);
     DofReport rep;
     auto x = sys_.values();
