@@ -400,14 +400,54 @@ Eigen::MatrixXd System::nullspace(const std::vector<double>& x, const std::vecto
     evaluate(x, blockIds, r, &J);
     Eigen::Index n = Eigen::Index(unknowns.size());
     if (J.rows() == 0) return Eigen::MatrixXd::Identity(n, n);
-    profile::Scope ps(profile::NullspaceDense);
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(J, Eigen::ComputeFullV);
-    auto sv = svd.singularValues();
-    double tol = rankTolerance(sv);
-    int rank = 0;
-    for (Eigen::Index i = 0; i < sv.size(); ++i)
-        if (sv[i] > tol) ++rank;
-    return svd.matrixV().rightCols(n - rank);
+    auto dense = [&] {
+        profile::Scope ps(profile::NullspaceDense);
+        Eigen::JacobiSVD<Eigen::MatrixXd> svd(J, Eigen::ComputeFullV);
+        auto sv = svd.singularValues();
+        double tol = rankTolerance(sv);
+        int rank = 0;
+        for (Eigen::Index i = 0; i < sv.size(); ++i)
+            if (sv[i] > tol) ++rank;
+        return Eigen::MatrixXd(svd.matrixV().rightCols(n - rank));
+    };
+    // [PERF-3] Sparse: J P = Q [R11 R12; 0 0], so the columns of P [-R11^-1 R12; I] span the
+    // nullspace; orthonormalised (n x d with d the DOF, small). Its span is the dense one when the
+    // factor is trusted (same rank); callers use only the span (row-echelon groups, row norms).
+    auto sparse = [&]() -> std::optional<Eigen::MatrixXd> {
+        if (!J.allFinite()) return std::nullopt;
+        profile::Scope ps(profile::NullspaceSparse);
+        Eigen::SparseMatrix<double> A = J.sparseView(0.0, 0.0);
+        A.makeCompressed();
+        auto f = trustedOrNull(sparseFactor(A, 1e-9, 1.0));
+        if (!f) return std::nullopt;
+        const Eigen::Index k = f->k, d = n - k;
+        if (d == 0) return Eigen::MatrixXd(n, 0);
+        Eigen::MatrixXd B = Eigen::MatrixXd::Zero(n, d);   // in the permuted column order
+        if (k > 0) {
+            Eigen::MatrixXd R12 = Eigen::MatrixXd(f->R.topRows(k).rightCols(d));
+            B.topRows(k) = -Eigen::MatrixXd(f->R11.triangularView<Eigen::Upper>().solve(R12));
+        }
+        B.bottomRows(d).setIdentity();
+        Eigen::MatrixXd N = f->qr.colsPermutation() * B;
+        if (!N.allFinite()) return std::nullopt;
+        Eigen::HouseholderQR<Eigen::MatrixXd> qr(N);
+        return Eigen::MatrixXd(qr.householderQ() * Eigen::MatrixXd::Identity(n, d));
+    };
+    const RankMode mode = rankMode();
+    if (mode == RankMode::Dense || (mode == RankMode::Auto && J.cols() < kSparseFromColumns)) return dense();
+    auto sp = sparse();
+    if (mode == RankMode::Check) {
+        Eigen::MatrixXd d = dense();
+        // Same subspace: equal projectors.
+        if (sp && (sp->cols() != d.cols() ||
+                   (*sp * sp->transpose() - d * d.transpose()).norm() > 1e-6 * std::max<double>(1.0, double(d.cols())))) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: nullspace differs (dense %ld, sparse %ld columns)\n",
+                         long(d.cols()), long(sp->cols()));
+            std::abort();
+        }
+        return d;
+    }
+    return sp ? *sp : dense();
 }
 
 int System::removedBy(const std::vector<double>& x, const std::vector<int>& base, int added) const {

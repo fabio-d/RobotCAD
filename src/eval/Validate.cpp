@@ -158,7 +158,8 @@ std::vector<std::string> movedFreeDimensions(const ComponentSystem& before, cons
         if (valuesClose(old, u.value)) continue;
         if (!nullspace) nullspace = sys.nullspace(x, designBlocks(sys));
         const Eigen::MatrixXd& N = *nullspace;
-        bool isFree = N.cols() > 0 && N.row(Eigen::Index(i)).cwiseAbs().maxCoeff() > 1e-7;
+        // The row norm does not depend on which orthonormal basis of the nullspace is used.
+        bool isFree = N.cols() > 0 && N.row(Eigen::Index(i)).norm() > 1e-7;
         if (!isFree) continue;
         std::ostringstream o;
         o.precision(6);
