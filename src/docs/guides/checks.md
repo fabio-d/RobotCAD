@@ -18,5 +18,9 @@ with both body paths, the common volume, its centre and its extent, so you can s
 layer are fused into one part, so parts that are meant to be one piece belong in one layer (merge instance layers
 with declare_layer {merge}). Construction layers and reference instances never count. Run check_design after placing
 anything next to something else: a part sketched on the wrong plane shows up here first.
+Interference and keep-out problems are reported, not rejected: the edit is applied, and check_design (and the
+Problems panel) list them until you fix them. Only declared checks and errors (broken references, invalid bodies)
+reject an edit. To require that two values are equal within a tolerance, write one check:
+`abs(lid.lid_length - box.box_length) < 0.01mm`.
 
 Nothing physical is checked: no mass, strength or stability.

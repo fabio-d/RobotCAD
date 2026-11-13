@@ -1,6 +1,10 @@
 #include "api/Convert.h"
 
+#include "api/Registry.h"
 #include "expr/Ast.h"
+#include "expr/Semantics.h"
+
+#include <QJSValueIterator>
 #include "expr/Units.h"
 
 #include <QJsonArray>
@@ -71,6 +75,60 @@ QJSValue argObject(script::CallContext& ctx, const Args& a, size_t i, const char
     }
     if (!a[i].isObject() || a[i].isArray() || a[i].isCallable())
         throw badArgument(ctx, std::string("argument `") + name + "` must be a { ... } value, got " + kindOf(a[i]));
+    // Keys the signature does not list are rejected: a misspelt option would otherwise be
+    // ignored silently and the call would do something else than intended.
+    if (const FunctionDef* f = Registry::instance().find(ctx.currentFunction); f && i < f->args.size()) {
+        const std::string& type = f->args[i].type;
+        std::vector<std::string> keys;
+        bool open = false;   // "..." or an index signature accepts any key
+        size_t l = type.find('{'), r = std::string::npos;
+        if (l == 0) {   // the brace that closes the first one must end the type: no unions
+            int d = 0;
+            for (size_t k = 0; k < type.size(); ++k) {
+                if (type[k] == '{') ++d;
+                if (type[k] == '}' && --d == 0) { r = k; break; }
+            }
+            if (r != std::string::npos && type.find_first_not_of(" ", r + 1) != std::string::npos) r = std::string::npos;
+        }
+        if (l == 0 && r != std::string::npos) {
+            // Split the outer braces' content at top-level commas; each part is "key?: type".
+            std::vector<std::string> parts;
+            std::string cur;
+            int depth = 0;
+            for (size_t k = l + 1; k < r; ++k) {
+                char ch = type[k];
+                if (ch == '{' || ch == '[' || ch == '(' || ch == '<') ++depth;
+                if (ch == '}' || ch == ']' || ch == ')' || ch == '>') --depth;
+                if (ch == ',' && depth == 0) { parts.push_back(cur); cur.clear(); }
+                else cur += ch;
+            }
+            parts.push_back(cur);
+            for (auto& part : parts) {
+                if (part.find("...") != std::string::npos) open = true;
+                auto colon = part.find(':');
+                if (colon == std::string::npos) continue;
+                std::string key = part.substr(0, colon);
+                key.erase(std::remove_if(key.begin(), key.end(), [](char c) { return std::isspace((unsigned char)c) || c == '?'; }), key.end());
+                if (key.empty() || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+                    open = true;
+                else keys.push_back(key);
+            }
+        }
+        if (!keys.empty() && !open) {
+            QJSValueIterator it(a[i]);
+            while (it.hasNext()) {
+                it.next();
+                std::string k = it.name().toStdString();
+                if (std::find(keys.begin(), keys.end(), k) != keys.end()) continue;
+                std::string m = std::string("argument `") + name + "` has no key `" + k + "`";
+                auto sug = expr::suggestNames(k, keys);
+                if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+                std::string list;
+                for (auto& x : keys) list += (list.empty() ? "" : ", ") + x;
+                throw badArgument(ctx, m + " (keys: " + list + ")");
+            }
+        }
+    }
     return a[i];
 }
 

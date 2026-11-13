@@ -570,6 +570,12 @@ private slots:
         QVERIFY2(!txt(r).contains("inner_width"), r.text.c_str());
         r = run(ses, "edit", "add_constraint(\"Main\", equation(\"inner_width = 70mm\"));");
         QVERIFY2(r.isError, r.text.c_str());
+        // A misspelt option key is rejected with the keys the signature lists.
+        r = run(ses, "edit", "move_instance(\"Main\", \"peg\", {position: [0, 0, 10]});");
+        QVERIFY2(r.isError && txt(r).contains("has no key `position`") && txt(r).contains("translate"), r.text.c_str());
+        // A tolerant equality is one check.
+        r = run(ses, "edit", "add_check(\"Main\", \"inner_matches\", \"abs(inner_width - 76mm) < 0.01mm\", \"Inner width as drawn\");");
+        QVERIFY2(!r.isError, r.text.c_str());
     }
 
     void buildOrder() {
