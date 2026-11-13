@@ -184,7 +184,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     resizeDocks({outlineDock, md}, {660, 330}, Qt::Vertical);
     poseTimer_ = new QTimer(this);
     poseTimer_->setSingleShot(true);
-    poseTimer_->setInterval(200);   // a quick scroll of a slider gives one rebuild, not one per step
+    // [UI-R2] While a slider moves, previews follow it (each from the pose on screen; the job
+    // queue keeps only the newest). When it rests, the exact pose, solved from home.
+    poseTimer_->setInterval(300);
     connect(poseTimer_, &QTimer::timeout, this, [this] {
         if (Tab* t = currentTab()) refreshTab(*t, true);
         publishViewerState();
@@ -233,6 +235,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     statusMcp_ = new QLabel;
     statusRevision_ = new QLabel;
     statusSaved_ = new QLabel;
+    statusBusy_ = new QLabel;
+    statusBar()->addPermanentWidget(statusBusy_);
     statusBar()->addPermanentWidget(statusSaved_);
     statusBar()->addPermanentWidget(statusRevision_);
     statusBar()->addPermanentWidget(statusMcp_);
@@ -354,15 +358,59 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     onTabChanged();
 }
 
-void MainWindow::refreshTab(Tab& t, bool keepCamera) {
-    auto project = projectFor(t);
-    tabProblems_.clear();
-    if (!project->component(t.component)) {
-        t.view->setScene({}, keepCamera);
-        return;
+void MainWindow::setBusy(bool on) {
+    busy_ += on ? 1 : -1;
+    if (busy_ < 0) busy_ = 0;
+    statusBusy_->setText(busy_ ? "<i>updating...</i>" : "");
+}
+
+void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
+    // [UI-R1] Built on a pool thread from an immutable revision; applied here when done.
+    if (!keepCamera) t.fitPending = true;
+    if (!t.sceneJob) {
+        Tab* tp = &t;
+        t.sceneJob = std::make_unique<LatestJob<Tab::SceneResult>>(
+            this,
+            [this, tp](Tab::SceneResult r) {
+                const bool keep = !tp->fitPending;
+                tp->fitPending = false;
+                tp->view->setScene(std::move(r.scene), keep);
+                if (currentTab() == tp) applyVisibility();
+                tp->shownProject = r.project;
+                tp->shownSolved = r.solved;
+                if (r.exact && !r.pose.empty() && !r.solved.empty()) {
+                    if (tp->exactProject != r.project) {
+                        tp->exactPoses.clear();
+                        tp->exactProject = r.project;
+                    }
+                    if (tp->exactPoses.size() > 64) tp->exactPoses.clear();
+                    tp->exactPoses[r.pose] = r.solved;
+                }
+                bool changed = !(r.problems.empty() && tp->sceneProblems.empty());
+                tp->sceneProblems = std::move(r.problems);
+                if (changed && currentTab() == tp) refreshProblems();
+            },
+            [this](bool on) { setBusy(on); });
     }
-    Scene scene = buildScene(*project, t.component, tabProblems_, &t.pose);
-    t.view->setScene(std::move(scene), keepCamera);
+    auto project = projectFor(t);
+    std::string comp = t.component;
+    auto pose = t.pose;
+    // [UI-R2] Where to move from: an exact pose already solved here (a no-op move), else for a
+    // drag preview the solution on screen, else home. The exact result is what scripts compute.
+    std::vector<double> start;
+    bool exact = !preview;
+    if (t.exactProject == project)
+        if (auto it = t.exactPoses.find(pose); it != t.exactPoses.end()) { start = it->second; exact = true; }
+    if (start.empty() && preview && t.shownProject == project) start = t.shownSolved;
+    t.sceneJob->request([project, comp, pose, start, exact]() {
+        Tab::SceneResult r;
+        r.project = project;
+        r.pose = pose;
+        r.exact = exact;
+        if (project->component(comp))
+            r.scene = buildScene(*project, comp, r.problems, &pose, start.empty() ? nullptr : &start, &r.solved);
+        return r;
+    });
 }
 
 void MainWindow::onRevisionChanged() {
@@ -538,6 +586,7 @@ void MainWindow::refreshMotion() {
             chooser->setText("(custom)");
             for (QAction* a : chooser->menu()->actions()) a->setChecked(false);
             value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));
+            refreshTab(*t, true, true);
             poseTimer_->start();
         });
     }
@@ -894,6 +943,54 @@ void MainWindow::applyVisibility() {
 }
 
 void MainWindow::refreshProblems() {
+    // [UI-R1] Validation and the DOF report run on a pool thread; both panes update together.
+    Tab* t = currentTab();
+    if (!t) {
+        applyPanes(PanesResult{});
+        return;
+    }
+    if (!panesJob_)
+        panesJob_ = std::make_unique<LatestJob<PanesResult>>(
+            this, [this](PanesResult r) { applyPanes(r); }, [this](bool on) { setBusy(on); });
+    auto project = projectFor(*t);
+    std::string comp = t->component;
+    panesJob_->request([project, comp]() {
+        PanesResult r;
+        r.component = comp;
+        const Component* c = project->component(comp);
+        if (!c) return r;
+        r.problems = eval::validateComponent(*project, comp);
+        try {
+            eval::ComponentSystem cs(*project, *c, project->resolvedFor(comp));
+            auto d = cs.dofReport();
+            for (auto& g : d.groups) {
+                Problem p;
+                p.severity = Severity::Info;
+                p.code = "design_dof";
+                p.message = "free (keeps its current value): " + g.text;
+                p.members = g.members;
+                r.problems.push_back(p);
+            }
+            r.dofText = d.text("");
+            for (auto& u : cs.system().unknowns) {
+                if (u.role == solver::UnknownRole::Aux || u.role == solver::UnknownRole::Joint) continue;
+                std::string unit = u.angle ? "deg" : "mm";
+                double v = u.angle ? u.value * 180 / 3.14159265358979323846 : u.value;
+                if (auto dim = c->dimension(u.path)) {
+                    unit = dim->unit;
+                    auto ui = expr::parseUnitSpec(unit);
+                    v = u.value / (ui ? ui->factor : 1);
+                }
+                r.rows.push_back({u.path, QString::number(v, 'g', 10).toStdString(), unit});
+            }
+        } catch (const Rejection& e) {
+            r.error = e.problem.message;
+        }
+        return r;
+    });
+}
+
+void MainWindow::applyPanes(const PanesResult& r) {
     problems_->clear();
     auto add = [&](const Problem& p) {
         std::string members;
@@ -907,22 +1004,23 @@ void MainWindow::refreshProblems() {
     };
     for (auto& p : session_->loadProblems()) add(p);
     Tab* t = currentTab();
-    if (!t) return;
-    auto project = projectFor(*t);
-    if (!project->component(t->component)) return;
-    for (auto& p : eval::validateComponent(*project, t->component)) add(p);
-    try {
-        eval::ComponentSystem cs(*project, *project->component(t->component), project->resolvedFor(t->component));
-        auto d = cs.dofReport();
-        for (auto& g : d.groups) {
-            Problem p;
-            p.severity = Severity::Info;
-            p.code = "design_dof";
-            p.message = "free (keeps its current value): " + g.text;
-            p.members = g.members;
-            add(p);
-        }
-    } catch (const Rejection&) {
+    // A result for another tab (switched meanwhile) is not shown; that tab's own request follows.
+    if (!t || t->component != r.component) {
+        inspector_->setRowCount(0);
+        dofLabel_->clear();
+        return;
+    }
+    for (auto& p : r.problems) add(p);
+    for (auto& p : t->sceneProblems) add(p);
+    inspector_->setRowCount(0);
+    if (!r.error.empty()) dofLabel_->setText(q(r.error));
+    else
+        dofLabel_->setText(q("<b>" + r.component + "</b><br>" + r.dofText).toHtmlEscaped().replace("&lt;b&gt;", "<b>")
+                               .replace("&lt;/b&gt;", "</b>").replace("&lt;br&gt;", "<br>").replace("\n", "<br>"));
+    for (auto& row : r.rows) {
+        int n = inspector_->rowCount();
+        inspector_->insertRow(n);
+        for (int c = 0; c < 3; ++c) inspector_->setItem(n, c, new QTableWidgetItem(q(row[size_t(c)])));
     }
 }
 
@@ -957,36 +1055,7 @@ void MainWindow::onProblemClicked(QTreeWidgetItem* item) {
 }
 
 void MainWindow::refreshInspector() {
-    inspector_->setRowCount(0);
-    dofLabel_->clear();
-    Tab* t = currentTab();
-    if (!t) return;
-    auto project = projectFor(*t);
-    const Component* c = project->component(t->component);
-    if (!c) return;
-    try {
-        eval::ComponentSystem cs(*project, *c, project->resolvedFor(t->component));
-        auto d = cs.dofReport();
-        dofLabel_->setText(q("<b>" + t->component + "</b><br>" + d.text("")).toHtmlEscaped().replace("&lt;b&gt;", "<b>")
-                               .replace("&lt;/b&gt;", "</b>").replace("&lt;br&gt;", "<br>").replace("\n", "<br>"));
-        for (auto& u : cs.system().unknowns) {
-            if (u.role == solver::UnknownRole::Aux || u.role == solver::UnknownRole::Joint) continue;
-            std::string unit = u.angle ? "deg" : "mm";
-            double v = u.angle ? u.value * 180 / 3.14159265358979323846 : u.value;
-            if (auto dim = c->dimension(u.path)) {
-                unit = dim->unit;
-                auto ui = expr::parseUnitSpec(unit);
-                v = u.value / (ui ? ui->factor : 1);
-            }
-            int row = inspector_->rowCount();
-            inspector_->insertRow(row);
-            inspector_->setItem(row, 0, new QTableWidgetItem(q(u.path)));
-            inspector_->setItem(row, 1, new QTableWidgetItem(QString::number(v, 'g', 10)));
-            inspector_->setItem(row, 2, new QTableWidgetItem(q(unit)));
-        }
-    } catch (const Rejection& r) {
-        dofLabel_->setText(q(r.problem.message));
-    }
+    // Filled with the Problems pane, from the same background job [UI-R1].
 }
 
 void MainWindow::refreshStatus() {

@@ -3,7 +3,9 @@
 // shows. Everything else (camera, visibility, favourites) is view state.
 #pragma once
 
+#include "app/LatestJob.h"
 #include "app/MonitorWindow.h"
+#include "app/Scene.h"
 #include "app/View3D.h"
 #include "mcp/McpServer.h"
 #include "script/Session.h"
@@ -18,6 +20,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 
+#include <array>
 #include <map>
 #include <set>
 
@@ -53,13 +56,38 @@ private:
         std::string poseName;                 // the named pose last applied
         bool poseFromMcp = false;             // [Q-8] set by the model with show_pose; cleared when the user moves on
         std::string poseNote;                 // the model's note with it
+        // [UI-R1] The scene is built in the background; the view shows the last one meanwhile.
+        struct SceneResult {
+            Scene scene;
+            std::vector<Problem> problems;
+            std::shared_ptr<const Project> project;   // what it was built from
+            std::map<std::string, double> pose;
+            std::vector<double> solved;               // the system's values at that pose
+            bool exact = true;                        // moved from home (not a drag preview)
+        };
+        std::unique_ptr<LatestJob<SceneResult>> sceneJob;
+        bool fitPending = false;              // fit the camera to the next scene (a new tab)
+        std::vector<Problem> sceneProblems;   // from building the scene (e.g. a pose it could not reach)
+        // [UI-R2] The solution on screen (a drag preview moves from it), and exact poses solved
+        // from home for this revision (returning to one is immediate).
+        std::shared_ptr<const Project> shownProject;
+        std::vector<double> shownSolved;
+        std::shared_ptr<const Project> exactProject;
+        std::map<std::map<std::string, double>, std::vector<double>> exactPoses;
+    };
+    // [UI-R1] Problems and Inspector, computed in the background.
+    struct PanesResult {
+        std::string component;
+        std::vector<Problem> problems;
+        std::string dofText, error;
+        std::vector<std::array<std::string, 3>> rows;   // path, value, unit
     };
     static QIcon kindIcon(const std::string& kind);
     bool eventFilter(QObject* obj, QEvent* e) override;
     Tab* currentTab();
     std::shared_ptr<const Project> projectFor(const Tab& t) const;
     void refreshTree();
-    void refreshTab(Tab& t, bool keepCamera);
+    void refreshTab(Tab& t, bool keepCamera, bool preview = false);
     void refreshOutline();
     void refreshProblems();
     void refreshInspector();
@@ -86,6 +114,11 @@ private:
     QLabel* statusMcp_ = nullptr;
     QLabel* statusRevision_ = nullptr;
     QLabel* statusSaved_ = nullptr;
+    QLabel* statusBusy_ = nullptr;
+    int busy_ = 0;                          // background jobs running
+    void setBusy(bool on);
+    std::unique_ptr<LatestJob<PanesResult>> panesJob_;
+    void applyPanes(const PanesResult& r);
     MonitorWindow* monitor_ = nullptr;
     QWidget* sourceWindow_ = nullptr;       // "View > Show source...": the XML of the open Component
     QPlainTextEdit* source_ = nullptr;
