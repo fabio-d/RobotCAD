@@ -14,6 +14,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QPushButton>
+#include <QToolButton>
 #include <QScrollArea>
 #include <QSlider>
 #include <QHeaderView>
@@ -178,7 +179,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* md = new QDockWidget("Motion");
     md->setObjectName("motion");
     md->setWidget(scroll);
-    addDockWidget(Qt::RightDockWidgetArea, md);
+    // Below the outline, as the favourites are below the project tree.
+    splitDockWidget(outlineDock, md, Qt::Vertical);
+    resizeDocks({outlineDock, md}, {660, 330}, Qt::Vertical);
     poseTimer_ = new QTimer(this);
     poseTimer_->setSingleShot(true);
     poseTimer_->setInterval(60);
@@ -404,17 +407,26 @@ void MainWindow::refreshMotion() {
     auto home = eval::poseValues(*project, *c, "home", ignored);
     auto current = home;
     for (auto& [k, v] : t->pose) current[k] = v;
-    // Pose buttons: home first, then the named poses.
-    auto* buttons = new QWidget;
-    auto* bl = new QHBoxLayout(buttons);
-    bl->setContentsMargins(0, 0, 0, 0);
+    // [UI-M2] One pose chooser: home first, then the named poses; shows the pose last applied.
     std::vector<std::string> names{"home"};
     for (auto& p : c->poses)
         if (p.name != "home") names.push_back(p.name);
+    auto* chooser = new QToolButton;
+    chooser->setPopupMode(QToolButton::InstantPopup);
+    chooser->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    chooser->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    const bool atHome = t->pose.empty() && t->poseName.empty();
+    const std::string shown = atHome ? "home" : t->poseName;
+    chooser->setText(shown.empty() ? "(set by the sliders)" : q(shown));
+    chooser->setToolTip("Show the Component at one of its poses (view only; nothing is saved)");
+    auto* menu = new QMenu(chooser);
+    menu->setToolTipsVisible(true);
     for (auto& n : names) {
-        auto* b = new QPushButton(q(n));
-        if (auto* p = c->pose(n)) b->setToolTip(q(p->doc));
-        connect(b, &QPushButton::clicked, this, [this, n] {
+        QAction* act = menu->addAction(q(n));
+        act->setCheckable(true);
+        act->setChecked(n == shown);
+        if (auto* p = c->pose(n)) act->setToolTip(q(p->doc));
+        connect(act, &QAction::triggered, this, [this, n] {
             Tab* t = currentTab();
             if (!t) return;
             auto project = projectFor(*t);
@@ -424,13 +436,13 @@ void MainWindow::refreshMotion() {
             t->pose = eval::poseValues(*project, *c, n, problems);
             t->poseName = n;
             refreshTab(*t, true);
-            refreshMotion();
+            // Rebuilt after the menu has closed: the chooser owns this action.
+            QTimer::singleShot(0, this, [this] { refreshMotion(); });
             publishViewerState();
         });
-        bl->addWidget(b);
     }
-    bl->addStretch();
-    form->addRow(buttons);
+    chooser->setMenu(menu);
+    form->addRow(new QLabel("Pose"), chooser);
     // Exposed names where there are any.
     std::map<std::string, std::string> alias;
     for (auto& e : c->exposures)
@@ -460,11 +472,13 @@ void MainWindow::refreshMotion() {
         auto* name = new QLabel(q(label));
         if (j.joint) name->setToolTip(q(j.joint->doc));
         form->addRow(name, row);
-        connect(s, &QSlider::valueChanged, this, [this, path, f, value, scale, offset, angle = j.angle](int v) {
+        connect(s, &QSlider::valueChanged, this, [this, path, f, value, scale, offset, chooser, angle = j.angle](int v) {
             Tab* t = currentTab();
             if (!t) return;
             t->pose[path] = scale * (v / 10.0 / f) + offset;
             t->poseName.clear();
+            chooser->setText("(set by the sliders)");
+            for (QAction* a : chooser->menu()->actions()) a->setChecked(false);
             value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));
             poseTimer_->start();
         });
