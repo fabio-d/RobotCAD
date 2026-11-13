@@ -384,6 +384,7 @@ std::string placementReport(const Project& before, const Project& after, const s
         eval::ComponentSystem cs(after, *c, after.resolvedFor(qn));
         eval::AnchorEvaluator ae(cs);
         for (auto& an : c->anchors) {
+            if (an.type == "faces" || an.type == "edges") continue;
             const Anchor* prev = old ? old->anchor(an.name) : nullptr;
             if (prev && prev->definition == an.definition && prev->type == an.type) continue;
             eval::Placement pl;

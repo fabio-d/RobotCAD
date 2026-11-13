@@ -85,6 +85,13 @@ SymPlacement AnchorEvaluator::symAnchor(const std::string& name) {
     if (auto it = cache_.find(name); it != cache_.end()) return it->second;
     const Anchor* a = cs_.component().anchor(name);
     if (!a) throw reject("unknown_anchor", "there is no anchor " + q(name), {}, "anchors", {name});
+    if (a->type == "faces" || a->type == "edges")
+        throw reject("query_anchor_here",
+                     q(name) + " is a query anchor: it is found on built geometry, so it cannot be used in an anchor "
+                               "expression, a sketch plane or a mate [ORD-3]",
+                     "use it in measure, render_view highlight, fillet or chamfer; for placing things, use an analytic "
+                     "anchor computed from the same dimensions",
+                     "anchors", {name});
     if (!requiresHolds(a->requires_, cs_.component(), cs_.params()))
         throw reject("absent_member",
                      "anchor " + q(name) + " does not exist here because its `requires` condition `" + a->requires_ +
@@ -389,6 +396,7 @@ std::map<std::string, Placement> AnchorEvaluator::all() {
     std::map<std::string, Placement> out;
     for (auto& a : cs_.component().anchors) {
         if (!requiresHolds(a.requires_, cs_.component(), cs_.params())) continue;
+        if (a.type == "faces" || a.type == "edges") continue;   // query anchors
         out[a.name] = anchor(a.name);
     }
     return out;

@@ -680,6 +680,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             AnchorEvaluator ae(cs);
             for (auto& a : comp->anchors) {
                 if (!requiresHolds(a.requires_, *comp, cs.params())) continue;
+                if (a.type == "faces" || a.type == "edges") continue;   // checked on the built geometry below
                 try { ae.anchor(a.name); } catch (const Rejection& r) { withComponent(r.problem); }
             }
             for (auto& s : comp->sketches) {
@@ -692,6 +693,9 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         bo.tessellate = false;
         auto built = geom::build(project, cs, bo);
         for (auto& p : built.problems) withComponent(p);
+        // [REF-1] Query anchors still find what they expect.
+        if (built.problems.empty())
+            for (auto& p : geom::checkQueries(*comp, built)) withComponent(p);
         auto dof = cs.dofReport();
         if (dof.unreliable)
             withComponent(Problem{Severity::Warning, "dof_unreliable", dof.unreliableReason, {}, {}, "constraints"});

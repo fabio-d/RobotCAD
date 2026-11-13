@@ -69,6 +69,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         origin.z = {0, 0, 1};
         scene.anchors.push_back(origin);
         for (auto& a : comp->anchors) {
+            if (a.type == "faces" || a.type == "edges") continue;   // query anchors: found on built geometry
             try {
                 auto p = ae.anchor(a.name);
                 SceneAnchor sa;

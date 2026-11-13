@@ -68,5 +68,6 @@ void registerConstraintFunctions(Registry& r);
 void registerQueryFunctions(Registry& r);
 void registerMathFunctions(Registry& r);
 void registerInstanceFunctions(Registry& r);
+void registerLabelFunctions(Registry& r);
 
 } // namespace rc::api

@@ -291,6 +291,68 @@ private slots:
             QVERIFY2(txt(r).startsWith(QString::number(c.removed) + "\n"), (std::string(c.mate) + ": " + r.text).c_str());
         }
     }
+
+    // [LBL-3, LBL-6] Labels survive each supported operation.
+    void labelsSurviveEachOperation() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "labels_ops.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        auto labels = [&](const char* comp) {
+            return txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", QString("\"%1\"").arg(comp))));
+        };
+        // Full revolve: no start/end; partial revolve: both. Fused bottoms keep both labels.
+        QCOMPARE(labels("lab::Peg"),
+                 QString("body: fin:end, fin:fin_profile.bottom:side+turned:profile.bottom:side, fin:fin_profile.right:side, "
+                         "fin:fin_profile.top:side, fin:start, turned:profile.right:side, turned:profile.top:side"));
+        // Symmetric extrude, reverse extrude, merged instances (prefixed), a through cut (hole wall) and an
+        // intersect (the trimmed ends take the trim block's labels).
+        QString plate = labels("lab::Plate");
+        QVERIFY2(plate.contains("plate: drill_hole:bore:side, foot:end, foot:foot_rim:side, peg_a/fin:end, peg_a/fin:fin_profile.right:side, "
+                                "peg_a/fin:fin_profile.top:side, peg_a/fin:start, peg_a/turned:profile.right:side, "
+                                "peg_a/turned:profile.top:side, peg_b/fin:end, "),
+                 qPrintable(plate));
+        QVERIFY2(plate.contains("slab:end, slab:outline.bottom:side, slab:outline.top:side, slab:start, "
+                                "trim_block:trim_box.left:side, trim_block:trim_box.right:side"),
+                 qPrintable(plate));
+        // The slab's own ends were trimmed away.
+        QVERIFY(!plate.contains("slab:outline.left") && !plate.contains("slab:outline.right"));
+    }
+
+    // [LBL-4, QRY-3] A face split by a cut: exactly one is rejected, "any" passes.
+    void splitFaceAndCounts() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "labels_ops.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "create_sketch(\"lab::Plate\", \"slot_sketch\", \"origin.xy\");\n"
+                             "add_sketch_entity(\"lab::Plate\", \"slot_sketch\", rectangle(\"slot\", {width: 4, height: 30, centre: [15, 0]}));\n"
+                             "declare_layer(\"lab::Plate\", \"slot_cutter\", \"construction\", {role: \"operand\"}, \"Slot\");\n"
+                             "add_feature(\"lab::Plate\", extrude(\"slot_cut\", {sketch: \"slot_sketch\", extent: \"through\", symmetric: true, layer: \"slot_cutter\"}));\n"
+                             "add_modifier(\"lab::Plate\", \"slot\", \"cut\", \"slot_cutter\", [\"plate\"], \"Slot across the plate\");\n"
+                             "declare_query(\"lab::Plate\", faces(\"front_wall\", {feature: \"slab\", entity: \"outline.bottom\"}), \"Front wall\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("`front_wall` expects exactly 1 face but finds 2: split or widened into 2") &&
+                     txt(r).contains("slab:outline.bottom:side (plane) at ("),
+                 r.text.c_str());
+        r = run(ses, "edit", QString::fromStdString(ses.monitor().back().input).replace("\"Front wall\")", "\"Front wall\", {})")
+                                 .replace("{feature: \"slab\", entity: \"outline.bottom\"})", "{feature: \"slab\", entity: \"outline.bottom\"}, {count: \"any\"})"));
+        QVERIFY2(!r.isError, r.text.c_str());
+    }
+
+    // [REF-1, REF-2, REF-5] A parent's query on a child's face: an edit to the child that
+    // makes the face vanish is rejected, naming the parent.
+    void referenceBrokenInDependent() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "labels_ops.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "declare_query(\"lab::Plate\", faces(\"peg_a_fin_end\", {instance: \"peg_a\", feature: \"fin\", role: \"end\"}), \"End face of peg a's fin\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // A full turn has no end face.
+        r = run(ses, "edit", "remove_member(\"lab::Peg\", \"feature\", \"fin\");\n"
+                             "add_feature(\"lab::Peg\", revolve(\"fin\", {sketch: \"fin_section\", axis: \"y_axis\", layer: \"body\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("this edit breaks lab::Plate") && txt(r).contains("`peg_a_fin_end` expects exactly 1 face but finds 0: it vanished"),
+                 r.text.c_str());
+    }
 };
 
 QTEST_MAIN(TestCorpus)

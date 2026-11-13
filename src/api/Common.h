@@ -61,3 +61,10 @@ void applyCommonOptions(const QJSValue& opts, M& m) {
 }
 
 } // namespace rc::api
+
+namespace rc::geom { struct BuildResult; }
+namespace rc::api {
+// Matches of a declared query anchor (Functions_Labels.cpp): { expected, found, matches, problem? }.
+QVariantMap queryAnchorSummary(script::CallContext& ctx, const std::string& comp, const std::string& name,
+                               const geom::BuildResult& built);
+} // namespace rc::api

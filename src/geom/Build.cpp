@@ -11,6 +11,9 @@
 #include <TopoDS_Compound.hxx>
 #include "expr/Ast.h"
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -51,6 +54,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <cstdint>
@@ -138,11 +142,12 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
     return {};
 }
 
-Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt) {
+Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLabels* labels) {
     Mesh m;
     BRepMesh_IncrementalMesh mesher(shape, opt.linearDeflection, false, opt.angularDeflection, true);
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopoDS_Face& face = TopoDS::Face(ex.Current());
+        const int faceIndex = labels ? labels->faces.FindIndex(face) : 0;
         TopLoc_Location loc;
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) continue;
@@ -164,6 +169,7 @@ Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt) {
             tri->Triangle(i).Get(a, b, c);
             if (reversed) std::swap(b, c);
             m.indices.insert(m.indices.end(), {base + unsigned(a - 1), base + unsigned(b - 1), base + unsigned(c - 1)});
+            m.triangleFace.push_back(faceIndex);
         }
     }
     TopTools_IndexedMapOfShape edges;
@@ -203,8 +209,9 @@ namespace {
 
 constexpr double kFuzzy = 1e-5;   // [KRN-3] kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
 
-void setShape(Body& b, const TopoDS_Shape& s) {
+void setShape(Body& b, const TopoDS_Shape& s, FaceLabelsPtr labels) {
     b.shape = std::make_shared<TopoDS_Shape>(s);
+    b.labels = std::move(labels);
     b.through.reset();
     b.mesh = Mesh{};   // re-tessellated at the end
     Bnd_Box box;
@@ -264,6 +271,69 @@ std::vector<TopoDS_Shape> solidsOf(const TopoDS_Shape& s) {
     return out;
 }
 
+// Which sketch entity each edge of a profile face comes from [LBL-1]. Wire
+// building and face fixing may copy or split edges, so edges are matched to the
+// source curves by their midpoint.
+std::vector<std::pair<TopoDS_Edge, std::string>> nameProfileEdges(const TopoDS_Shape& face,
+                                                                  const std::vector<std::pair<TopoDS_Edge, std::string>>& sources) {
+    std::vector<std::pair<TopoDS_Edge, std::string>> out;
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(face, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+        if (BRep_Tool::Degenerated(e)) continue;
+        std::string name;
+        for (auto& [src, n] : sources)
+            if (src.IsSame(e)) name = n;
+        if (name.empty()) {
+            gp_Pnt mid;
+            try {
+                BRepAdaptor_Curve c(e);
+                mid = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+            } catch (const Standard_Failure&) {
+                continue;
+            }
+            TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(mid);
+            double best = 1e300;
+            for (auto& [src, n] : sources) {
+                BRepExtrema_DistShapeShape d(v, src);
+                if (d.IsDone() && d.Value() < best) { best = d.Value(); name = n; }
+            }
+        }
+        out.push_back({e, name});
+    }
+    return out;
+}
+
+// Labels of a prism or revolution: each profile edge generates a side face; the
+// profile itself is the start face and its copy at the far end the end face.
+template <class Maker>
+FaceLabelsPtr labelSwept(Maker& mk, const TopoDS_Shape& result, const std::vector<std::pair<TopoDS_Edge, FaceLabel>>& sides,
+                         const FaceLabel* start, const FaceLabel* end) {
+    std::vector<std::pair<TopoDS_Shape, FaceLabel>> tagged;
+    for (auto& [edge, label] : sides) {
+        try {
+            for (TopTools_ListOfShape::Iterator it(mk.Generated(edge)); it.More(); it.Next())
+                if (it.Value().ShapeType() == TopAbs_FACE) tagged.push_back({it.Value(), label});
+        } catch (const Standard_Failure&) {
+        }
+    }
+    auto addAll = [&](const TopoDS_Shape& s, const FaceLabel& l) {
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) tagged.push_back({ex.Current(), l});
+    };
+    try {
+        if (start && !mk.FirstShape().IsNull()) addAll(mk.FirstShape(), *start);
+        if (end && !mk.LastShape().IsNull()) addAll(mk.LastShape(), *end);
+    } catch (const Standard_Failure&) {
+    }
+    return labelFaces(result, [&](const TopoDS_Face& f) {
+        LabelSet ls;
+        for (auto& [face, l] : tagged)
+            if (face.IsSame(f)) ls.push_back(l);
+        return ls;
+    });
+}
+
 double bboxMinExtent(const TopoDS_Shape& s) {
     Bnd_Box box;
     BRepBndLib::AddOptimal(s, box, false, false);
@@ -277,7 +347,7 @@ double bboxMinExtent(const TopoDS_Shape& s) {
 
 // [MOD-4] A through operand sized to pass through `target` (beyond its far side, so
 // that no face of the operand lies on a face of the target).
-std::optional<TopoDS_Shape> sizeThrough(const Through& t, const Bnd_Box& target) {
+std::optional<LabelledShape> sizeThrough(const Through& t, const Bnd_Box& target) {
     if (target.IsVoid()) return std::nullopt;
     Bnd_Box fb;
     BRepBndLib::Add(*t.faces, fb);
@@ -301,21 +371,27 @@ std::optional<TopoDS_Shape> sizeThrough(const Through& t, const Bnd_Box& target)
     if (to <= from + kMinFeatureSize) return std::nullopt;
     gp_Trsf shift;
     shift.SetTranslation(d * from);
-    TopoDS_Shape base = BRepBuilderAPI_Transform(*t.faces, shift, true).Shape();
+    BRepBuilderAPI_Transform moved(*t.faces, shift, true);
+    TopoDS_Shape base = moved.Shape();
     BRepPrimAPI_MakePrism prism(base, d * (to - from));
     if (!prism.IsDone()) return std::nullopt;
-    return prism.Shape();
+    std::vector<std::pair<TopoDS_Edge, FaceLabel>> sides;
+    for (auto& [e, l] : t.sideLabels) {
+        TopoDS_Shape m = moved.ModifiedShape(e);
+        if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) sides.push_back({TopoDS::Edge(m), l});
+    }
+    return LabelledShape{prism.Shape(), labelSwept(prism, prism.Shape(), sides, &t.startLabel, &t.endLabel)};
 }
 
 namespace {
 
 // Fuses shapes with the kernel's fuzzy tolerance; nullopt on failure.
-std::optional<TopoDS_Shape> fuseAll(const std::vector<TopoDS_Shape>& shapes, std::string& err) {
+std::optional<LabelledShape> fuseAll(const std::vector<LabelledShape>& shapes, std::string& err) {
     if (shapes.empty()) return std::nullopt;
     if (shapes.size() == 1) return shapes[0];
     TopTools_ListOfShape args, tools;
-    args.Append(shapes[0]);
-    for (size_t i = 1; i < shapes.size(); ++i) tools.Append(shapes[i]);
+    args.Append(shapes[0].shape);
+    for (size_t i = 1; i < shapes.size(); ++i) tools.Append(shapes[i].shape);
     BRepAlgoAPI_Fuse fuse;
     fuse.SetArguments(args);
     fuse.SetTools(tools);
@@ -326,7 +402,7 @@ std::optional<TopoDS_Shape> fuseAll(const std::vector<TopoDS_Shape>& shapes, std
         return std::nullopt;
     }
     fuse.SimplifyResult();   // one face where the merged bodies met on a common plane or surface
-    return fuse.Shape();
+    return LabelledShape{fuse.Shape(), carryLabels(fuse, shapes, fuse.Shape())};
 }
 
 } // namespace
@@ -388,7 +464,11 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
         }
         // [KRN-4] Touching or clearly apart: a gap below the minimum feature size is ambiguous.
         std::vector<TopoDS_Shape> shapes;
-        for (size_t i : members) shapes.push_back(*res.bodies[i].shape);
+        std::vector<LabelledShape> labelled;
+        for (size_t i : members) {
+            shapes.push_back(*res.bodies[i].shape);
+            labelled.push_back({*res.bodies[i].shape, res.bodies[i].labels});
+        }
         bool touching = false;
         for (size_t a = 0; a < shapes.size() && !bad; ++a)
             for (size_t b = a + 1; b < shapes.size(); ++b) {
@@ -405,9 +485,9 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
             }
         if (bad) continue;
         std::string err;
-        std::optional<TopoDS_Shape> fused;
+        std::optional<LabelledShape> fused;
         try {
-            fused = fuseAll(shapes, err);
+            fused = fuseAll(labelled, err);
         } catch (const Standard_Failure& e) {
             err = e.GetMessageString() ? e.GetMessageString() : "kernel exception";
         }
@@ -415,7 +495,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
             problem("kernel_failure", "fuse of the merged bodies failed: " + err, "try slightly different values", false);
             continue;
         }
-        auto solids = solidsOf(*fused);
+        auto solids = solidsOf(fused->shape);
         // [KRN-5] Bodies that touch only along a line or at a point do not fuse into one solid.
         if (touching && solids.size() > 1) {
             size_t separate = 0;
@@ -457,7 +537,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
                 problem("geometry_invalid", "the merged body is not valid: " + why, "check the merged parts", false);
                 continue;
             }
-            setShape(b, solid);
+            setShape(b, solid, fused->labels ? restrictLabels(*fused->labels, solid) : nullptr);
             res.bodies.push_back(std::move(b));
         }
     }
@@ -531,6 +611,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
             BRep_Builder bb;
             TopoDS_Compound tool;
             bb.MakeCompound(tool);
+            std::vector<LabelledShape> toolParts;
             bool ok = true;
             for (size_t i : operandBodies) {
                 const Body& ob = res.bodies[i];
@@ -542,15 +623,20 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         ok = false;
                         break;
                     }
-                    bb.Add(tool, *sized);
+                    bb.Add(tool, sized->shape);
+                    toolParts.push_back(*sized);
                     // Shown (and measured) at the size it was used at; the recipe stays for other targets.
                     Body& keep = res.bodies[i];
-                    keep.shape = std::make_shared<TopoDS_Shape>(*sized);
+                    keep.shape = std::make_shared<TopoDS_Shape>(sized->shape);
+                    keep.labels = sized->labels;
                     keep.mesh = Mesh{};
                     Bnd_Box kb;
-                    BRepBndLib::AddOptimal(*sized, kb, false, false);
+                    BRepBndLib::AddOptimal(sized->shape, kb, false, false);
                     if (!kb.IsVoid()) kb.Get(keep.bboxMin[0], keep.bboxMin[1], keep.bboxMin[2], keep.bboxMax[0], keep.bboxMax[1], keep.bboxMax[2]);
-                } else if (ob.shape) bb.Add(tool, *ob.shape);
+                } else if (ob.shape) {
+                    bb.Add(tool, *ob.shape);
+                    toolParts.push_back({*ob.shape, ob.labels});
+                }
             }
             if (!ok) continue;
             // Every target body of the layer, in turn.
@@ -564,6 +650,9 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                     std::string why2;
                     validSolid(*tb.shape, why2, before);
                     TopoDS_Shape out;
+                    FaceLabelsPtr outLabels;
+                    std::vector<LabelledShape> inputs = toolParts;
+                    inputs.push_back({*tb.shape, tb.labels});
                     if (m.op == "intersect") {
                         BRepAlgoAPI_Common op(*tb.shape, tool);
                         op.SetFuzzyValue(kFuzzy);
@@ -571,6 +660,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
                         op.SimplifyResult();
                         out = op.Shape();
+                        outLabels = carryLabels(op, inputs, out);
                     } else {
                         BRepAlgoAPI_Cut op;
                         TopTools_ListOfShape args, tools;
@@ -583,6 +673,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
                         op.SimplifyResult();
                         out = op.Shape();
+                        outLabels = carryLabels(op, inputs, out);
                     }
                     auto solids = solidsOf(out);
                     for (auto& s2 : solids) {
@@ -613,7 +704,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         Body nb = tb;
                         nb.name = solids.size() > 1 ? tb.layer + "#" + std::to_string(index) : tb.layer;
                         nb.features.push_back(m.name);
-                        setShape(nb, s2);
+                        setShape(nb, s2, outLabels ? restrictLabels(*outLabels, s2) : nullptr);
                         produced.push_back(std::move(nb));
                     }
                 } catch (const Standard_Failure& e) {
@@ -777,7 +868,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         fail(p);
     };
 
-    std::map<std::string, std::vector<std::pair<std::string, TopoDS_Shape>>> perLayer; // layer -> (feature, solid)
+    std::map<std::string, std::vector<std::pair<std::string, LabelledShape>>> perLayer; // layer -> (feature, solid)
     std::vector<Body> throughBodies;   // through operands, sized when used
 
     for (const Feature& f : comp.features) {
@@ -902,7 +993,11 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 return d;
             };
             TopoDS_Shape result;
+            FaceLabelsPtr resultLabels;
             bool first = true, broken = false;
+            std::vector<std::pair<TopoDS_Edge, std::string>> sourceEdges;   // profile curves by sketch entity [LBL-1]
+            std::vector<std::pair<TopoDS_Edge, FaceLabel>> throughSides;
+            const FaceLabel startLabel{"", f.name, "", "start"}, endLabel{"", f.name, "", "end"};
             for (auto* outer : selected) {
                 int d = depthOf(outer);
                 if (d % 2) continue;
@@ -920,9 +1015,16 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                                 return false;
                             }
                             BRepBuilderAPI_MakePolygon poly;
-                            for (auto [u, w] : eval::samplePolyline(*g)) poly.Add(P(plane.toWorld(u, w)));
+                            auto corners = eval::samplePolyline(*g);
+                            corners.pop_back();   // the closing point; Close() adds that side
+                            for (auto [u, w2] : corners) poly.Add(P(plane.toWorld(u, w2)));
                             poly.Close();
                             w = poly.Wire();
+                            // Sides in polygon order: bottom, right, top, left (as named in constraints).
+                            static const char* sideNames[] = {"bottom", "right", "top", "left"};
+                            int k = 0;
+                            for (BRepTools_WireExplorer we(w); we.More() && k < 4; we.Next(), ++k)
+                                sourceEdges.push_back({we.Current(), g->name + "." + sideNames[k]});
                             return true;
                         }
                     }
@@ -937,6 +1039,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                             fail(kernelProblem(qn, fname + ": edge from " + q(g->name), err, true, {f.name, g->name}));
                             return false;
                         }
+                        sourceEdges.push_back({e, g->name});
                         mw.Add(e);
                         if (!mw.IsDone()) {
                             fail(kernelProblem(qn, fname + ": joining " + q(g->name) + " into a closed outline",
@@ -967,12 +1070,16 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 ShapeFix_Face fix(mf.Face());
                 fix.Perform();
                 TopoDS_Face face = fix.Face();
+                std::vector<std::pair<TopoDS_Edge, FaceLabel>> sides;
+                for (auto& [e, name] : nameProfileEdges(face, sourceEdges)) sides.push_back({e, FaceLabel{"", f.name, name, "side"}});
                 if (through) {   // sized later, from the modifier's target [MOD-4]
                     throughFaces.push_back(face);
+                    throughSides.insert(throughSides.end(), sides.begin(), sides.end());
                     first = false;
                     continue;
                 }
                 TopoDS_Shape solid;
+                FaceLabelsPtr solidLabels;
                 if (revolve) {
                     bool full = revolveAngle > 2 * std::numbers::pi - 1e-9;
                     BRepPrimAPI_MakeRevol rev = full ? BRepPrimAPI_MakeRevol(face, revolveAxis, true)
@@ -983,6 +1090,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                         break;
                     }
                     solid = rev.Shape();
+                    solidLabels = labelSwept(rev, solid, sides, full ? nullptr : &startLabel, full ? nullptr : &endLabel);
                 } else {
                 gp_Vec dir(D(plane.z));
                 dir *= f.reverse ? -distance : distance;
@@ -990,7 +1098,12 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 if (f.symmetric) {
                     gp_Trsf t;
                     t.SetTranslation(dir * -0.5);
-                    base = BRepBuilderAPI_Transform(face, t, true).Shape();
+                    BRepBuilderAPI_Transform moved(face, t, true);
+                    base = moved.Shape();
+                    for (auto& [e, l] : sides) {
+                        TopoDS_Shape m = moved.ModifiedShape(e);
+                        if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) e = TopoDS::Edge(m);
+                    }
                 }
                 BRepPrimAPI_MakePrism prism(base, dir);
                 if (!prism.IsDone()) {
@@ -999,6 +1112,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     break;
                 }
                 solid = prism.Shape();
+                solidLabels = labelSwept(prism, solid, sides, &startLabel, &endLabel);
                 }
                 std::string why;
                 double vol;
@@ -1007,7 +1121,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     broken = true;
                     break;
                 }
-                if (first) { result = solid; first = false; }
+                if (first) { result = solid; resultLabels = solidLabels; first = false; }
                 else {
                     BRepAlgoAPI_Fuse fuse(result, solid);
                     if (!fuse.IsDone()) {
@@ -1015,6 +1129,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                         broken = true;
                         break;
                     }
+                    resultLabels = carryLabels(fuse, {{result, resultLabels}, {solid, solidLabels}}, fuse.Shape());
                     result = fuse.Shape();
                 }
             }
@@ -1038,6 +1153,9 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 Eigen::Vector3d d = plane.z * (f.reverse ? -1.0 : 1.0);
                 for (int k = 0; k < 3; ++k) b.through->dir[k] = d[k];
                 b.through->symmetric = f.symmetric;
+                b.through->sideLabels = throughSides;
+                b.through->startLabel = startLabel;
+                b.through->endLabel = endLabel;
                 throughBodies.push_back(std::move(b));
                 continue;
             }
@@ -1046,7 +1164,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     designProblem("profile_invalid", fname + ": the selected loops contain no outline", {}, "sketches", {f.name});
                 continue;
             }
-            perLayer[f.layer].push_back({f.name, result});
+            perLayer[f.layer].push_back({f.name, LabelledShape{result, resultLabels}});
         } catch (const Rejection& r) {
             Problem p = r.problem;
             p.component = qn;
@@ -1060,12 +1178,13 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     // [LAY-2] Geometry in the same layer fuses; different layers never fuse.
     for (auto& [layerName, parts] : perLayer) {
         const Layer* layer = comp.layer(layerName);
-        TopoDS_Shape fused = parts[0].second;
+        TopoDS_Shape fused = parts[0].second.shape;
+        FaceLabelsPtr fusedLabels = parts[0].second.labels;
         std::vector<std::string> features = {parts[0].first};
         bool ok = true;
         for (size_t i = 1; i < parts.size(); ++i) {
             try {
-                BRepAlgoAPI_Fuse fuse(fused, parts[i].second);
+                BRepAlgoAPI_Fuse fuse(fused, parts[i].second.shape);
                 if (!fuse.IsDone() || fuse.HasErrors()) {
                     fail(kernelProblem(qn, "fuse of " + q(parts[i - 1].first) + " and " + q(parts[i].first) + " in layer " + q(layerName),
                                        "the boolean operation did not complete", false, {parts[i - 1].first, parts[i].first}));
@@ -1073,6 +1192,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     break;
                 }
                 fuse.SimplifyResult();
+                fusedLabels = carryLabels(fuse, {{fused, fusedLabels}, parts[i].second}, fuse.Shape());
                 fused = fuse.Shape();
                 features.push_back(parts[i].first);
             } catch (const Standard_Failure& e) {
@@ -1104,6 +1224,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             else if (b.construction) b.colour = "#80A0FF";
             b.features = features;
             b.shape = std::make_shared<TopoDS_Shape>(solid);
+            b.labels = fusedLabels ? restrictLabels(*fusedLabels, solid) : nullptr;
             Bnd_Box box;
             BRepBndLib::AddOptimal(solid, box, false, false);
             if (!box.IsVoid()) {
@@ -1142,13 +1263,27 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             try {
                 if (b.through) {
                     auto t2 = std::make_shared<Through>(*b.through);
-                    t2->faces = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.through->faces, tr, true).Shape());
                     Eigen::Vector3d d = R * Eigen::Vector3d(b.through->dir[0], b.through->dir[1], b.through->dir[2]);
                     for (int k = 0; k < 3; ++k) t2->dir[k] = d[k];
+                    // The profile's edges, through the same transform, with the instance in front.
+                    BRepBuilderAPI_Transform moved(*b.through->faces, tr, true);
+                    t2->faces = std::make_shared<TopoDS_Shape>(moved.Shape());
+                    t2->sideLabels.clear();
+                    auto prefixed = [&](FaceLabel l) {
+                        l.instance = l.instance.empty() ? name : name + "/" + l.instance;
+                        return l;
+                    };
+                    for (auto& [e, l] : b.through->sideLabels) {
+                        TopoDS_Shape m = moved.ModifiedShape(e);
+                        if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) t2->sideLabels.push_back({TopoDS::Edge(m), prefixed(l)});
+                    }
+                    t2->startLabel = prefixed(b.through->startLabel);
+                    t2->endLabel = prefixed(b.through->endLabel);
                     b.through = t2;
                 }
                 if (b.shape) {
                     b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
+                    if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
                     Bnd_Box box;
                     BRepBndLib::AddOptimal(*b.shape, box, false, false);
                     if (!box.IsVoid()) {
@@ -1188,13 +1323,13 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             if (b.shape && !b.through) BRepBndLib::AddOptimal(*b.shape, all, false, false);
         for (auto& b : res.bodies)
             if (b.through && !b.shape && !all.IsVoid()) {
-                if (auto s = sizeThrough(*b.through, all)) setShape(b, *s);
+                if (auto s = sizeThrough(*b.through, all)) setShape(b, s->shape, s->labels);
             }
         std::erase_if(res.bodies, [](const Body& b) { return b.through && !b.shape; });
     }
     if (opt.tessellate)
         for (auto& b : res.bodies)
-            if (b.shape && b.mesh.empty()) b.mesh = tessellate(*b.shape, opt);
+            if (b.shape && b.mesh.empty()) b.mesh = tessellate(*b.shape, opt, b.labels.get());
     return res;
 }
 
@@ -1341,6 +1476,13 @@ std::string fingerprint(const BuildResult& r) {
             std::snprintf(buf, sizeof buf, " vol=%.6g faces=%d edges=%d", n(g.Mass()), faces, edges);
             out += buf;
         }
+        if (b.labels) {
+            std::vector<std::string> ls;
+            for (auto& l : b.labels->labels) ls.push_back(labelSetText(l));
+            std::sort(ls.begin(), ls.end());
+            out += " labels=";
+            for (auto& l : ls) out += l + ";";
+        }
         std::snprintf(buf, sizeof buf, " box=%.6g,%.6g,%.6g/%.6g,%.6g,%.6g tris=%zu\n", n(b.bboxMin[0]), n(b.bboxMin[1]),
                       n(b.bboxMin[2]), n(b.bboxMax[0]), n(b.bboxMax[1]), n(b.bboxMax[2]), b.mesh.indices.size() / 3);
         out += buf;
@@ -1409,6 +1551,102 @@ BuildCacheStats buildCacheStats() {
     s.entries = c.entries.size();
     s.bytes = c.bytes;
     return s;
+}
+
+std::vector<QueryBody> queryBodies(const BuildResult& built) {
+    std::vector<QueryBody> out;
+    for (auto& b : built.bodies)
+        if (b.shape && b.labels) out.push_back({bodyKey(b), *b.shape, b.labels});
+    return out;
+}
+
+QueryDef queryOf(const Component& comp, const std::string& name) {
+    const Anchor* a = comp.anchor(name);
+    if (!a || (a->type != "faces" && a->type != "edges")) {
+        std::vector<std::string> names;
+        for (auto& x : comp.anchors)
+            if (x.type == "faces" || x.type == "edges") names.push_back(x.name);
+        std::string m = comp.qualifiedName + " has no query anchor " + q(name);
+        auto sug = expr::suggestNames(name, names);
+        if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+        throw reject("unknown_anchor", m, "declare one with declare_query(C, faces(...) or edges(...), doc)", "labels", {name});
+    }
+    try {
+        return parseQuery(a->type, a->definition);
+    } catch (const std::invalid_argument& e) {
+        throw reject("invalid_query", "query anchor " + q(name) + ": " + e.what(), {}, "labels", {name});
+    }
+}
+
+QueryLookup queryLookupFor(const Component& comp) {
+    return [&comp](const std::string& n) -> std::optional<QueryDef> {
+        const Anchor* a = comp.anchor(n);
+        if (!a || (a->type != "faces" && a->type != "edges")) return std::nullopt;
+        try {
+            return parseQuery(a->type, a->definition);
+        } catch (const std::invalid_argument&) {
+            return std::nullopt;
+        }
+    };
+}
+
+std::vector<QueryMatch> runQuery(const Component& comp, const std::string& name, const std::vector<QueryBody>& bodies) {
+    QueryDef d = queryOf(comp, name);
+    try {
+        return evaluateQuery(d, bodies, queryLookupFor(comp));
+    } catch (const std::invalid_argument& e) {
+        throw reject("invalid_query", "query anchor " + q(name) + ": " + e.what(), {}, "labels", {name});
+    }
+}
+
+std::string queryMismatch(const std::string& name, const QueryDef& d, const std::vector<QueryMatch>& found) {
+    std::string what = d.kind == "faces" ? "face" : "edge";
+    std::string m = "query anchor " + q(name) + " expects " + d.countText() + " " + what + (d.any || d.count != 1 ? "s" : "") +
+                    " but finds " + std::to_string(found.size());
+    if (found.empty()) m += ": it vanished";
+    else if (!d.any && found.size() > size_t(d.count)) m += ": split or widened into " + std::to_string(found.size());
+    if (!found.empty()) m += ". It matches now:" + describeMatches(found);
+    return m;
+}
+
+std::vector<Problem> checkQueries(const Component& comp, const BuildResult& built) {
+    std::vector<Problem> out;
+    std::set<std::string> usedByFeatures;
+    for (auto& f : comp.features)
+        if (f.type == "fillet" || f.type == "chamfer")
+            for (auto& e : f.profile) usedByFeatures.insert(e);
+    auto bodies = queryBodies(built);
+    for (auto& a : comp.anchors) {
+        if (a.type != "faces" && a.type != "edges") continue;
+        if (usedByFeatures.count(a.name)) continue;
+        try {
+            QueryDef d = queryOf(comp, a.name);
+            auto found = evaluateQuery(d, bodies, queryLookupFor(comp));
+            if (d.countOk(found.size())) continue;
+            Problem p;
+            p.code = "reference_broken";
+            p.component = comp.qualifiedName;
+            p.message = queryMismatch(a.name, d, found);
+            p.hint = "change the selector or its count (count: N or \"any\") if this is intended; otherwise the edit "
+                     "changed the geometry the query names [REF-1]";
+            p.guide = "labels";
+            p.members = {a.name};
+            out.push_back(p);
+        } catch (const Rejection& r) {
+            Problem p = r.problem;
+            p.component = comp.qualifiedName;
+            out.push_back(p);
+        } catch (const std::invalid_argument& e) {
+            Problem p;
+            p.code = "invalid_query";
+            p.component = comp.qualifiedName;
+            p.message = "query anchor " + q(a.name) + ": " + e.what();
+            p.guide = "labels";
+            p.members = {a.name};
+            out.push_back(p);
+        }
+    }
+    return out;
 }
 
 void clearBuildCache() {

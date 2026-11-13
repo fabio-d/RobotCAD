@@ -7,6 +7,7 @@
 #include "core/Problem.h"
 #include "eval/Anchors.h"
 #include "eval/ComponentSystem.h"
+#include "geom/Labels.h"
 
 #include <cstdint>
 #include <memory>
@@ -23,6 +24,7 @@ struct Mesh {
     std::vector<float> normals;              // per vertex
     std::vector<unsigned> indices;           // triangles
     std::vector<std::vector<float>> edges;   // polylines, x y z per point
+    std::vector<int> triangleFace;           // per triangle: 1-based face index in the body's labels (0 = unknown)
     bool empty() const { return indices.empty(); }
 };
 
@@ -32,6 +34,9 @@ struct Through {
     std::shared_ptr<TopoDS_Shape> faces;     // the profile faces, in the frame of the Component holding the body
     double dir[3] = {0, 0, 1};               // unit extrusion direction
     bool symmetric = false;                  // through in both directions
+    // Labels of the operand once sized [LBL-1]: each profile edge gives a side face.
+    std::vector<std::pair<TopoDS_Edge, FaceLabel>> sideLabels;
+    FaceLabel startLabel, endLabel;
 };
 
 struct Body {
@@ -48,6 +53,7 @@ struct Body {
     Mesh mesh;
     double bboxMin[3] = {0, 0, 0}, bboxMax[3] = {0, 0, 0};
     std::shared_ptr<TopoDS_Shape> shape;
+    FaceLabelsPtr labels;                    // provenance of every face of `shape` [LBL-*]
 };
 
 struct BuildResult {
@@ -83,5 +89,30 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
 // [CD-1] Material parts that share volume (touching is allowed). Construction
 // layers and reference instances are excluded.
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built);
+
+// ---------------------------------------------------------------------------
+// Query anchors on built geometry [ANC-4, QRY-*, REF-*]
+// ---------------------------------------------------------------------------
+
+// The bodies a query can match, in build order (keys as bodyKey: "layer", "inst/layer").
+std::vector<QueryBody> queryBodies(const BuildResult& built);
+
+// A declared query anchor (an anchor of type faces or edges) of `comp`, parsed.
+// Throws Rejection when there is no such query or its text is invalid.
+QueryDef queryOf(const Component& comp, const std::string& name);
+QueryLookup queryLookupFor(const Component& comp);
+
+// Evaluates a declared query anchor on built bodies. Throws Rejection for an
+// invalid reference inside the query.
+std::vector<QueryMatch> runQuery(const Component& comp, const std::string& name, const std::vector<QueryBody>& bodies);
+
+// [REF-1, REF-2] Every declared query anchor finds its expected count on the
+// final geometry (queries used by a fillet or chamfer are checked by that
+// feature, on the geometry just before it).
+std::vector<Problem> checkQueries(const Component& comp, const BuildResult& built);
+
+// A count mismatch, worded for the caller: what was expected, what happened
+// (vanished, split, ...) and what matches now, with labels and centres [QRY-4].
+std::string queryMismatch(const std::string& name, const QueryDef& q, const std::vector<QueryMatch>& found);
 
 } // namespace rc::geom

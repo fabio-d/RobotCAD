@@ -6,6 +6,7 @@
 #include "eval/Validate.h"
 #include "expr/Ast.h"
 #include "expr/Units.h"
+#include "geom/Build.h"
 #include "io/ProjectIO.h"
 
 #include <set>
@@ -647,7 +648,8 @@ void registerComponentFunctions(Registry& r) {
            .summary = "Anchors of a Component, evaluated at the current values",
            .description = "Lists the declared anchors with their definitions and current placement. The implicit "
                           "`origin` frame and its planes (origin.xy, origin.xz, origin.yz) and axes (origin.x, "
-                          "origin.y, origin.z) always exist and are not listed.",
+                          "origin.y, origin.z) always exist and are not listed. Query anchors (types faces and edges) "
+                          "list what they find on the built geometry instead of a placement.",
            .reply = "array of { name, type, definition, doc, origin: [x,y,z] mm, x, y, z: unit vectors of the frame "
                     "(for an axis z is the direction, for a plane z is the normal) }.",
            .errors = {"unknown Component", "an anchor that cannot be evaluated (named)"},
@@ -660,10 +662,27 @@ void registerComponentFunctions(Registry& r) {
                eval::AnchorEvaluator ae(cs);
                QVariantList out;
                auto vec = [](const Eigen::Vector3d& v) { return QVariantList{v.x(), v.y(), v.z()}; };
+               std::optional<geom::BuildResult> built;
                for (auto& an : c.anchors) {
                    QVariantMap m = memberMap(an);
                    m["type"] = QString::fromStdString(an.type);
                    m["definition"] = QString::fromStdString(an.definition);
+                   if (an.type == "faces" || an.type == "edges") {
+                       // Query anchors: what they find on the built geometry now.
+                       if (!built) {
+                           geom::BuildOptions bo;
+                           bo.tessellate = false;
+                           built = geom::build(ctx.project, cs, bo);
+                       }
+                       try {
+                           auto s = queryAnchorSummary(ctx, comp, an.name, *built);
+                           for (auto it = s.begin(); it != s.end(); ++it) m[it.key()] = it.value();
+                       } catch (const Rejection& r) {
+                           m["problem"] = QString::fromStdString(r.problem.message);
+                       }
+                       out.push_back(m);
+                       continue;
+                   }
                    auto pl = ae.anchor(an.name);
                    m["origin"] = vec(pl.origin);
                    if (an.type != "point") {

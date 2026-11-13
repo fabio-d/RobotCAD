@@ -24,7 +24,10 @@ std::string replacePrefix(const std::string& path, const std::string& from, cons
 void forEachExpression(Component& c, const std::function<void(std::string&, const std::string&, const std::string&)>& f) {
     for (auto& p : c.parameters) { f(p.defaultText, "", "parameter `" + p.name + "`"); f(p.requires_, "", "parameter `" + p.name + "`"); }
     for (auto& d : c.dimensions) f(d.requires_, "", "dimension `" + d.name + "`");
-    for (auto& a : c.anchors) { f(a.definition, "", "anchor `" + a.name + "`"); f(a.requires_, "", "anchor `" + a.name + "`"); }
+    for (auto& a : c.anchors) {
+        if (a.type != "faces" && a.type != "edges") f(a.definition, "", "anchor `" + a.name + "`");   // queries are not expressions
+        f(a.requires_, "", "anchor `" + a.name + "`");
+    }
     for (auto& l : c.layers) f(l.requires_, "", "layer `" + l.name + "`");
     for (auto& s : c.sketches) {
         f(s.plane, "", "sketch `" + s.name + "` (its plane)");
