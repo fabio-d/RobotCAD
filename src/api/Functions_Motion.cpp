@@ -210,18 +210,16 @@ std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, co
 
 QVariantMap jointValueMap(const Project& project, const Component& comp, const std::map<std::string, double>& values) {
     QVariantMap out;
-    std::map<std::string, std::string> alias;   // canonical -> exposed name
+    std::map<std::string, std::string> alias;   // canonical -> exposed name (own, or a child's: "head.pan")
     std::map<std::string, eval::JointRef> exposedRef;
-    for (auto& e : comp.exposures) {
-        if (e.kind != "joint") continue;
-        auto r = eval::resolveJoint(project, comp, e.as, false, nullptr);
-        if (r) {
-            alias[r->path()] = e.as;
-            exposedRef[e.as] = *r;
+    std::map<std::string, eval::JointRef> refs;
+    for (auto& j : eval::allJoints(project, comp)) {
+        refs[j.path()] = j;
+        if (auto o = eval::outerJointName(project, comp, j.path())) {
+            alias[j.path()] = o->first;
+            exposedRef[o->first] = o->second;
         }
     }
-    std::map<std::string, eval::JointRef> refs;
-    for (auto& j : eval::allJoints(project, comp)) refs[j.path()] = j;
     for (auto& [path, v] : values) {
         auto a = alias.find(path);
         if (a != alias.end()) {
@@ -899,7 +897,7 @@ void registerMotionFunctions(Registry& r) {
                     "(joint values), count }], segments?: per path segment { from, to, clear, first_problem_at: "
                     "fraction }, regions?: per problem { message, ranges: { joint: [lo, hi] } }, effective_ranges?: "
                     "{ joint: [lo, hi] }: the clear sampled values around home, moving that joint alone with the others "
-                    "at home (grid) [CM-4], not_checked: text }.",
+                    "at home (grid) [CM-4], sampled_ranges (random: each joint's range as sampled), not_checked: text }.",
            .errors = {"no mode or several modes", "unknown joint or pose", "a grid over an unbounded joint"},
            .guides = {"joints", "checks"},
            .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
@@ -958,13 +956,13 @@ void registerMotionFunctions(Registry& r) {
                        bool moves = false;
                        for (auto& ps : poses) moves |= std::fabs(ps.at(j.path()) - poses[0].at(j.path())) > 1e-12;
                        if (!moves) continue;
+                       // Sampled over the range the Component sees: an exposure may narrow it [JX-3].
                        std::string key = j.path();
-                       for (auto& e : c.exposures) {
-                           if (e.kind != "joint") continue;
-                           auto r = eval::resolveJoint(ctx.project, c, e.as, false, nullptr);
-                           if (r && r->path() == j.path()) { key = e.as; refs[key] = *r; }
-                       }
-                       if (!refs.count(key)) refs[key] = j;
+                       if (auto o = eval::outerJointName(ctx.project, c, j.path())) {
+                           key = o->first;
+                           refs[key] = o->second;
+                           if (!o->second.bounded) continue;
+                       } else refs[key] = j;
                        keys.push_back(key);
                    }
                    int steps = std::max(1, int(numberField(opts, "steps").value_or(10)));
@@ -1031,13 +1029,13 @@ void registerMotionFunctions(Registry& r) {
                            if (bj->pinnedByParent)
                                for (size_t i = 0; i < bj->vars.size(); ++i) pinned |= bj->path(i) == j.path();
                        if (pinned) continue;
+                       // Sampled over the range the Component sees: an exposure may narrow it [JX-3].
                        std::string key = j.path();
-                       for (auto& e : c.exposures) {
-                           if (e.kind != "joint") continue;
-                           auto r = eval::resolveJoint(ctx.project, c, e.as, false, nullptr);
-                           if (r && r->path() == j.path()) { key = e.as; refs[key] = *r; }
-                       }
-                       if (!refs.count(key)) refs[key] = j;
+                       if (auto o = eval::outerJointName(ctx.project, c, j.path())) {
+                           key = o->first;
+                           refs[key] = o->second;
+                           if (!o->second.bounded) continue;
+                       } else refs[key] = j;
                        keys.push_back(key);
                    }
                    Lcg rng{uint64_t(numberField(opts, "seed").value_or(1)) * 2654435761ULL + 1};
@@ -1201,7 +1199,16 @@ void registerMotionFunctions(Registry& r) {
                    }
                    m["effective_ranges"] = eff;
                }
-               if (hasRandom) m["regions"] = regions;
+               if (hasRandom) {
+                   m["regions"] = regions;
+                   // What was covered: each joint's range as this Component sees it (exposures narrow it).
+                   QVariantMap covered;
+                   for (auto& key : keys) {
+                       const auto& ref = refs[key];
+                       covered[QString::fromStdString(key)] = QVariantList{std::round(shown(ref, ref.lo) * 1e6) / 1e6, std::round(shown(ref, ref.hi) * 1e6) / 1e6};
+                   }
+                   m["sampled_ranges"] = covered;
+               }
                m["not_checked"] = QString::fromStdString(
                    "only the " + std::to_string(samples.size()) +
                    " sampled poses were checked: a collision between samples is not excluded, and \"clear\" is not a "

@@ -40,6 +40,50 @@ void validColour(script::CallContext& ctx, const std::string& c) {
 
 } // namespace
 
+namespace {
+// The doc and notes of a target of set_doc / add_note / set_notes: "project", an element's
+// qualified name, "Component.member", or "Component.sketch.entity".
+struct DocTarget {
+    std::string* doc = nullptr;              // null for the project
+    std::vector<std::string>* notes = nullptr;
+};
+
+DocTarget docTarget(script::CallContext& ctx, const std::string& target, const char* fn) {
+    if (target == "project") return {nullptr, &ctx.project.settings.notes};
+    if (ctx.project.material(target)) {
+        auto& m = ctx.project.editMaterial(target);
+        return {&m.doc, &m.notes};
+    }
+    std::string comp, rest;   // the longest Component prefix
+    for (auto& [qn, c] : ctx.project.components)
+        if ((target == qn || target.rfind(qn + ".", 0) == 0) && qn.size() > comp.size()) {
+            comp = qn;
+            rest = target == qn ? "" : target.substr(qn.size() + 1);
+        }
+    if (comp.empty()) ctx.component(target);   // rejects with suggestions
+    Component& c = ctx.editComponent(comp);
+    if (rest.empty()) return {&c.doc, &c.notes};
+    auto dot = rest.find('.');
+    if (dot != std::string::npos)
+        if (auto s = c.sketch(rest.substr(0, dot)))
+            if (auto e = s->entity(rest.substr(dot + 1))) return {&e->doc, &e->notes};
+    DocTarget t;
+    auto find = [&](auto& v) {
+        for (auto& m : v)
+            if (m.name == rest) { t = {&m.doc, &m.notes}; return true; }
+        return false;
+    };
+    if (find(c.parameters) || find(c.dimensions) || find(c.anchors) || find(c.layers) || find(c.sketches) ||
+        find(c.features) || find(c.modifiers) || find(c.checks) || find(c.constraints) || find(c.instances) ||
+        find(c.joints) || find(c.poses))
+        return t;
+    for (auto& s : c.sketches)
+        if (find(s.constraints)) return t;
+    throw reject("unknown_member", std::string(fn) + ": " + q(comp) + " has no member " + q(rest),
+                 "members are named as in get_outline; sketch entities as \"Component.sketch.entity\"", "glossary");
+}
+} // namespace
+
 void registerProjectFunctions(Registry& r) {
     r.add({.name = "list_elements",
            .category = "project",
@@ -164,41 +208,39 @@ void registerProjectFunctions(Registry& r) {
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string target = argString(ctx, a, 0, "target");
                std::string text = argString(ctx, a, 1, "text");
-               if (target == "project") {
-                   ctx.project.settings.notes.push_back(text);
-                   return reply(ctx, {{"ok", true}});
+               docTarget(ctx, target, "add_note").notes->push_back(text);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_notes",
+           .category = "project",
+           .readOnly = false,
+           .args = {{"target", "string", "\"project\", an element's qualified name, or a member as \"Component.member\"", false},
+                    {"notes", "string[]", "the complete new list of notes; [] removes them all", false}},
+           .returns = "{ ok: true, notes: number }",
+           .summary = "Replace all notes of the project, an element or a member",
+           .description = "Rewrites the notes of a target: read them (get_component_text, get_project_notes), then pass "
+                          "the list as it should be, with outdated notes corrected or dropped. Notes are the design's "
+                          "memory: keep them true.",
+           .reply = "{ ok: true, notes: the number now attached }.",
+           .errors = {"unknown target"},
+           .guides = {"glossary"},
+           .example = "set_notes(\"project\", [\"All dimensions in mm; Z is up in every Component.\"]);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string target = argString(ctx, a, 0, "target");
+               QJSValue arr = a.size() > 1 ? a[1] : QJSValue();
+               if (!arr.isArray()) throw badArgument(ctx, "notes is a list of strings; [] removes them all");
+               std::vector<std::string> notes;
+               const int n = arr.property("length").toInt();
+               for (int i = 0; i < n; ++i) {
+                   QJSValue v = arr.property(quint32(i));
+                   if (!v.isString()) throw badArgument(ctx, "notes[" + std::to_string(i) + "] is not a string");
+                   std::string text = v.toString().toStdString();
+                   if (!text.empty()) notes.push_back(text);
                }
-               if (ctx.project.material(target)) {
-                   ctx.project.editMaterial(target).notes.push_back(text);
-                   return reply(ctx, {{"ok", true}});
-               }
-               // Longest Component prefix.
-               std::string comp, rest;
-               for (auto& [qn, c] : ctx.project.components)
-                   if ((target == qn || target.rfind(qn + ".", 0) == 0) && qn.size() > comp.size()) {
-                       comp = qn;
-                       rest = target == qn ? "" : target.substr(qn.size() + 1);
-                   }
-               if (comp.empty()) ctx.component(target);   // rejects with suggestions
-               Component& c = ctx.editComponent(comp);
-               if (rest.empty()) { c.notes.push_back(text); return reply(ctx, {{"ok", true}}); }
-               auto dot = rest.find('.');
-               if (dot != std::string::npos) {
-                   if (auto s = c.sketch(rest.substr(0, dot)))
-                       if (auto e = s->entity(rest.substr(dot + 1))) { e->notes.push_back(text); return reply(ctx, {{"ok", true}}); }
-               }
-               auto addTo = [&](auto& v) {
-                   for (auto& m : v)
-                       if (m.name == rest) { m.notes.push_back(text); return true; }
-                   return false;
-               };
-               if (addTo(c.parameters) || addTo(c.dimensions) || addTo(c.anchors) || addTo(c.layers) ||
-                   addTo(c.sketches) || addTo(c.features) || addTo(c.checks) || addTo(c.constraints))
-                   return reply(ctx, {{"ok", true}});
-               for (auto& s : c.sketches)
-                   for (auto& k : s.constraints)
-                       if (k.name == rest) { k.notes.push_back(text); return reply(ctx, {{"ok", true}}); }
-               throw reject("unknown_member", "add_note: " + q(comp) + " has no member " + q(rest), {}, "glossary");
+               auto* dst = docTarget(ctx, target, "set_notes").notes;
+               *dst = notes;
+               return reply(ctx, {{"ok", true}, {"notes", int(dst->size())}});
            }});
 
     r.add({.name = "set_doc",
@@ -209,8 +251,11 @@ void registerProjectFunctions(Registry& r) {
                     {"doc", "string", "the new doc", false}},
            .returns = "{ ok: true }",
            .summary = "Replace the doc of an element or member",
-           .description = "Docs say what a thing is for, which way it points and what its zero means. Improve them "
-                          "whenever you learn something the next session needs.",
+           .description = "Docs say what a thing is for, which way it points and what its zero means. Any member "
+                          "can be targeted: parameters, dimensions, anchors, layers, sketches and their entities and "
+                          "constraints, features, modifiers, checks, instances, joints, poses. When an edit makes a "
+                          "doc wrong (a prism became a pyramid, a margin was removed), correct it in the same script: "
+                          "a stale doc misleads the next session more than a missing one.",
            .reply = "{ ok: true }.",
            .errors = {"unknown target", "empty doc"},
            .guides = {"glossary"},
@@ -219,35 +264,10 @@ void registerProjectFunctions(Registry& r) {
                std::string target = argString(ctx, a, 0, "target");
                std::string doc = argString(ctx, a, 1, "doc");
                requireDoc(ctx, doc, q(target));
-               if (ctx.project.material(target)) {
-                   ctx.project.editMaterial(target).doc = doc;
-                   return reply(ctx, {{"ok", true}});
-               }
-               std::string comp, rest;
-               for (auto& [qn, c] : ctx.project.components)
-                   if ((target == qn || target.rfind(qn + ".", 0) == 0) && qn.size() > comp.size()) {
-                       comp = qn;
-                       rest = target == qn ? "" : target.substr(qn.size() + 1);
-                   }
-               if (comp.empty()) ctx.component(target);
-               Component& c = ctx.editComponent(comp);
-               if (rest.empty()) { c.doc = doc; return reply(ctx, {{"ok", true}}); }
-               auto dot = rest.find('.');
-               if (dot != std::string::npos)
-                   if (auto s = c.sketch(rest.substr(0, dot)))
-                       if (auto e = s->entity(rest.substr(dot + 1))) { e->doc = doc; return reply(ctx, {{"ok", true}}); }
-               auto set = [&](auto& v) {
-                   for (auto& m : v)
-                       if (m.name == rest) { m.doc = doc; return true; }
-                   return false;
-               };
-               if (set(c.parameters) || set(c.dimensions) || set(c.anchors) || set(c.layers) || set(c.sketches) ||
-                   set(c.features) || set(c.checks) || set(c.constraints))
-                   return reply(ctx, {{"ok", true}});
-               for (auto& s : c.sketches)
-                   for (auto& k : s.constraints)
-                       if (k.name == rest) { k.doc = doc; return reply(ctx, {{"ok", true}}); }
-               throw reject("unknown_member", "set_doc: " + q(comp) + " has no member " + q(rest), {}, "glossary");
+               DocTarget t = docTarget(ctx, target, "set_doc");
+               if (!t.doc) throw badArgument(ctx, "the project has notes, not a doc: use add_note or set_notes");
+               *t.doc = doc;
+               return reply(ctx, {{"ok", true}});
            }});
 
     r.add({.name = "create_material",

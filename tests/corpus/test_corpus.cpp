@@ -710,6 +710,24 @@ private slots:
             c->qualifiedName = std::string(f).find("Servo") != std::string::npos ? "pantilt::Servo" : "pantilt::PanTiltHead";
             QCOMPARE(QString::fromStdString(io::componentToXml(*c)), QString::fromStdString(files[f]));
         }
+        // [JX-3] From a parent, random samples stay inside the head's narrowed ranges and are named as the
+        // parent sees them (head.pan, head.tilt), not by the servo's inner shaft.
+        r = run(ses, "edit", "expose_anchor(\"pantilt::PanTiltHead\", \"origin\", {as: \"base_frame\"});\n"
+                             "create_component(\"Rig\", \"Test rig carrying the head\");\n"
+                             "add_instance(\"Rig\", \"head\", \"pantilt::PanTiltHead\", {doc: \"The head\"});\n"
+                             "add_constraint(\"Rig\", mate_fixed(\"head.base_frame\", \"origin\"));");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "var m = check_motion(\"Rig\", {random: 20, seed: 2});\n"
+                              "return JSON.stringify(m.sampled_ranges) + \" | \" + JSON.stringify(m.problems.map(p => p.at));");
+        QVERIFY2(txt(r).startsWith("{\"head.pan\":[-90,90],\"head.tilt\":[-80,60]}"), r.text.c_str());
+        QVERIFY2(!txt(r).contains("shaft"), r.text.c_str());
+        // Docs and notes of a joint can be corrected.
+        r = run(ses, "edit", "set_doc(\"pantilt::PanTiltHead.pan_servo\", \"Pan servo, shaft vertical, under the bracket\");\n"
+                             "add_note(\"pantilt::Servo.shaft\", \"old note\");\n"
+                             "set_notes(\"pantilt::Servo.shaft\", [\"Zero is mid travel\"]);");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QString comp = QString::fromStdString(io::componentToXml(*ses.revisions().current().project->component("pantilt::Servo")));
+        QVERIFY2(comp.contains("Zero is mid travel") && !comp.contains("old note"), comp.toUtf8().constData());
     }
 
     void buildOrder() {

@@ -138,6 +138,34 @@ std::optional<JointRef> resolveJoint(const Project& project, const Component& co
     return std::nullopt;
 }
 
+std::optional<std::pair<std::string, JointRef>> outerJointName(const Project& project, const Component& comp,
+                                                               const std::string& path) {
+    for (auto& e : comp.exposures) {
+        if (e.kind != "joint") continue;
+        if (auto r = resolveJoint(project, comp, e.as, false, nullptr); r && r->path() == path) return std::make_pair(e.as, *r);
+    }
+    // A child instance's exposed name: the first level of the instance path.
+    const auto dot = path.find('.');
+    const auto slash = path.find('/');
+    const auto cut = std::min(slash, dot);
+    if (cut == std::string::npos || dot == std::string::npos || slash == std::string::npos || slash > dot) return std::nullopt;
+    const std::string inst = path.substr(0, slash), inner = path.substr(slash + 1);
+    const Instance* in = nullptr;
+    for (auto& x : comp.instances)
+        if (x.name == inst) in = &x;
+    const Component* child = in ? project.component(in->component) : nullptr;
+    if (!child) return std::nullopt;
+    for (auto& e : child->exposures) {
+        if (e.kind != "joint") continue;
+        auto r = resolveJoint(project, *child, e.as, false, nullptr);
+        if (!r || r->path() != inner) continue;
+        const std::string key = inst + "." + e.as;
+        if (auto outer = resolveJoint(project, comp, key, false, nullptr); outer && outer->path() == path)
+            return std::make_pair(key, *outer);
+    }
+    return std::nullopt;
+}
+
 std::vector<JointRef> allJoints(const Project& project, const Component& comp) {
     std::vector<JointRef> out;
     for (auto& j : comp.joints) {

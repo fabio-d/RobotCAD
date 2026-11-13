@@ -34,6 +34,12 @@ struct JointRef {
 std::optional<JointRef> resolveJoint(const Project& project, const Component& comp, const std::string& key,
                                      bool publicOnly, std::string* why);
 
+// The name a joint variable (canonical path) has in `comp`'s namespace, with its range and remap there:
+// `comp`'s own exposure, else the exposure of the child instance that holds it ("head.pan"); nullopt
+// when neither exposes it (it is then known by its canonical path, in its own terms).
+std::optional<std::pair<std::string, JointRef>> outerJointName(const Project& project, const Component& comp,
+                                                               const std::string& path);
+
 // Every joint variable of `comp` and its instance tree, by canonical path.
 std::vector<JointRef> allJoints(const Project& project, const Component& comp);
 

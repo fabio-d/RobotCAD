@@ -444,10 +444,9 @@ void MainWindow::refreshMotion() {
     chooser->setMenu(menu);
     form->addRow(new QLabel("Pose"), chooser);
     // Exposed names where there are any.
-    std::map<std::string, std::string> alias;
-    for (auto& e : c->exposures)
-        if (e.kind == "joint")
-            if (auto r = eval::resolveJoint(*project, *c, e.as, false, nullptr)) alias[r->path()] = e.as;
+    std::map<std::string, std::string> alias;   // own exposures, or a child's ("head.pan")
+    for (auto& j : joints)
+        if (auto o = eval::outerJointName(*project, *c, j.path())) alias[j.path()] = o->first;
     for (auto& inner : joints) {
         const std::string path = inner.path();
         // Shown in the exposed terms where the joint is exposed (remap and narrowed range).
