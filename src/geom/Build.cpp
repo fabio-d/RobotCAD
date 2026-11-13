@@ -806,7 +806,8 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
     return out;
 }
 
-std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built) {
+std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
+                                      const std::function<bool(const Body&, const Body&)>& includePair) {
     solver::profile::Scope ps(solver::profile::InterferenceChecks);
     // [CD-1] Two different material bodies must not share volume. Touching is
     // fine (the common part has no volume); construction layers and reference
@@ -833,9 +834,21 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
             if (items[i].box.IsOut(items[j].box)) continue;
             const Body& a = *items[i].body;
             const Body& b = *items[j].body;
+            if (includePair && !includePair(a, b)) continue;
+            solver::profile::add(solver::profile::InterferencePairs);
             try {
-                BRepAlgoAPI_Common common(*a.shape, *b.shape);
+                // [PERF-10] Only the common volume is needed: no history, oriented boxes inside the
+                // boolean, no inverted-solid check (bodies are valid solids). About 2x faster.
+                BRepAlgoAPI_Common common;
+                TopTools_ListOfShape args, tools;
+                args.Append(*a.shape);
+                tools.Append(*b.shape);
+                common.SetArguments(args);
+                common.SetTools(tools);
                 common.SetFuzzyValue(kFuzzy);
+                common.SetToFillHistory(false);
+                common.SetUseOBB(true);
+                common.SetCheckInverted(false);
                 common.Build();
                 if (!common.IsDone()) continue;
                 double vol = 0;
@@ -848,6 +861,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                     vol += g.Mass();
                 }
                 if (vol <= std::pow(kMinFeatureSize, 3)) continue;
+                solver::profile::add(solver::profile::InterferenceHits);
                 centre = total.CentreOfMass();
                 Bnd_Box box;
                 BRepBndLib::AddOptimal(common.Shape(), box, false, false);

@@ -37,6 +37,8 @@ enum Counter : int {
     SceneBodies,
     SolveJacobian,
     SolveLineSearch,
+    InterferencePairs,
+    InterferenceHits,
     kCount
 };
 
@@ -46,7 +48,8 @@ inline const char* name(int c) {
                               "conditioning dense", "conditioning sparse", "nullspace dense", "nullspace sparse",
                               "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses",
                               "geometry builds", "interference checks", "validations", "pose steps retried with geometry free",
-                              "scene anchors+sketches", "scene bodies", "solve: jacobian", "solve: line search"};
+                              "scene anchors+sketches", "scene bodies", "solve: jacobian", "solve: line search",
+                              "interference booleans", "interference overlaps"};
     return n[c];
 }
 

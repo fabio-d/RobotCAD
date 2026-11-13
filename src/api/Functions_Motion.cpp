@@ -1294,6 +1294,19 @@ void registerMotionFunctions(Registry& r) {
                    std::vector<Problem> found;
                };
                std::vector<SampleResult> results(samples.size());
+               // [PERF-10] Parts in one link are rigidly attached: whether they overlap does not depend on
+               // the joints. Those pairs are checked once, at home, and that result counts for every
+               // sample; each sample checks only pairs from different links.
+               const auto mech = eval::analyzeMechanism(*cs);
+               auto sameLink = [&mech](const geom::Body& a, const geom::Body& b) {
+                   int la = mech.linkOf(a.instance), lb = mech.linkOf(b.instance);
+                   return la >= 0 && la == lb;
+               };
+               std::vector<Problem> rigidFound;
+               {
+                   auto atHome = geom::build(ctx.project, *cs, bo);
+                   rigidFound = geom::checkInterference(comp, atHome, sameLink);
+               }
                {
                    constexpr size_t kChunk = 16;
                    std::atomic<bool> stop{false};
@@ -1315,7 +1328,9 @@ void registerMotionFunctions(Registry& r) {
                            }
                            results[k].solved = true;
                            auto built = geom::build(project, *sys, bo);
-                           results[k].found = geom::checkInterference(comp, built);
+                           results[k].found = rigidFound;
+                           for (auto& p : geom::checkInterference(comp, built, [&](const geom::Body& a, const geom::Body& b) { return !sameLink(a, b); }))
+                               results[k].found.push_back(p);
                            for (auto& p : geom::checkKeepOuts(comp, built)) results[k].found.push_back(p);
                        }
                    };

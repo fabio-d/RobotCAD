@@ -4,6 +4,7 @@
 // classified [KRN-6..9]. No kernel exception reaches the caller.
 #pragma once
 
+#include <functional>
 #include "core/Problem.h"
 #include "eval/Anchors.h"
 #include "eval/ComponentSystem.h"
@@ -98,7 +99,8 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
 
 // [CD-1] Material parts that share volume (touching is allowed). Construction
 // layers and reference instances are excluded.
-std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built);
+std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
+                                      const std::function<bool(const Body&, const Body&)>& includePair = {});
 
 // ---------------------------------------------------------------------------
 // Query anchors on built geometry [ANC-4, QRY-*, REF-*]
