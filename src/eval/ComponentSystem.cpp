@@ -1,4 +1,5 @@
 #include "eval/ComponentSystem.h"
+#include "solver/Profile.h"
 
 #include "eval/Anchors.h"
 #include "eval/Poses.h"
@@ -632,6 +633,7 @@ ComponentSystem::ComponentSystem(const Project& project, const Component& compon
         std::vector<Problem> ignored;   // reported by validation and check_design
         jointValues_ = poseValues(project_, comp_, "home", ignored);
     }
+    solver::profile::Scope ps(solver::profile::SystemsBuilt);
     build(stored_, options);
 }
 
@@ -2197,6 +2199,7 @@ constexpr double kNearSingular = 1e-4;
 } // namespace
 
 DofReport ComponentSystem::dofReport() const {
+    solver::profile::Scope ps(solver::profile::DofReports);
     DofReport rep;
     auto x = sys_.values();
     std::vector<int> blocks;

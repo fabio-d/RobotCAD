@@ -1,4 +1,5 @@
 #include "script/Session.h"
+#include "solver/Profile.h"
 
 #include "api/Registry.h"
 #include "io/ProjectIO.h"
@@ -155,6 +156,7 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
         monitor_.push_back(entry);   // in memory only [UI-MON4]
     }
     emit monitorChanged();
+    solver::profile::report(("after " + tool).c_str());
     if (entry.revisionId) emit revisionChanged(entry.revisionId);
     if (reply.show && !reply.isError) {
         QVariantMap v;
