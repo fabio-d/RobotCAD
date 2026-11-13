@@ -288,13 +288,15 @@ void View3D::paintGL() {
     float s = distance_ * 0.05f;
     for (auto& a : scene_.anchors) {
         if (isHidden(a.id) || hiddenKinds_.count("anchor")) continue;
+        // Hovered: the same axis colours, thinner lines (red would hide which axis is which).
         bool hi = isHighlighted(a.id) || hoverId_ == a.id;
+        const float w = hi ? 1.0f : 2.5f;
         if (a.type == "frame" || a.type == "plane") {
-            drawLines({a.origin, a.origin + a.x * s}, hi ? QColor("#E04040") : QColor("#D03030"), GL_LINES, 2.5f);
-            drawLines({a.origin, a.origin + a.y * s}, hi ? QColor("#E04040") : QColor("#30A030"), GL_LINES, 2.5f);
+            drawLines({a.origin, a.origin + a.x * s}, QColor("#D03030"), GL_LINES, w);
+            drawLines({a.origin, a.origin + a.y * s}, QColor("#30A030"), GL_LINES, w);
         }
         if (a.type != "point")
-            drawLines({a.origin, a.origin + a.z * s}, hi ? QColor("#E04040") : QColor("#3040D0"), GL_LINES, 2.5f);
+            drawLines({a.origin, a.origin + a.z * s}, QColor("#3040D0"), GL_LINES, w);
         float d = s * 0.15f;
         drawLines({a.origin - QVector3D(d, 0, 0), a.origin + QVector3D(d, 0, 0), a.origin - QVector3D(0, d, 0),
                    a.origin + QVector3D(0, d, 0), a.origin - QVector3D(0, 0, d), a.origin + QVector3D(0, 0, d)},
