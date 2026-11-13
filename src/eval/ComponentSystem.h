@@ -83,7 +83,8 @@ struct EntityGeometry {
 };
 
 struct BuildOptions {
-    std::map<std::string, int> forcedBranch;          // constraint name -> branch
+    // constraint name -> branch; "inst/sub/name" forces a constraint inside an instance [START-7]
+    std::map<std::string, int> forcedBranch;
     std::set<std::string> skipConstraints;            // constraint names left out
     std::map<std::string, std::string> parameterOverrides;
     // A mate being added: its moving instance's start orientation may be turned
@@ -214,6 +215,7 @@ private:
     };
     std::map<std::string, MateAlign> mateAlign_;
     std::optional<std::set<std::string>> targets_;
+    std::map<std::string, int> forced_;          // forced branches of this level and below (paths relative to here)
     solver::Unknown makeUnknown(const std::string& localPath, const std::string& owner, solver::UnknownRole role,
                                 double fallbackDefault);
     ad::Var definitionVar(const std::string& name) const;

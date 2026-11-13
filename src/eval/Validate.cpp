@@ -694,7 +694,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         auto built = geom::build(project, cs, bo);
         for (auto& p : built.problems) withComponent(p);
         // [REF-1] Query anchors still find what they expect.
-        if (built.problems.empty())
+        if (std::none_of(built.problems.begin(), built.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; }))
             for (auto& p : geom::checkQueries(*comp, built)) withComponent(p);
         auto dof = cs.dofReport();
         if (dof.unreliable)

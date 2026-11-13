@@ -454,6 +454,31 @@ void registerConstraintFunctions(Registry& r) {
                return reply(ctx, toVariant(cs.dofReport(), comp));
            }});
 
+    r.add({.name = "confirm_retry",
+           .category = "constraints",
+           .readOnly = false,
+           .args = {{"component", "string", "the Component named in the proposal", false},
+                    {"candidate", "string", "the candidate id from the proposal (\"A\", \"B\")", false}},
+           .returns = "{ ok: true }",
+           .summary = "Accept a branch retry proposed at the end of a script",
+           .description = "When the nearest solution of a Component is rejected after building (a query anchor that "
+                          "vanished or split, a failed check, a kernel failure), the engine tries other branches of the "
+                          "constraints that can affect the failure [START-6..10] and proposes what it finds; nothing is "
+                          "applied until you confirm [START-11, AMB-6]. Add this call to the same script and run it "
+                          "again: the search is deterministic, so the candidate comes back with the same id and is "
+                          "applied. The reply's flags say which branches were flipped.",
+           .reply = "{ ok: true } (the choice is used when the script ends).",
+           .errors = {"unknown Component"},
+           .guides = {"ambiguity"},
+           .example = "return confirm_retry(\"Main\", \"A\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string cand = argString(ctx, a, 1, "candidate");
+               ctx.component(comp);
+               ctx.retryChoices[comp] = cand;
+               return reply(ctx, {{"ok", true}});
+           }});
+
     r.add({.name = "check_design",
            .category = "checks",
            .readOnly = true,

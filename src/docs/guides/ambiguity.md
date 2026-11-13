@@ -39,3 +39,22 @@ The chosen branch is kept by the stored resolved values: later solves start ther
 is stored. Undo restores the branch too.
 
 Continuous freedom (remaining DOF) is different: it gives a DOF report, not candidates.
+
+## Retry over branches
+Sometimes the nearest solution solves fine but is rejected once built: a query anchor vanishes or splits, a check
+fails, the kernel cannot build a feature. Then, when the script ends, the engine tries other branches before giving up
+[START-6]:
+
+- Only constraints with two branches that can affect the failure take part: those connected, through shared values,
+  to what the failing item reads. They can be anywhere: this Component's own constraints, mates, constraints inside
+  instances (named `instance/constraint`) [START-7].
+- Single flips first, then pairs, then triples; within each size, the ones that move the design least first [START-8].
+- It stops after 64 combinations or at the second valid result. The bound is a count, not a time, so the same edit
+  always gives the same answer [START-9].
+
+A valid alternative comes back as a proposal: the reason the nearest solution was rejected, which constraints were
+flipped and to what, how far the design moves, and a preview. To accept it, add `confirm_retry(component, "A")` to the
+same script and run it again; the reply's flags say what was flipped [START-11]. If nothing valid is found, the error
+says what was searched: "tried every combination ...: no valid alternative exists among these branches", or
+"searched all single and double flips of 9 constraints (...), not exhaustive" when the bound was hit [START-10]. Then
+change the design itself, or move elements with set_start_value and retry.

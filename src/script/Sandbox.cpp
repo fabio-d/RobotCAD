@@ -6,6 +6,7 @@
 #include "api/Convert.h"
 #include "api/Registry.h"
 #include "eval/Anchors.h"
+#include "eval/Retry.h"
 #include "eval/Validate.h"
 #include "render/ComponentView.h"
 #include "render/SketchImage.h"
@@ -16,6 +17,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -570,10 +572,54 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 errors.push_back(asDependent(p));
                 continue;
             }
-            for (auto& p : eval::validateComponent(ctx.project, qn)) {
-                if (p.severity == Severity::Error) errors.push_back(asDependent(p));
-                else warnings.push_back("[" + qn + "] " + p.message);
+            auto problems = eval::validateComponent(ctx.project, qn);
+            std::vector<Problem> compErrors;
+            for (auto& p : problems)
+                if (p.severity == Severity::Error) compErrors.push_back(p);
+            // [START-6..11] The nearest solution was rejected after building: try other branches.
+            if (!compErrors.empty() &&
+                std::all_of(compErrors.begin(), compErrors.end(), [](const Problem& p) { return eval::retryable(p); })) {
+                auto retry = eval::retryBranches(ctx.project, qn, compErrors);
+                auto chosen = ctx.retryChoices.find(qn);
+                const eval::Candidate* pick = nullptr;
+                if (chosen != ctx.retryChoices.end())
+                    for (auto& c : retry.valid)
+                        if (c.id == chosen->second) pick = &c;
+                if (pick) {
+                    ctx.project.editResolved(qn).values = pick->values.values;
+                    ctx.flags.push_back("retry: " + qn + " uses candidate " + pick->id + " (" + pick->description +
+                                        ") because the nearest solution was rejected: " + compErrors[0].message);
+                    problems = eval::validateComponent(ctx.project, qn);
+                    compErrors.clear();
+                    for (auto& p : problems)
+                        if (p.severity == Severity::Error) compErrors.push_back(p);
+                } else if (!retry.valid.empty()) {
+                    eval::Proposal prop;
+                    prop.component = qn;
+                    prop.reason = "the nearest solution of " + qn + " was rejected: " + compErrors[0].message +
+                                  (compErrors.size() > 1 ? " (and " + std::to_string(compErrors.size() - 1) + " more)" : "") +
+                                  ". Another branch gives a valid design; " + retry.summary;
+                    prop.candidates = retry.valid;
+                    prop.how = "add confirm_retry(\"" + qn + "\", \"" + retry.valid[0].id +
+                               "\") at the end of the script and run it again (the search is deterministic, so the "
+                               "same candidate comes back), or change the edit";
+                    if (chosen != ctx.retryChoices.end())
+                        prop.reason += ". The confirmed candidate `" + chosen->second + "` is not among them";
+                    host.renderPreviews(prop);
+                    res.kind = "proposal";
+                    res.text = formatProposal(prop, 0, "the final validation");
+                    res.images = ctx.proposalImages;
+                    res.trace = ctx.trace;
+                    return res;
+                } else {
+                    for (auto& p : compErrors) p.message += " [retry: " + retry.summary + "]";
+                }
             }
+            for (auto& p : problems) {
+                if (p.severity == Severity::Error) continue;
+                warnings.push_back("[" + qn + "] " + p.message);
+            }
+            for (auto& p : compErrors) errors.push_back(asDependent(p));
             if (dependent) ctx.touched.insert(qn);
         }
         if (!errors.empty()) {

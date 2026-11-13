@@ -53,6 +53,8 @@ struct CallContext {
     std::vector<Image> proposalImages;
     int failureLine = 0;
     int nextImage = 1;
+    // [START-11] Retry candidates confirmed in the script: Component -> candidate id.
+    std::map<std::string, std::string> retryChoices;
     const RevisionStack* revisions = nullptr;
 
     // Lookups that reject with "did you mean" [REP-5].

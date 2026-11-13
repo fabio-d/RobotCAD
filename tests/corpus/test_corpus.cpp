@@ -379,6 +379,91 @@ private slots:
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("is a query anchor"), r.text.c_str());
     }
+
+    // [START-6, START-10, START-11] A failed check: the retry proposes the other branch; confirming applies it.
+    void retryAfterFailedCheck() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "retry_side.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        const QString add = "add_check(\"Main\", \"p_below\", \"s.p.y < 0mm\", \"The point must be below the base\");";
+        r = run(ses, "edit", add);
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("Proposal in the final validation: the nearest solution of Main was rejected: check `p_below` fails") &&
+                     txt(r).contains("tried every combination of branches of 1 constraint that can affect it (`p_off_base`)") &&
+                     txt(r).contains("A: flips `p_off_base` to `p` lies on the right of `base`"),
+                 r.text.c_str());
+        QCOMPARE(int(r.images.size()), 1);
+        QCOMPARE(int(ses.revisions().all().size()), 2);   // nothing applied
+        r = run(ses, "edit", add + "\nconfirm_retry(\"Main\", \"A\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("flag: retry: Main uses candidate A"), r.text.c_str());
+        QCOMPARE(ses.revisions().current().project->resolvedFor("Main").values.at("s.p.y"), -5.0);
+        // Nothing valid among the branches: said so, exhaustively.
+        r = run(ses, "edit", "add_check(\"Main\", \"p_far\", \"s.p.y > 100mm\", \"Impossible\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("no valid alternative exists among these branches"), r.text.c_str());
+    }
+
+    // [START-6, START-7] A query that vanishes: the retry flips the constraint that placed the hole.
+    void retryAfterVanishedQuery() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "retry_hole.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        const QString add = "declare_query(\"Main\", faces(\"bore_wall\", {feature: \"drill_hole\"}), \"Wall of the hole\");";
+        r = run(ses, "edit", add);
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("`bore_wall` expects exactly 1 face but finds 0: it vanished") &&
+                     txt(r).contains("A: flips `bore_offset`"),
+                 r.text.c_str());
+        r = run(ses, "edit", add + "\nconfirm_retry(\"Main\", \"A\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "return list_anchors(\"Main\")[0].found;");
+        QCOMPARE(txt(r), QString("1"));
+    }
+
+    // [START-9, START-10] The bound is a count: with 7 independent branches and an impossible
+    // check, the search stops after 64 combinations and says what it covered.
+    void retryBudget() {
+        script::Session ses(Project::newProject(""), {});
+        QString s = "create_sketch(\"Main\", \"s\", \"origin.xy\");\n"
+                    "add_sketch_entity(\"Main\", \"s\", line(\"base\", {from: [0, 0], to: [10, 0]}));\n"
+                    "add_constraint(\"Main\", sketch(\"s\", coincident(\"base.start\", \"origin\")));\n"
+                    "add_constraint(\"Main\", sketch(\"s\", horizontal(\"base\")));\n"
+                    "add_constraint(\"Main\", sketch(\"s\", equation(\"base.length = 10mm\")));\n"
+                    "for (let i = 1; i <= 7; ++i) {\n"
+                    "  add_sketch_entity(\"Main\", \"s\", point(\"p\" + i, {at: [i, 2]}));\n"
+                    "  add_constraint(\"Main\", sketch(\"s\", equation(\"p\" + i + \".x = \" + i + \"mm\")));\n"
+                    "  add_constraint(\"Main\", sketch(\"s\", distance(\"p\" + i, \"base\", 2)), {name: \"p\" + i + \"_side\", branch: \"positive\"});\n"
+                    "}";
+        auto r = run(ses, "edit", s);
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "add_check(\"Main\", \"impossible\", \"s.p1.y + s.p2.y + s.p3.y + s.p4.y + s.p5.y + s.p6.y + s.p7.y > 100mm\", \"Cannot hold\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("searched all triple and smaller flips of 7 constraints (`p1_side`, `p2_side`") &&
+                     txt(r).contains("64 combinations, not exhaustive: no valid alternative found"),
+                 r.text.c_str());
+        // Deterministic: the same reply again.
+        auto again = run(ses, "edit", "add_check(\"Main\", \"impossible\", \"s.p1.y + s.p2.y + s.p3.y + s.p4.y + s.p5.y + s.p6.y + s.p7.y > 100mm\", \"Cannot hold\");");
+        QCOMPARE(txt(again), txt(r));
+    }
+
+    // [START-7] A constraint inside an instance takes part, flipped in the parent's solve.
+    void retryInsideInstance() {
+        script::Session ses(Project::newProject(""), {});
+        QString arm = scriptFile("retry_side.edit.js").replace("const C = \"Main\";", "const C = \"lab::Arm\";\ncreate_component(C, \"Arm\");")
+                          .replace("return list_anchors(C);", "");
+        auto r = run(ses, "edit", arm +
+                                      "declare_dimension(C, \"p_height\", \"mm\", 0, \"Height of p\");\n"
+                                      "add_constraint(C, equation(\"p_height = s.p.y\"));\n"
+                                      "expose_dimension(C, \"p_height\");\n"
+                                      "expose_anchor(C, \"origin\", {as: \"base_frame\"});\n"
+                                      "add_instance(\"Main\", \"arm\", C, {doc: \"The arm\"});\n"
+                                      "add_constraint(\"Main\", mate_fixed(\"arm.base_frame\", \"origin\"));");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "add_check(\"Main\", \"below\", \"arm.p_height < 0mm\", \"Below\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("A: flips `arm/p_off_base`"), r.text.c_str());
+    }
 };
 
 QTEST_MAIN(TestCorpus)

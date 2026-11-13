@@ -619,6 +619,7 @@ ComponentSystem::ComponentSystem(const Project& project, const Component& compon
     chain_ = {component.qualifiedName};
     stored_ = stored;
     targets_ = options.targets;
+    forced_ = options.forcedBranch;
     params_ = bindParameters(comp_, options.parameterOverrides);
     build(stored_, options);
 }
@@ -635,7 +636,13 @@ ComponentSystem::ComponentSystem(ComponentSystem& parent, const Instance& inst, 
     fallback_ = std::move(fallback);
     inherited_ = true;
     params_ = bindParameters(comp_, {}, &params);
-    build(stored_, BuildOptions{});
+    // Branches forced inside this instance ("inst/name" in the parent).
+    BuildOptions opt;
+    const std::string mine = inst.name + "/";
+    for (auto& [k, b] : parent.forced_)
+        if (k.compare(0, mine.size(), mine) == 0) opt.forcedBranch[k.substr(mine.size())] = b;
+    forced_ = opt.forcedBranch;
+    build(stored_, opt);
 }
 
 ComponentSystem::~ComponentSystem() = default;
@@ -1580,7 +1587,8 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
     built_.push_back(bc);
     // [START-4] A mate being added may turn its moving instance so that the
     // local solver starts on the requested (or nearest) branch.
-    if (opt.alignStartFor == c.name && mateAlign_.count(c.name)) alignStart(c.name, forced || bc.branchCount == 2 ? bc.branch : 0);
+    if ((opt.alignStartFor == c.name || (forced && bc.startBranch)) && mateAlign_.count(c.name))
+        alignStart(c.name, forced || bc.branchCount == 2 ? bc.branch : 0);
 }
 
 // ---------------------------------------------------------------------------
