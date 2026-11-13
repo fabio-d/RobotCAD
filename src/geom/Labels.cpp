@@ -28,7 +28,8 @@ namespace rc::geom {
 std::string FaceLabel::text() const {
     std::string s = instance.empty() ? "" : instance + "/";
     s += feature;
-    if (!entity.empty()) s += ":" + entity;
+    // A replaced edge's label (fillet, chamfer) is bracketed: it contains colons and a bar.
+    if (!entity.empty()) s += ":" + (entity.find(" | ") != std::string::npos ? "[" + entity + "]" : entity);
     return s + ":" + role;
 }
 

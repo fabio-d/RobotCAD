@@ -48,6 +48,7 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
     }
     for (auto& ft : c.features) {
         f(ft.distance, "", "feature `" + ft.name + "`");
+        f(ft.radius, "", "feature `" + ft.name + "`");
         f(ft.angle, "", "feature `" + ft.name + "`");
         f(ft.requires_, "", "feature `" + ft.name + "`");
     }

@@ -611,7 +611,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                     res.images = ctx.proposalImages;
                     res.trace = ctx.trace;
                     return res;
-                } else {
+                } else if (!retry.constraints.empty()) {
                     for (auto& p : compErrors) p.message += " [retry: " + retry.summary + "]";
                 }
             }

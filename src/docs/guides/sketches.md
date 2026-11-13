@@ -38,7 +38,28 @@ one sketch. Construction entities ({construction: true}) never form profiles.
 ## Extrude
 distance: mm number or expression ("height", "wall * 2"). symmetric: half to each side. reverse: against the normal.
 Geometry in one layer fuses into bodies; different layers never fuse. Problems (open loops, missing layer or material,
-kernel failures) are reported at the end of the edit script, with the feature named.
+kernel failures) are reported at the end of the edit script, with the feature named. Selected loops whose outlines
+cross each other are rejected by name: make them nested (a hole) or apart, or use two features.
+
+## Revolve
+revolve(name, {sketch, axis, layer, angle?}). The axis is a line of the sketch, the sketch's own x_axis or y_axis, or
+any axis anchor ("origin.z", a declared axis). The profile must lie on one side of the axis (it may touch it): a
+profile that crosses it is rejected with how far it reaches on each side and where the axis is in the world. On a
+sketch on origin.xz, sketch x is world +X and sketch y is world +Z (the edit reply says so for every new sketch), so
+its y_axis is the world Z axis. A partial angle turns counter-clockwise seen from the axis' tip and gives start and
+end faces.
+
+## Path sweep
+sweep(name, {sketch, path: {sketch, entities: [...]}, layer}) carries the profile along curves of another sketch,
+listed in order from the path's start, consecutive ends coincident. The profile's plane must pass through the path's
+start and be perpendicular to it there; the engine does not move it for you. A path that bends tighter than the
+profile's size folds the solid and is rejected.
+
+## Fillet and chamfer
+fillet(name, {edges, radius, layer}) and chamfer(name, {edges, distance, layer}) take edges query anchors (guide
+"labels"), evaluated on the layer as built by the features before them. Order matters: a fillet's rim query counts the
+edges that exist at that point. Rounds that meet other rounds are hard for the kernel: round connected edges in one
+feature when you can.
 
 ## Example
 ```js

@@ -75,18 +75,22 @@ struct Sketch : MemberBase {
     SketchEntity* entity(const std::string& n);
 };
 
-// [FT-*] A feature. Milestone 1 implements extrude.
+// [FT-*] A feature: extrude, revolve, sweep (a profile along a path), fillet, chamfer.
 struct Feature : MemberBase {
     std::string type = "extrude";
-    std::string sketch;
+    std::string sketch;                // the profile's sketch (none for fillet and chamfer)
     std::vector<std::string> profile;  // loops used, each named by one of its entities [SK-5]
     std::string distance;              // expression
     bool symmetric = false;
     bool reverse = false;
     std::string extent = "distance";   // distance | through
     std::string layer;
-    std::string axis;                  // revolve: a sketch line, or x_axis / y_axis of the sketch
+    std::string axis;                  // revolve: a sketch line, x_axis / y_axis of the sketch, or an axis anchor
     std::string angle;                 // revolve: expression, empty = a full turn
+    std::vector<std::string> edges;    // fillet, chamfer: edges query anchors [FT-4]
+    std::string radius;                // fillet: radius expression
+    std::string pathSketch;            // sweep: the sketch holding the path
+    std::vector<std::string> path;     // sweep: the path's entities, in order from its start [FT-3]
 };
 
 // [LAY-*]

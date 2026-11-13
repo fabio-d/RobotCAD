@@ -54,7 +54,7 @@ target_include_directories(robotcad_engine SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_D
 target_link_libraries(robotcad_engine PUBLIC
   Qt6::Core Qt6::Gui Qt6::OpenGL Qt6::Qml Qt6::HttpServer Qt6::Concurrent
   Eigen3::Eigen
-  TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing)
+  TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing TKFillet TKOffset)
 target_compile_options(robotcad_engine PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 set_source_files_properties(${FLEX_ExprLexer_OUTPUTS} PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-function")
 

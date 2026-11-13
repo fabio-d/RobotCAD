@@ -66,9 +66,10 @@ sensible points. In a git repository the project is in git mode and files are
 written only by commits (commit tools arrive in a later milestone).
 
 LIMITS (this version). Available: Components with parameters, dimensions, sketches,
-constraints, extrude and revolve, layers (with merges and keep-outs), modifiers (cuts),
-materials, anchors, checks, instances, exposure, mates, 3D views (render_view) and
-measurements. Not yet: fillets, joints and poses, envelopes, import, export, git;
+constraints, extrude, revolve, path sweep, fillet and chamfer, layers (with merges and
+keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
+(get_guide("labels")), checks, instances, exposure, mates, 3D views (render_view) and
+measurements. Not yet: joints and poses, envelopes, import, export, git;
 their functions do not exist yet (get_guide("known_gaps")). Contact between bodies is not simulated. A
 solver that does not converge has not proven that no solution exists.
 

@@ -464,6 +464,71 @@ private slots:
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("A: flips `arm/p_off_base`"), r.text.c_str());
     }
+
+    // [FT-4, LBL-5, LBL-6] Chamfer and fillet: labels of the new faces, survival of the others, strict counts.
+    void filletAndChamfer() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "rounding.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QString labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"Main\"")));
+        QCOMPARE(labels, QString("solid: block:end, block:outline.bottom:side, block:outline.left:side, block:outline.right:side, "
+                                 "block:outline.top:side, block:start, "
+                                 "corner_bevel:[block:outline.bottom:side | block:outline.left:side]:chamfer, "
+                                 "top_round:[block:end | block:outline.bottom:side]:fillet, "
+                                 "top_round:[block:end | block:outline.left:side]:fillet, "
+                                 "top_round:[block:end | block:outline.right:side]:fillet, "
+                                 "top_round:[block:end | block:outline.top:side]:fillet, "
+                                 "top_round:[block:end | corner_bevel:[block:outline.bottom:side | block:outline.left:side]:chamfer]:fillet"));
+        // A radius too large is a design error, named with the neighbouring edge.
+        r = run(ses, "edit", "remove_member(\"Main\", \"feature\", \"top_round\");\n"
+                             "add_feature(\"Main\", fillet(\"top_round\", {edges: \"top_rim\", radius: 12, layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("the fillet of 12 mm could not be built on 5 edges") && txt(r).contains("likely a design error"),
+                 r.text.c_str());
+        // The rim query is evaluated just before the fillet: a strict count catches the chamfer's extra edge.
+        r = run(ses, "edit", "remove_member(\"Main\", \"feature\", \"top_round\");\n"
+                             "remove_member(\"Main\", \"anchor\", \"top_rim\");\n"
+                             "declare_query(\"Main\", edges(\"top_rim\", {of: \"block_top\"}, {count: 4}), \"Top edges\");\n"
+                             "add_feature(\"Main\", fillet(\"top_round\", {edges: \"top_rim\", radius: 3, layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("`top_rim` expects exactly 4 edges but finds 5") && txt(r).contains("as built by the features before `top_round`"),
+                 r.text.c_str());
+    }
+
+    // [FT-2, FT-3, LBL-6] Sweep and revolve about an axis anchor: labels; the profile checks.
+    void sweepAndRevolveAboutAnchor() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "sweep_handle.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QString labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"Main\"")));
+        QCOMPARE(labels, QString("solid: handle:end, handle:rod:side, handle:rod:side, handle:rod:side, handle:start"));
+        r = run(ses, "edit", "create_component(\"lab::Ring\", \"Half ring\");\n"
+                             "declare_layer(\"lab::Ring\", \"solid\", \"material\", \"materials::PLA\", \"Body\");\n"
+                             "declare_anchor(\"lab::Ring\", \"spindle_axis\", \"axis\", \"axis_through(translate(origin, 20mm, 0mm, 0mm), origin.z)\", \"Spindle\");\n"
+                             "create_sketch(\"lab::Ring\", \"sec\", \"origin.xz\");\n"
+                             "add_sketch_entity(\"lab::Ring\", \"sec\", rectangle(\"ring_rect\", {width: 4, height: 6, corner: [2, 0]}));\n"
+                             "add_feature(\"lab::Ring\", revolve(\"ring\", {sketch: \"sec\", axis: \"spindle_axis\", angle: 180, layer: \"solid\"}));\n"
+                             "return get_bounding_box(\"lab::Ring\").min.concat(get_bounding_box(\"lab::Ring\").max).join(\",\");");
+        QVERIFY2(txt(r).startsWith("2,-18,0,38,0,6"), r.text.c_str());
+        labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"lab::Ring\"")));
+        QCOMPARE(labels, QString("solid: ring:end, ring:ring_rect.bottom:side, ring:ring_rect.left:side, ring:ring_rect.right:side, "
+                                 "ring:ring_rect.top:side, ring:start"));
+        // A profile across its axis is named, with the axis in world terms.
+        r = run(ses, "edit", "create_sketch(\"lab::Ring\", \"bad\", \"origin.xz\");\n"
+                             "add_sketch_entity(\"lab::Ring\", \"bad\", rectangle(\"r\", {width: 10, height: 6, centre: [0, 0]}));\n"
+                             "add_feature(\"lab::Ring\", revolve(\"spun\", {sketch: \"bad\", axis: \"y_axis\", layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("the profile crosses the revolve axis: it reaches 5 mm on one side and 5 mm on the other "
+                                 "(the axis `y_axis` is the world line through (0, 0, 0) along +Z)"),
+                 r.text.c_str());
+        // Overlapping loops are named.
+        r = run(ses, "edit", "create_sketch(\"lab::Ring\", \"two\", \"origin.xy\");\n"
+                             "add_sketch_entity(\"lab::Ring\", \"two\", circle(\"a_disc\", {radius: 5, centre: [0, 40]}));\n"
+                             "add_sketch_entity(\"lab::Ring\", \"two\", circle(\"b_disc\", {radius: 5, centre: [6, 40]}));\n"
+                             "add_feature(\"lab::Ring\", extrude(\"pair\", {sketch: \"two\", profile: [\"a_disc\", \"b_disc\"], distance: 3, layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("the loops through `a_disc` and `b_disc` overlap"), r.text.c_str());
+    }
 };
 
 QTEST_MAIN(TestCorpus)

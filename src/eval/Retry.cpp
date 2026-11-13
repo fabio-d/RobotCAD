@@ -105,9 +105,9 @@ void seeds(const Component& comp, const std::vector<Problem>& failures, std::set
             if (const Anchor* a = comp.anchor(m); a && (a->type == "faces" || a->type == "edges")) fromQuery(*a);
             else if (const Feature* f = comp.feature(m)) {
                 if (f->type == "fillet" || f->type == "chamfer") {
-                    for (auto& e : f->profile)
+                    for (auto& e : f->edges)
                         if (const Anchor* a2 = comp.anchor(e)) fromQuery(*a2);
-                    for (auto& t : tokens(f->distance)) out.insert(t);
+                    for (auto& t : tokens(f->distance + " " + f->radius)) out.insert(t);
                 } else {
                     out.insert(f->sketch + ".");
                     for (auto& t : tokens(f->distance + " " + f->angle)) out.insert(t);

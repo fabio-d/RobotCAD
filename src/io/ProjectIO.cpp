@@ -187,8 +187,12 @@ std::string componentToXml(const Component& c) {
         x.w.writeStartElement("feature");
         x.member(f);
         x.attr("type", f.type, true);
-        x.attr("sketch", f.sketch, true);
+        x.attr("sketch", f.sketch);
         x.attr("profile", joinWords(f.profile));
+        x.attr("edges", joinWords(f.edges));
+        x.attr("radius", f.radius);
+        x.attr("path_sketch", f.pathSketch);
+        x.attr("path", joinWords(f.path));
         x.attr("extent", f.extent == "distance" ? std::string() : f.extent);
         x.attr("distance", f.distance);
         x.attr("axis", f.axis);
@@ -523,12 +527,17 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.instances.push_back(in);
         } else if (el == "feature") {
             Feature f;
-            x.attrs({"name", "type", "sketch", "layer"},
-                    {"profile", "extent", "distance", "axis", "angle", "symmetric", "reverse", "requires", "doc"});
+            x.attrs({"name", "type", "layer"},
+                    {"sketch", "profile", "extent", "distance", "axis", "angle", "symmetric", "reverse", "requires", "doc",
+                     "edges", "radius", "path_sketch", "path"});
             x.readMemberCommon(f);
             f.type = x.get("type");
             f.sketch = x.get("sketch");
             f.profile = splitWords(x.get("profile"));
+            f.edges = splitWords(x.get("edges"));
+            f.radius = x.get("radius");
+            f.pathSketch = x.get("path_sketch");
+            f.path = splitWords(x.get("path"));
             f.extent = x.get("extent").empty() ? "distance" : x.get("extent");
             f.distance = x.get("distance");
             f.axis = x.get("axis");

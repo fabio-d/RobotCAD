@@ -304,13 +304,15 @@ void registerSketchFunctions(Registry& r) {
            .readOnly = true,
            .args = {{"name", "string", "feature name", false},
                     {"options", "{ sketch: string, axis: string, layer: string, angle?: number | string, profile?: string[] }",
-                     "axis: a line of the sketch (often a construction line) or x_axis / y_axis; angle in deg or an "
-                     "expression (default a full turn)", false}},
+                     "axis: a line of the sketch (often a construction line), x_axis / y_axis of the sketch, or an axis "
+                     "anchor (\"origin.z\", \"spindle_axis\"); angle in deg or an expression (default a full turn)", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a revolution of a sketch profile about an axis",
-           .description = "Turns the selected closed loops about an axis in the sketch plane [FT-1]. The profile must "
-                          "lie on one side of the axis (it may touch it). A cone is a triangle revolved about one of "
-                          "its sides.",
+           .description = "Turns the selected closed loops about an axis [FT-2]: a sketch line, the sketch's x_axis or "
+                          "y_axis, or any axis anchor. The profile must lie on one side of the axis (it may touch it); "
+                          "a profile that crosses the axis is rejected with where it crosses. The angle turns "
+                          "counter-clockwise seen from the axis' tip. A cone is a triangle revolved about one of its "
+                          "sides. Errors name the axis' world position and direction.",
            .reply = "a description to pass to add_feature.",
            .errors = {},
            .guides = {"sketches"},
@@ -324,11 +326,88 @@ void registerSketchFunctions(Registry& r) {
                return m;
            }});
 
+    r.add({.name = "sweep",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ sketch: string, path: { sketch: string, entities: string[] }, layer: string, profile?: string[] }",
+                     "sketch: the profile's sketch; path: curves of another sketch, listed in order from the path's "
+                     "start, each meeting the next", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a path sweep: a profile carried along a path",
+           .description = "Carries the selected closed loops of a sketch along a path made of curves of another "
+                          "sketch [FT-3] (a pipe, a rail, a handle). The profile's plane must pass through the path's "
+                          "start and be perpendicular to it there: put the profile sketch on a plane anchor at the "
+                          "path's start. The profile is not moved for you. \"Sweep\" means only this; the volume a "
+                          "moving part passes through is an envelope.",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"sketches"},
+           .example = "return sweep(\"handle\", {sketch: \"handle_section\", path: {sketch: \"handle_route\", entities: [\"leg_a\", \"bend\", \"leg_b\"]}, layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "sweep");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
+    r.add({.name = "fillet",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ edges: string | string[], radius: number | string, layer: string }",
+                     "edges: edges query anchors (declare_query); radius in mm or an expression; layer: the layer "
+                     "whose body has those edges", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a fillet: round the edges an edges query selects",
+           .description = "Rounds edges with a radius [FT-4]. The edges are given by query anchors, evaluated on the "
+                          "layer's body as built by the features before this one (not after merges and modifiers), "
+                          "with their expected counts. The new faces are labelled `<fillet>:<edge label>:fillet` "
+                          "[LBL-5]. A radius too large for the neighbouring faces is a design error, named with the "
+                          "shortest neighbouring edge.",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"labels"},
+           .example = "return fillet(\"top_round\", {edges: \"top_rim\", radius: 2, layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "fillet");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
+    r.add({.name = "chamfer",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ edges: string | string[], distance: number | string, layer: string }",
+                     "edges: edges query anchors; distance: the setback on both faces, mm or an expression", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a chamfer: bevel the edges an edges query selects",
+           .description = "Bevels edges with an equal setback on both faces [FT-4]. Edges come from query anchors as for "
+                          "fillet. New faces are labelled `<chamfer>:<edge label>:chamfer` [LBL-5].",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"labels"},
+           .example = "return chamfer(\"top_bevel\", {edges: \"top_rim\", distance: 1, layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "chamfer");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
     r.add({.name = "add_feature",
            .category = "features",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"feature", "FeatureDescription", "from extrude() or revolve()", false},
+                    {"feature", "FeatureDescription", "from extrude(), revolve(), sweep(), fillet() or chamfer()", false},
                     {"options", "{ doc?: string, requires?: string }", "optional doc and condition", true}},
            .returns = "{ ok: true }",
            .summary = "Add a feature (makes geometry in a layer)",
@@ -348,8 +427,8 @@ void registerSketchFunctions(Registry& r) {
                QJSValue o = argObject(ctx, a, 1, "feature", false);
                QJSValue opts = argObject(ctx, a, 2, "options");
                std::string type = field(o, "feature").value_or("");
-               if (type != "extrude" && type != "revolve")
-                   throw badArgument(ctx, "expected a feature built with extrude() or revolve()");
+               if (type != "extrude" && type != "revolve" && type != "sweep" && type != "fillet" && type != "chamfer")
+                   throw badArgument(ctx, "expected a feature built with extrude(), revolve(), sweep(), fillet() or chamfer()");
                Component& c = ctx.editComponent(comp);
                Feature f;
                f.type = type;
@@ -359,9 +438,39 @@ void registerSketchFunctions(Registry& r) {
                    if (x.name == f.name) throw reject("duplicate_name", "add_feature: " + q(comp) + " already has a feature " + q(f.name), {}, "sketches");
                f.sketch = field(o, "sketch").value_or("");
                f.layer = field(o, "layer").value_or("");
-               if (!c.sketch(f.sketch)) throw reject("unknown_sketch", "add_feature: " + q(comp) + " has no sketch " + q(f.sketch), {}, "sketches");
                if (!c.layer(f.layer)) throw reject("unknown_layer", "add_feature: " + q(comp) + " has no layer " + q(f.layer),
                                                    "declare it with declare_layer", "layers");
+               if (type == "fillet" || type == "chamfer") {
+                   // [FT-4] Edges from query anchors; checked against the geometry when the script ends.
+                   QJSValue e = o.property("edges");
+                   if (e.isString()) f.edges = {e.toString().toStdString()};
+                   else f.edges = stringListField(ctx, o, "edges");
+                   if (f.edges.empty()) throw badArgument(ctx, type + " needs `edges`: the name of an edges query anchor (declare_query)");
+                   for (auto& n : f.edges) {
+                       const Anchor* an = c.anchor(n);
+                       if (!an || an->type != "edges")
+                           throw reject("unknown_anchor", "add_feature: " + q(n) + " is not an edges query anchor of " + q(comp),
+                                        "declare it first: declare_query(C, edges(\"" + n + "\", {of: ...}), doc)", "labels");
+                   }
+                   QJSValue v = o.property(type == "fillet" ? "radius" : "distance");
+                   if (v.isUndefined()) throw badArgument(ctx, type == "fillet" ? "a fillet needs a radius" : "a chamfer needs a distance");
+                   if (type == "fillet") f.radius = valueText(ctx, v, "mm", "radius");
+                   else f.distance = valueText(ctx, v, "mm", "distance");
+                   applyCommonOptions(opts, f);
+                   c.features.push_back(f);
+                   return reply(ctx, {{"ok", true}});
+               }
+               if (!c.sketch(f.sketch)) throw reject("unknown_sketch", "add_feature: " + q(comp) + " has no sketch " + q(f.sketch), {}, "sketches");
+               if (type == "sweep") {
+                   QJSValue path = o.property("path");
+                   f.pathSketch = field(path, "sketch").value_or("");
+                   f.path = stringListField(ctx, path, "entities");
+                   const Sketch* ps = c.sketch(f.pathSketch);
+                   if (!ps) throw badArgument(ctx, "a sweep needs path: {sketch, entities}, with a sketch of " + q(comp));
+                   if (f.path.empty()) throw badArgument(ctx, "path.entities lists the path's curves, in order from its start");
+                   for (auto& n : f.path)
+                       if (!ps->entity(n)) throw reject("unknown_member", "add_feature: sketch " + q(f.pathSketch) + " has no entity " + q(n), {}, "sketches");
+               }
                f.profile = stringListField(ctx, o, "profile");
                f.symmetric = boolField(o, "symmetric");
                f.reverse = boolField(o, "reverse");
@@ -369,15 +478,12 @@ void registerSketchFunctions(Registry& r) {
                if (f.extent != "distance" && f.extent != "through") throw badArgument(ctx, "extent is \"distance\" or \"through\"");
                if (type == "revolve") {
                    f.axis = field(o, "axis").value_or("");
-                   if (f.axis.empty()) throw badArgument(ctx, "a revolve needs an axis: a line of the sketch, or x_axis / y_axis");
-                   if (f.axis != "x_axis" && f.axis != "y_axis") {
-                       auto e = c.sketch(f.sketch)->entity(f.axis);
-                       if (!e || e->kind != EntityKind::Line)
-                           throw reject("unknown_member", "add_feature: the axis " + q(f.axis) + " must be a line of sketch " + q(f.sketch), {}, "sketches");
-                   }
+                   if (f.axis.empty())
+                       throw badArgument(ctx, "a revolve needs an axis: a line of the sketch, x_axis / y_axis of the sketch, or an axis anchor");
+                   // A sketch line, the sketch's own axes, or any axis anchor (checked when the script ends).
                    QJSValue ang = o.property("angle");
                    if (!ang.isUndefined()) f.angle = valueText(ctx, ang, "deg", "angle");
-               } else {
+               } else if (type == "extrude") {
                QJSValue d = o.property("distance");
                if (!d.isUndefined()) f.distance = valueText(ctx, d, "mm", "distance");
                else if (f.extent == "distance") throw badArgument(ctx, "an extrude needs a distance");

@@ -159,9 +159,12 @@ void registerLabelFunctions(Registry& r) {
                if (out.isEmpty()) {
                    std::string list;
                    for (auto& b : bodies) list += (list.empty() ? "" : ", ") + q(b.key);
-                   throw reject("unknown_item", "list_labels: no body " + q(only) + " in " + q(comp) + "; the bodies are " +
-                                                    (list.empty() ? std::string("none") : list),
-                                {}, "labels");
+                   std::string why = only.empty() ? "list_labels: " + q(comp) + " has no bodies"
+                                                  : "list_labels: no body " + q(only) + " in " + q(comp) + "; the bodies are " +
+                                                        (list.empty() ? std::string("none") : list);
+                   for (auto& p : built.problems)
+                       if (p.severity == Severity::Error) { why += ". The build failed: " + p.message; break; }
+                   throw reject("unknown_item", why, {}, "labels");
                }
                return ctx.toJS(out);
            }});
