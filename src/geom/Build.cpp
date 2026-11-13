@@ -1115,6 +1115,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 fail(p);
                 return;
             }
+            res.stepQueries[name] = StepQuery{f.name, qb, found};
             for (auto& m : found) {
                 bool dup = false;
                 for (auto& e : edges) dup |= e.IsSame(m.shape);
@@ -1890,6 +1891,11 @@ std::string fingerprint(const BuildResult& r) {
         out += buf;
     }
     for (auto& p : r.problems) out += "problem " + p.code + ": " + p.message + "\n";
+    for (auto& [name, sq] : r.stepQueries) {
+        out += "step query " + name + " @" + sq.feature + ":";
+        for (auto& m : sq.matches) out += " " + m.label;
+        out += "\n";
+    }
     return out;
 }
 
@@ -1990,6 +1996,19 @@ QueryLookup queryLookupFor(const Component& comp) {
             return std::nullopt;
         }
     };
+}
+
+std::vector<QueryMatch> queryMatches(const Component& comp, const std::string& name, const BuildResult& built,
+                                     std::vector<QueryBody>& bodies, std::string* feature) {
+    auto it = built.stepQueries.find(name);
+    if (it != built.stepQueries.end()) {
+        bodies = it->second.bodies;
+        if (feature) *feature = it->second.feature;
+        return it->second.matches;
+    }
+    bodies = queryBodies(built);
+    if (feature) feature->clear();
+    return runQuery(comp, name, bodies);
 }
 
 std::vector<QueryMatch> runQuery(const Component& comp, const std::string& name, const std::vector<QueryBody>& bodies) {

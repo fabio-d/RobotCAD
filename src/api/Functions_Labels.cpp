@@ -73,13 +73,15 @@ QVariantMap queryAnchorSummary(script::CallContext& ctx, const std::string& comp
                                const geom::BuildResult& built) {
     const Component& c = ctx.component(comp);
     geom::QueryDef d = geom::queryOf(c, name);
-    auto bodies = geom::queryBodies(built);
-    auto found = geom::runQuery(c, name, bodies);
+    std::vector<geom::QueryBody> bodies;
+    std::string atStep;
+    auto found = geom::queryMatches(c, name, built, bodies, &atStep);
     QVariantList items;
     for (size_t i = 0; i < found.size() && i < 20; ++i) items.push_back(matchMap(found[i], bodies));
     QVariantMap m{{"expected", QString::fromStdString(d.countText())},
                   {"found", int(found.size())},
                   {"matches", items}};
+    if (!atStep.empty()) m["at_step"] = QString::fromStdString(atStep);
     if (!d.countOk(found.size())) m["problem"] = QString::fromStdString(geom::queryMismatch(name, d, found));
     return m;
 }

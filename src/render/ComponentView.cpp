@@ -57,7 +57,8 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             geom::QueryDef d = geom::queryOf(cs.component(), h.query);
             info.kind = d.kind;
             info.expected = d.countText();
-            auto found = geom::runQuery(cs.component(), h.query, qbodies);
+            std::vector<geom::QueryBody> stepBodies;
+            auto found = geom::queryMatches(cs.component(), h.query, built, stepBodies, &info.atStep);
             Overlay ov;
             ov.label = info.label;
             ov.colour = h.colour;
@@ -66,7 +67,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
                 // A letter on each match, or only on the first when there are many (the colour shows the rest).
                 if (found.size() <= 4 || ov.marks.empty()) ov.marks.push_back(Eigen::Vector3d(m.centre[0], m.centre[1], m.centre[2]));
                 if (m.face) {
-                    faceColour[qbodies[m.body].key][m.face] = h.colour;
+                    if (info.atStep.empty()) faceColour[qbodies[m.body].key][m.face] = h.colour;
                 } else {
                     try {
                         BRepAdaptor_Curve c(TopoDS::Edge(m.shape));

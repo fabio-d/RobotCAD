@@ -10,6 +10,7 @@
 #include "geom/Labels.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -56,9 +57,18 @@ struct Body {
     FaceLabelsPtr labels;                    // provenance of every face of `shape` [LBL-*]
 };
 
+// [QRY-11] A query used by a fillet or chamfer, as found at that feature's step
+// (the finished geometry has rounded those edges away).
+struct StepQuery {
+    std::string feature;                     // the fillet or chamfer
+    std::vector<QueryBody> bodies;           // the layer as it stood at that step (one entry)
+    std::vector<QueryMatch> matches;         // body indices refer to `bodies`
+};
+
 struct BuildResult {
     std::vector<Body> bodies;
     std::vector<Problem> problems;           // errors reject an edit
+    std::map<std::string, StepQuery> stepQueries;   // by query name, the Component's own features only
 };
 
 struct BuildOptions {
@@ -105,6 +115,11 @@ QueryLookup queryLookupFor(const Component& comp);
 
 // Evaluates a declared query anchor on built bodies. Throws Rejection for an
 // invalid reference inside the query.
+// Matches of a query anchor where it is meaningful: at the step of the fillet or
+// chamfer that uses it, else on the finished bodies. `bodies` receives the bodies
+// the match indices refer to; `feature` the rounding feature, if any.
+std::vector<QueryMatch> queryMatches(const Component& comp, const std::string& name, const BuildResult& built,
+                                     std::vector<QueryBody>& bodies, std::string* feature = nullptr);
 std::vector<QueryMatch> runQuery(const Component& comp, const std::string& name, const std::vector<QueryBody>& bodies);
 
 // [REF-1, REF-2] Every declared query anchor finds its expected count on the

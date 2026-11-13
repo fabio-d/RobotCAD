@@ -479,6 +479,10 @@ private slots:
                                  "top_round:[block:end | block:outline.right:side]:fillet, "
                                  "top_round:[block:end | block:outline.top:side]:fillet, "
                                  "top_round:[block:end | corner_bevel:[block:outline.bottom:side | block:outline.left:side]:chamfer]:fillet"));
+        // [QRY-11] The rim the fillet rounded is highlighted as found at the fillet's step, not as 0 edges.
+        r = run(ses, "query", "var v = render_view(\"Main\", {highlight: [{query: \"top_rim\", colour: \"#E07000\"}]});\n"
+                              "return JSON.stringify(v.highlights);");
+        QVERIFY2(txt(r).contains("\"found\":5") && txt(r).contains("\"at_step\":\"top_round\""), r.text.c_str());
         // A radius too large is a design error, named with the neighbouring edge.
         r = run(ses, "edit", "remove_member(\"Main\", \"feature\", \"top_round\");\n"
                              "add_feature(\"Main\", fillet(\"top_round\", {edges: \"top_rim\", radius: 12, layer: \"solid\"}));");

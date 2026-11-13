@@ -117,7 +117,8 @@ Operand operand(script::CallContext& ctx, eval::ComponentSystem& cs, std::option
                 bo.tessellate = false;
                 built = geom::build(ctx.project, cs, bo);
             }
-            auto found = geom::runQuery(cs.component(), o.text, geom::queryBodies(*built));
+            std::vector<geom::QueryBody> qbodies;
+            auto found = geom::queryMatches(cs.component(), o.text, *built, qbodies);
             if (found.empty())
                 throw reject("reference_broken", ctx.currentFunction + ": query anchor " + q(o.text) + " finds nothing now", {}, "labels");
             o.query = true;
@@ -675,12 +676,13 @@ void registerInstanceFunctions(Registry& r) {
                           "foreshortening is never misread and no number is hidden by geometry [RV-6]. `highlight` shows query "
                           "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
                           "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
-                          "which query and lists the labels it found [QRY-6]. Reference instances and construction layers are "
+                          "which query and lists the labels it found [QRY-6]. A query used by a fillet or chamfer is shown as found at "
+                          "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
                     "camera, in order), highlights?: per highlight its label, query, colour, kind, expected, found and "
-                    "the labels it matched }.",
+                    "the labels it matched, at_step? (the fillet or chamfer whose input it shows) }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
                       "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)",
                       "ruler without a colour, or with one too close to another ruler's or to an axis colour"},
@@ -836,8 +838,15 @@ void registerInstanceFunctions(Registry& r) {
                                                  {"expected", QString::fromStdString(h.expected)},
                                                  {"found", int(h.matches.size())},
                                                  {"matches", ms}});
+                   if (!h.atStep.empty())
+                       hlTable.back() = [&] {
+                           auto x = hlTable.back().toMap();
+                           x["at_step"] = QString::fromStdString(h.atStep);
+                           return x;
+                       }();
                    img.caption += (img.caption.empty() ? "" : "; ") + h.label + " = " + h.query + " (" +
-                                  std::to_string(h.matches.size()) + " " + h.kind + ")";
+                                  std::to_string(h.matches.size()) + " " + h.kind +
+                                  (h.atStep.empty() ? "" : ", as found before " + h.atStep + " rounded them") + ")";
                }
                ctx.rendered.push_back(img);
                QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};

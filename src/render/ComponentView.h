@@ -36,6 +36,7 @@ struct HighlightInfo {
     std::string label, query, kind, expected;
     QColor colour;
     std::vector<std::string> matches;  // labels of what it found
+    std::string atStep;                // the fillet/chamfer whose step it was found at [QRY-11]
 };
 
 struct ViewRequest {
