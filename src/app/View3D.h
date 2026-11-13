@@ -22,6 +22,7 @@ struct SceneBody {
     std::string label;         // hover text
     QColor colour;
     bool construction = false;
+    std::string kind = "material";         // material | construction (for the outline's type filter)
     geom::Mesh mesh;
     std::vector<std::string> faceLabels;   // per face (mesh.triangleFace - 1): provenance labels [QRY-8]
 };
@@ -54,6 +55,8 @@ public:
 
     void setScene(Scene scene, bool keepCamera);
     void setHidden(const std::set<std::string>& ids);
+    // Kinds switched off by the outline's filter: material, construction, anchor, sketch.
+    void setHiddenKinds(const std::set<std::string>& kinds);
     bool isHidden(const std::string& id) const;
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
@@ -89,7 +92,7 @@ private:
     void drawLines(const std::vector<QVector3D>& pts, const QColor& c, GLenum mode, float width);
 
     Scene scene_;
-    std::set<std::string> hidden_, highlighted_;
+    std::set<std::string> hidden_, highlighted_, hiddenKinds_;
     bool dirty_ = true;
     std::vector<GpuMesh> gpu_;
     QOpenGLShaderProgram shaded_, flat_;

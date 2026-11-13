@@ -88,6 +88,11 @@ bool View3D::isHidden(const std::string& id) const {
     return false;
 }
 
+void View3D::setHiddenKinds(const std::set<std::string>& kinds) {
+    hiddenKinds_ = kinds;
+    update();
+}
+
 void View3D::setHidden(const std::set<std::string>& ids) {
     hidden_ = ids;
     update();
@@ -251,7 +256,7 @@ void View3D::paintGL() {
         if (pass == 1) glDepthMask(GL_FALSE);
         for (size_t i = 0; i < scene_.bodies.size(); ++i) {
             auto& b = scene_.bodies[i];
-            if (isHidden(b.id) || b.construction != (pass == 1)) continue;
+            if (isHidden(b.id) || hiddenKinds_.count(b.kind) || b.construction != (pass == 1)) continue;
             QColor c = highlighted_.count(b.id) || hoverId_ == b.id ? QColor("#E04040") : b.colour;
             c.setAlphaF(b.construction ? 0.35f : 1.0f);
             shaded_.setUniformValue("colour", c);
@@ -266,7 +271,7 @@ void View3D::paintGL() {
     flat_.bind();
     flat_.setUniformValue("mvp", mvp);
     for (size_t i = 0; i < scene_.bodies.size(); ++i) {
-        if (isHidden(scene_.bodies[i].id)) continue;
+        if (isHidden(scene_.bodies[i].id) || hiddenKinds_.count(scene_.bodies[i].kind)) continue;
         flat_.setUniformValue("colour", QColor(30, 30, 30));
         glLineWidth(1.0f);
         gpu_[i].edgeVao->bind();
@@ -274,7 +279,7 @@ void View3D::paintGL() {
         gpu_[i].edgeVao->release();
     }
     for (auto& c : scene_.curves) {
-        if (isHidden(c.id)) continue;
+        if (isHidden(c.id) || hiddenKinds_.count("sketch")) continue;
         QColor col = highlighted_.count(c.id) || hoverId_ == c.id ? QColor("#E04040")
                      : c.construction                             ? QColor("#7090C0")
                                                                   : QColor("#2060D0");
@@ -282,7 +287,7 @@ void View3D::paintGL() {
     }
     float s = distance_ * 0.05f;
     for (auto& a : scene_.anchors) {
-        if (isHidden(a.id)) continue;
+        if (isHidden(a.id) || hiddenKinds_.count("anchor")) continue;
         bool hi = highlighted_.count(a.id) || hoverId_ == a.id;
         if (a.type == "frame" || a.type == "plane") {
             drawLines({a.origin, a.origin + a.x * s}, hi ? QColor("#E04040") : QColor("#D03030"), GL_LINES, 2.5f);
@@ -306,7 +311,7 @@ std::string View3D::pick(const QPoint& p, QString* text) const {
     float best = std::numeric_limits<float>::max();
     std::string id;
     for (auto& body : scene_.bodies) {
-        if (isHidden(body.id)) continue;
+        if (isHidden(body.id) || hiddenKinds_.count(body.kind)) continue;
         auto& m = body.mesh;
         for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
             auto V = [&](unsigned k) { return QVector3D(m.positions[3 * k], m.positions[3 * k + 1], m.positions[3 * k + 2]); };
@@ -332,12 +337,12 @@ std::string View3D::pick(const QPoint& p, QString* text) const {
     };
     double bestPx = 6;
     for (auto& an : scene_.anchors) {
-        if (isHidden(an.id)) continue;
+        if (isHidden(an.id) || hiddenKinds_.count("anchor")) continue;
         double d = QLineF(screen(an.origin), p).length();
         if (d < bestPx) { bestPx = d; id = an.id; if (text) *text = QString::fromStdString(an.label); }
     }
     for (auto& c : scene_.curves) {
-        if (isHidden(c.id)) continue;
+        if (isHidden(c.id) || hiddenKinds_.count("sketch")) continue;
         for (size_t i = 0; i + 1 < c.points.size(); ++i) {
             QPointF s0 = screen(c.points[i]), s1 = screen(c.points[i + 1]);
             QPointF v = s1 - s0, w = QPointF(p) - s0;

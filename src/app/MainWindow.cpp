@@ -35,6 +35,23 @@ QIcon swatch(const QString& colour) {
     return QIcon(pm);
 }
 
+// The kinds of member the outline shows, in display order. Geometric kinds are
+// drawn in the 3D view and are checkable; the others are listed only.
+struct KindInfo {
+    const char* key;
+    const char* label;
+    bool geometric;
+};
+const KindInfo kKinds[] = {
+    {"instance", "Instances", true},           {"material", "Material layers (parts)", true},
+    {"construction", "Construction layers (operands, keep-outs)", true},
+    {"anchor", "Anchors", true},               {"sketch", "Sketches", true},
+    {"query", "Query anchors", false},         {"parameter", "Parameters", false},
+    {"dimension", "Dimensions", false},        {"feature", "Features", false},
+    {"modifier", "Modifiers", false},          {"constraint", "Constraints and mates", false},
+    {"check", "Checks", false}};
+
+
 QIcon letterIcon(const QString& letter, const QColor& colour) {
     QPixmap pm(16, 16);
     pm.fill(Qt::transparent);
@@ -69,12 +86,25 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* ol = new QVBoxLayout(outlineBox);
     ol->setContentsMargins(0, 0, 0, 0);
     auto* bar = new QHBoxLayout;
-    showHidden_ = new QToolButton;
-    showHidden_->setText("Show hidden");
-    showHidden_->setCheckable(true);
-    showHidden_->setToolTip("Show the private members of child instances. "
-                            "Uncheck an item in the outline to hide it in the 3D view; that is view state only.");
-    bar->addWidget(showHidden_);
+    // [UI-L*] The outline's filter: one toggle per kind of member. Off: those rows leave
+    // the tree and those things leave the view. Default: parts only.
+    for (auto& k : kKinds) {
+        if (std::string(k.key) == "instance") continue;
+        auto* b = new QToolButton;
+        b->setIcon(kindIcon(k.key));
+        b->setCheckable(true);
+        b->setAutoRaise(true);
+        b->setChecked(shownKinds_.count(k.key) > 0);
+        b->setToolTip(QString("Show %1 in the outline%2").arg(QString(k.label).toLower(),
+                                                              k.geometric ? QString(" and the 3D view") : QString()));
+        std::string key = k.key;
+        connect(b, &QToolButton::toggled, this, [this, key](bool on) {
+            if (on) shownKinds_.insert(key);
+            else shownKinds_.erase(key);
+            refreshOutline();
+        });
+        bar->addWidget(b);
+    }
     bar->addStretch();
     ol->addLayout(bar);
     outline_ = new QTreeWidget;
@@ -197,6 +227,19 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { openComponent(it->text()); });
     connect(outline_, &QTreeWidget::itemChanged, this, &MainWindow::onOutlineChanged);
+    outline_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(outline_, &QTreeWidget::customContextMenuRequested, this, &MainWindow::onOutlineMenu);
+    // Expanded rows are remembered per tab, like check states.
+    auto rememberExpansion = [this](QTreeWidgetItem* it, bool open) {
+        Tab* t = currentTab();
+        if (!t || updatingOutline_) return;
+        std::string id = it->data(0, Qt::UserRole).toString().toStdString();
+        if (id.empty()) id = it->text(0).toStdString();
+        if (open) t->expanded.insert(id);
+        else t->expanded.erase(id);
+    };
+    connect(outline_, &QTreeWidget::itemExpanded, this, [rememberExpansion](QTreeWidgetItem* it) { rememberExpansion(it, true); });
+    connect(outline_, &QTreeWidget::itemCollapsed, this, [rememberExpansion](QTreeWidgetItem* it) { rememberExpansion(it, false); });
     connect(problems_, &QTreeWidget::itemClicked, this, &MainWindow::onProblemClicked);
 
     refreshTree();
@@ -349,6 +392,47 @@ void MainWindow::refreshTree() {
     tree_->expandAll();
 }
 
+
+QIcon MainWindow::kindIcon(const std::string& kind) {
+    QPixmap pm(16, 16);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (kind == "instance") return letterIcon("C", QColor("#3070C0"));
+    if (kind == "material") {
+        p.setBrush(QColor("#8FA8C8"));
+        p.setPen(QPen(QColor("#303848"), 1.2));
+        p.drawRect(QRectF(2, 4, 9, 9));
+        p.drawLine(QPointF(2, 4), QPointF(5, 1.5));
+        p.drawLine(QPointF(11, 4), QPointF(14, 1.5));
+        p.drawLine(QPointF(14, 1.5), QPointF(5, 1.5));
+        p.drawLine(QPointF(11, 13), QPointF(14, 10.5));
+        p.drawLine(QPointF(14, 10.5), QPointF(14, 1.5));
+    } else if (kind == "construction") {
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor("#5070E0"), 1.4, Qt::DashLine));
+        p.drawRect(QRectF(2.5, 2.5, 11, 11));
+    } else if (kind == "anchor") {
+        p.setPen(QPen(QColor(210, 40, 40), 2));
+        p.drawLine(QPointF(4, 12), QPointF(14, 12));
+        p.setPen(QPen(QColor(40, 160, 40), 2));
+        p.drawLine(QPointF(4, 12), QPointF(10, 6));
+        p.setPen(QPen(QColor(40, 70, 220), 2));
+        p.drawLine(QPointF(4, 12), QPointF(4, 1));
+    } else if (kind == "sketch") {
+        p.setPen(QPen(QColor("#C07020"), 1.8));
+        p.drawPolyline(QPolygonF({QPointF(1, 13), QPointF(5, 5), QPointF(10, 11), QPointF(15, 2)}));
+    } else {
+        static const std::map<std::string, std::pair<const char*, const char*>> letters = {
+            {"query", {"Q", "#A04090"}},     {"parameter", {"P", "#8050C0"}}, {"dimension", {"D", "#2E8B57"}},
+            {"feature", {"F", "#B8860B"}},   {"modifier", {"M", "#B04040"}},  {"constraint", {"=", "#606060"}},
+            {"check", {"✓", "#207070"}}};
+        auto it = letters.find(kind);
+        if (it != letters.end()) return letterIcon(it->second.first, QColor(it->second.second));
+    }
+    return QIcon(pm);
+}
+
 void MainWindow::refreshOutline() {
     updatingOutline_ = true;
     outline_->clear();
@@ -358,156 +442,191 @@ void MainWindow::refreshOutline() {
     const Component* c = project->component(t->component);
     if (!c) { updatingOutline_ = false; return; }
     const auto& rv = project->resolvedFor(t->component);
-    auto group = [&](const QString& name) {
-        auto* g = new QTreeWidgetItem({name});
-        QFont f = g->font(0);
-        f.setBold(true);
-        g->setFont(0, f);
-        outline_->addTopLevelItem(g);
-        return g;
-    };
-    auto item = [&](QTreeWidgetItem* parent, const std::string& name, const QString& detail, const std::string& doc,
-                    const std::string& id) {
+    auto shown = [&](const std::string& kind) { return kind == "instance" || shownKinds_.count(kind) > 0; };
+
+    // One row. Checkable rows remember their state per tab; new rows get the default:
+    // everything at the top level, only material (and instances) below it.
+    auto item = [&](QTreeWidgetItem* parent, const std::string& kind, const std::string& name, const QString& detail,
+                    const std::string& doc, const std::string& id, bool topLevel) {
         auto* it = new QTreeWidgetItem({q(name), detail});
+        it->setIcon(0, kindIcon(kind));
         it->setToolTip(0, q(name + (doc.empty() ? "" : "\n" + doc)));
         it->setToolTip(1, it->toolTip(0));
+        it->setData(0, Qt::UserRole + 1, q(kind));
         if (!id.empty()) {
             it->setData(0, Qt::UserRole, q(id));
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-            it->setCheckState(0, Qt::Checked);
+            auto st = t->checks.find(id);
+            bool on = st != t->checks.end() ? st->second : (topLevel || kind == "material" || kind == "instance");
+            it->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
         } else {
             it->setFlags(it->flags() & ~Qt::ItemIsUserCheckable);
         }
         parent->addChild(it);
+        if (t->expanded.count(id.empty() ? q(name).toStdString() : id)) it->setExpanded(true);
         return it;
     };
-    auto exposed = [&](const std::string& kind, const std::string& n) {
-        QString s;
-        for (auto& e : c->exposures)
-            if (e.kind == kind && e.member == n) s += (s.isEmpty() ? "  exposed as " : ", ") + q(e.as);
-        return s;
+    auto constraintText = [](const Constraint& k) {
+        std::string refs;
+        for (auto& r : k.refs) refs += (refs.empty() ? "" : ", ") + r;
+        return q(k.type + (refs.empty() ? "" : "(" + refs + ")") + (k.value.empty() ? "" : " " + k.value));
     };
-    if (!c->parameters.empty()) {
-        auto* g = group("Parameters");
-        for (auto& p : c->parameters) item(g, p.name, q(p.type + " = " + p.defaultText), p.doc, "");
-    }
-    if (!c->dimensions.empty()) {
-        auto* g = group("Dimensions");
-        for (auto& d : c->dimensions) {
-            auto u = expr::parseUnitSpec(d.unit);
-            auto it = rv.values.find(d.name);
-            double v = (it == rv.values.end() ? d.defaultValue : it->second) / (u ? u->factor : 1);
-            item(g, d.name, QString::number(v, 'g', 8) + " " + q(d.unit) + exposed("dimension", d.name), d.doc, "");
-        }
-    }
-    {
-        auto* g = group("Anchors");
-        item(g, "origin", "frame", "The Component's own frame", "anchor:origin");
-        for (auto& a : c->anchors) item(g, a.name, q(a.type + ": " + a.definition) + exposed("anchor", a.name), a.doc, "anchor:" + a.name);
-    }
-    if (!c->layers.empty()) {
-        auto* g = group("Layers");
-        for (auto& l : c->layers)
-        {
-            std::string merge;
-            for (auto& m : l.merge) merge += (merge.empty() ? "  merges " : ", ") + m;
-            item(g, l.name, q((l.kind == "material" ? l.material : "construction, " + l.role) + merge) + exposed("layer", l.name), l.doc,
-                 "layer:" + l.name);
-        }
-    }
-    if (!c->sketches.empty()) {
-        auto* g = group("Sketches");
-        for (auto& s : c->sketches) {
-            auto* si = item(g, s.name, q("on " + s.plane), s.doc, "sketch:" + s.name);
-            for (auto& e : s.entities)
-                item(si, e.name, QString(entityKindName(e.kind)) + (e.construction ? " (construction)" : ""), e.doc,
-                     "entity:" + s.name + "." + e.name);
-            if (!s.constraints.empty()) {
-                // [UI-L2, US-15] Constraints are listed.
-                auto* ci = new QTreeWidgetItem({"constraints", QString::number(s.constraints.size())});
-                si->addChild(ci);
-                for (auto& k : s.constraints) {
-                    std::string refs;
-                    for (auto& r : k.refs) refs += (refs.empty() ? "" : ", ") + r;
-                    item(ci, k.name, q(k.type + (refs.empty() ? "" : "(" + refs + ")") + (k.value.empty() ? "" : " " + k.value)), k.doc, "");
+
+    // Everything a Component is made of, sorted by kind; instances recursively.
+    std::function<void(QTreeWidgetItem*, const Component&, const std::string&, const Component*, int)> addMembers =
+        [&](QTreeWidgetItem* parent, const Component& comp, const std::string& path, const Component* owner, int depth) {
+            const bool top = path.empty();
+            const std::string pre = top ? "" : "instance:" + path + "/";
+            const ResolvedValues& values = project->resolvedFor(comp.qualifiedName);
+            auto exposed = [&](const std::string& kind, const std::string& n) {
+                std::string s;
+                for (auto& e : comp.exposures)
+                    if (e.kind == kind && e.member == n) s += (s.empty() ? "  exposed as " : ", ") + e.as;
+                return q(s);
+            };
+            for (auto& in : comp.instances) {
+                std::string ipath = top ? in.name : path + "/" + in.name;
+                QString detail = q(in.component) + (in.reference ? " (reference)" : "");
+                auto* it = item(parent, "instance", in.name, detail, in.doc, "instance:" + ipath, top);
+                const Component* cc = project->component(in.component);
+                if (cc && depth < 8) addMembers(it, *cc, ipath, &comp, depth + 1);
+            }
+            for (const char* kind : {"material", "construction"}) {
+                if (!shown(kind)) continue;
+                for (auto& l : comp.layers) {
+                    if ((l.kind == "material") != (std::string(kind) == "material")) continue;
+                    // A child layer the parent merges into its own: its bodies are drawn there.
+                    std::string into;
+                    if (owner && !top) {
+                        std::string inst = path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1);
+                        for (auto& pl : owner->layers)
+                            for (auto& m : pl.merge)
+                                for (auto& e : comp.exposures)
+                                    if (e.kind == "layer" && e.member == l.name && m == inst + "." + e.as) into = pl.name;
+                    }
+                    std::string merge;
+                    for (auto& m : l.merge) merge += (merge.empty() ? "  merges " : ", ") + m;
+                    QString detail = q((l.kind == "material" ? l.material : l.role) + merge) + exposed("layer", l.name);
+                    if (!into.empty()) detail += q("  (merged into the parent's layer " + into + ")");
+                    std::string id = into.empty() ? (top ? "layer:" + l.name : pre + l.name) : "";
+                    item(parent, kind, l.name, detail, l.doc, id, top);
                 }
             }
-        }
-    }
-    if (!c->instances.empty()) {
-        // [UI-L*] Instances, recursively, each with a visibility checkbox for its subtree.
-        auto* g = group("Instances");
-        std::function<void(QTreeWidgetItem*, const Component&, const std::string&, int)> addInstances =
-            [&](QTreeWidgetItem* parent, const Component& owner, const std::string& prefix, int depth) {
-                for (auto& in : owner.instances) {
-                    std::string path = prefix.empty() ? in.name : prefix + "/" + in.name;
-                    QString detail = q(in.component) + (in.reference ? " (reference)" : "");
-                    auto* it = item(parent, in.name, detail, in.doc, "instance:" + path);
-                    const Component* cc = project->component(in.component);
-                    if (!cc) continue;
-                    // The instance's own layers, each hideable: construction operands deep in
-                    // the tree can be switched off without hiding the whole instance.
-                    for (auto& l : cc->layers) {
-                        std::string into;
-                        if (depth == 0)
-                            for (auto& pl : c->layers)
-                                for (auto& m : pl.merge)
-                                    if (m == in.name + "." + l.name) into = pl.name;
-                        QString what = q(l.kind == "material" ? l.material : "construction, " + l.role);
-                        if (!into.empty()) what += q("  (merged into this Component's layer " + into + ")");
-                        auto* li = item(it, l.name, what, l.doc, into.empty() ? "instance:" + path + "/" + l.name : "");
-                        if (l.kind == "construction") {
-                            QFont f = li->font(0);
-                            f.setItalic(true);
-                            li->setFont(0, f);
-                            li->setFont(1, f);
-                        }
-                    }
-                    // Its exposed anchors (drawn for direct instances, where mates use them), each hideable.
-                    if (depth == 0)
-                        for (auto& e : cc->exposures) {
-                            if (e.kind != "anchor") continue;
-                            const Anchor* an = cc->anchor(e.member);
-                            auto* ai = item(it, e.as, q("anchor" + (an ? ", " + an->type : std::string()) +
-                                                         (e.member != e.as ? " (" + e.member + ")" : std::string())),
-                                            an ? an->doc : std::string(), "instance:" + path + "/anchor:" + e.as);
-                            (void)ai;
-                        }
-                    if (depth < 8) addInstances(it, *cc, path, depth + 1);
+            if (shown("anchor")) {
+                item(parent, "anchor", "origin", "frame", "The Component's own frame", pre + "anchor:origin", top);
+                for (auto& a : comp.anchors)
+                    if (a.type != "faces" && a.type != "edges")
+                        item(parent, "anchor", a.name, q(a.type + ": " + a.definition) + exposed("anchor", a.name), a.doc,
+                             pre + "anchor:" + a.name, top);
+            }
+            if (shown("sketch"))
+                for (auto& s : comp.sketches) {
+                    auto* si = item(parent, "sketch", s.name, q("on " + s.plane), s.doc, pre + "sketch:" + s.name, top);
+                    for (auto& e : s.entities)
+                        item(si, "sketch", e.name, QString(entityKindName(e.kind)) + (e.construction ? " (construction)" : ""),
+                             e.doc, pre + "entity:" + s.name + "." + e.name, top);
+                    if (shown("constraint"))
+                        for (auto& k : s.constraints) item(si, "constraint", k.name, constraintText(k), k.doc, "", top);
                 }
-            };
-        addInstances(g, *c, "", 0);
-    }
-    if (!c->features.empty()) {
-        auto* g = group("Features");
-        for (auto& f : c->features) item(g, f.name, q(f.type + " of " + f.sketch + " into " + f.layer), f.doc, "");
-    }
-    if (!c->modifiers.empty()) {
-        auto* g = group("Modifiers");
-        for (auto& m : c->modifiers) {
-            std::string t;
-            for (auto& x : m.targets) t += (t.empty() ? "" : ", ") + x;
-            item(g, m.name, q(m.op + " " + m.operand + " from " + t), m.doc, "");
-        }
-    }
-    if (!c->constraints.empty()) {
-        auto* g = group("Constraints");
-        for (auto& k : c->constraints) {
-            std::string refs;
-            for (auto& r : k.refs) refs += (refs.empty() ? "" : ", ") + r;
-            item(g, k.name, q(k.type + (refs.empty() ? "" : "(" + refs + ")") + (k.value.empty() ? "" : " " + k.value)), k.doc, "");
-        }
-    }
-    if (!c->checks.empty()) {
-        auto* g = group("Checks");
-        for (auto& ch : c->checks) item(g, ch.name, q(ch.expression), ch.doc, "");
-    }
-    outline_->expandToDepth(1);
+            if (shown("query"))
+                for (auto& a : comp.anchors)
+                    if (a.type == "faces" || a.type == "edges")
+                        item(parent, "query", a.name, q(a.type + " " + a.definition) + exposed("anchor", a.name), a.doc, "", top);
+            if (shown("parameter"))
+                for (auto& p2 : comp.parameters) item(parent, "parameter", p2.name, q(p2.type + " = " + p2.defaultText), p2.doc, "", top);
+            if (shown("dimension"))
+                for (auto& d : comp.dimensions) {
+                    auto u = expr::parseUnitSpec(d.unit);
+                    auto it = values.values.find(d.name);
+                    double v = (it == values.values.end() ? d.defaultValue : it->second) / (u ? u->factor : 1);
+                    item(parent, "dimension", d.name, QString::number(v, 'g', 8) + " " + q(d.unit) + exposed("dimension", d.name),
+                         d.doc, "", top);
+                }
+            if (shown("feature"))
+                for (auto& f : comp.features) {
+                    std::string what = f.type + (f.sketch.empty() ? "" : " of " + f.sketch) + " into " + f.layer;
+                    item(parent, "feature", f.name, q(what), f.doc, "", top);
+                }
+            if (shown("modifier"))
+                for (auto& m : comp.modifiers) {
+                    std::string tg;
+                    for (auto& x : m.targets) tg += (tg.empty() ? "" : ", ") + x;
+                    item(parent, "modifier", m.name, q(m.op + " " + m.operand + " from " + tg), m.doc, "", top);
+                }
+            if (shown("constraint"))
+                for (auto& k : comp.constraints) item(parent, "constraint", k.name, constraintText(k), k.doc, "", top);
+            if (shown("check"))
+                for (auto& ch : comp.checks) item(parent, "check", ch.name, q(ch.expression), ch.doc, "", top);
+        };
+
+    // The single root: the Component itself.
+    auto* root = new QTreeWidgetItem({q(t->component), q(c->isTemplate() ? "template Component" : "Component")});
+    root->setIcon(0, letterIcon(c->isTemplate() ? "T" : "C", c->isTemplate() ? QColor("#8050C0") : QColor("#3070C0")));
+    root->setToolTip(0, q(t->component + "\n" + c->doc));
+    root->setData(0, Qt::UserRole, "root");
+    root->setData(0, Qt::UserRole + 1, "instance");
+    root->setFlags(root->flags() & ~Qt::ItemIsUserCheckable);   // the Component itself is always shown
+    QFont f = root->font(0);
+    f.setBold(true);
+    root->setFont(0, f);
+    outline_->addTopLevelItem(root);
+    addMembers(root, *c, "", nullptr, 0);
+    (void)rv;
+    root->setExpanded(true);
     updatingOutline_ = false;
+    applyVisibility();
 }
 
-void MainWindow::onOutlineChanged(QTreeWidgetItem*) {
-    if (!updatingOutline_) applyVisibility();
+void MainWindow::onOutlineChanged(QTreeWidgetItem* it) {
+    if (updatingOutline_ || !it) return;
+    Tab* t = currentTab();
+    std::string id = it->data(0, Qt::UserRole).toString().toStdString();
+    if (t && !id.empty() && it->data(0, Qt::CheckStateRole).isValid()) t->checks[id] = it->checkState(0) == Qt::Checked;
+    applyVisibility();
+}
+
+void MainWindow::onOutlineMenu(const QPoint& pos) {
+    QTreeWidgetItem* it = outline_->itemAt(pos);
+    if (!it || it->data(0, Qt::UserRole + 1).toString() != "instance") return;
+    // "Hide all X" / "Show all X" below this Component, recursively.
+    std::map<std::string, std::pair<int, int>> counts;   // kind -> (rows, checked rows)
+    std::function<void(QTreeWidgetItem*)> count = [&](QTreeWidgetItem* x) {
+        for (int i = 0; i < x->childCount(); ++i) {
+            QTreeWidgetItem* ch = x->child(i);
+            if (ch->data(0, Qt::CheckStateRole).isValid()) {
+                auto& c = counts[ch->data(0, Qt::UserRole + 1).toString().toStdString()];
+                ++c.first;
+                if (ch->checkState(0) == Qt::Checked) ++c.second;
+            }
+            count(ch);
+        }
+    };
+    count(it);
+    QMenu menu;
+    for (auto& k : kKinds) {
+        if (!k.geometric || !counts.count(k.key)) continue;
+        bool any = counts[k.key].second > 0;
+        std::string kind = k.key;
+        QString label = QString(any ? "Hide all " : "Show all ") + QString(k.label).section(" (", 0, 0).toLower();
+        menu.addAction(kindIcon(kind), label, this, [this, it, kind, any] {
+            Tab* t = currentTab();
+            updatingOutline_ = true;
+            std::function<void(QTreeWidgetItem*)> set = [&](QTreeWidgetItem* x) {
+                for (int i = 0; i < x->childCount(); ++i) {
+                    QTreeWidgetItem* ch = x->child(i);
+                    if (ch->data(0, Qt::CheckStateRole).isValid() && ch->data(0, Qt::UserRole + 1).toString().toStdString() == kind) {
+                        ch->setCheckState(0, any ? Qt::Unchecked : Qt::Checked);
+                        if (t) t->checks[ch->data(0, Qt::UserRole).toString().toStdString()] = !any;
+                    }
+                    set(ch);
+                }
+            };
+            set(it);
+            updatingOutline_ = false;
+            applyVisibility();
+        });
+    }
+    if (!menu.isEmpty()) menu.exec(outline_->viewport()->mapToGlobal(pos));
 }
 
 void MainWindow::applyVisibility() {
@@ -515,16 +634,19 @@ void MainWindow::applyVisibility() {
     if (!t) return;
     std::set<std::string> hidden;
     std::function<void(QTreeWidgetItem*, bool)> walk = [&](QTreeWidgetItem* it, bool parentHidden) {
-        // Only rows that show a checkbox count. QTreeWidgetItem is user-checkable by default, and a row
-        // without check-state data reports Unchecked, which would hide everything below a group row.
+        // Only rows that show a checkbox count; a row without one reports Unchecked.
         bool hasCheckbox = it->data(0, Qt::CheckStateRole).isValid();
         bool h = parentHidden || (hasCheckbox && it->checkState(0) == Qt::Unchecked);
         std::string id = it->data(0, Qt::UserRole).toString().toStdString();
-        if (h && !id.empty()) hidden.insert(id);
+        if (h && !id.empty() && id != "root") hidden.insert(id);
         for (int i = 0; i < it->childCount(); ++i) walk(it->child(i), h);
     };
     for (int i = 0; i < outline_->topLevelItemCount(); ++i) walk(outline_->topLevelItem(i), false);
+    std::set<std::string> kinds;   // kinds the filter switches off leave the view too
+    for (const char* k : {"material", "construction", "anchor", "sketch"})
+        if (!shownKinds_.count(k)) kinds.insert(k);
     t->view->setHidden(hidden);
+    t->view->setHiddenKinds(kinds);
 }
 
 void MainWindow::refreshProblems() {

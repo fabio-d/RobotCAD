@@ -17,6 +17,9 @@
 #include <QToolButton>
 #include <QTreeWidget>
 
+#include <map>
+#include <set>
+
 namespace rc::app {
 
 class MainWindow : public QMainWindow {
@@ -31,6 +34,7 @@ private slots:
     void onRevisionChanged();
     void onTabChanged();
     void onOutlineChanged(QTreeWidgetItem* item);
+    void onOutlineMenu(const QPoint& pos);
     void onProblemClicked(QTreeWidgetItem* item);
     void save();
 
@@ -40,7 +44,10 @@ private:
         int pinnedRevision = 0;   // 0: follows the current revision
         View3D* view = nullptr;
         QWidget* page = nullptr;
+        std::map<std::string, bool> checks;   // outline check states by row id (view state only)
+        std::set<std::string> expanded;       // expanded outline rows
     };
+    static QIcon kindIcon(const std::string& kind);
     Tab* currentTab();
     std::shared_ptr<const Project> projectFor(const Tab& t) const;
     void refreshTree();
@@ -59,7 +66,7 @@ private:
     QTreeWidget* tree_ = nullptr;
     QTreeWidget* outline_ = nullptr;
     QListWidget* favourites_ = nullptr;
-    QToolButton* showHidden_ = nullptr;
+    std::set<std::string> shownKinds_{"material"};   // the outline's filter
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* problems_ = nullptr;
     QTableWidget* inspector_ = nullptr;
