@@ -25,7 +25,21 @@ struct RulerSpec {
     std::optional<QColor> colour;
 };
 
+// [QRY-6] A query anchor to highlight, in a colour the caller chooses.
+struct HighlightSpec {
+    std::string query;
+    QColor colour;
+    std::string label;                 // default A, B, ... after the rulers
+};
+
+struct HighlightInfo {
+    std::string label, query, kind, expected;
+    QColor colour;
+    std::vector<std::string> matches;  // labels of what it found
+};
+
 struct ViewRequest {
+    std::vector<HighlightSpec> highlights;
     std::vector<CameraSpec> cameras;
     int width = 640, height = 480;
     std::map<std::string, ItemStyle> items;   // by instance path, layer, or "instance/layer"
@@ -40,6 +54,7 @@ struct ViewResult {
     // One table per camera, in order.
     std::vector<std::vector<Ruler>> rulers;
     std::vector<Problem> problems;
+    std::vector<HighlightInfo> highlights;
 };
 
 // Throws Rejection for unknown anchors, items or views.

@@ -1553,10 +1553,10 @@ BuildCacheStats buildCacheStats() {
     return s;
 }
 
-std::vector<QueryBody> queryBodies(const BuildResult& built) {
+std::vector<QueryBody> queryBodies(const BuildResult& built, bool includeConstruction) {
     std::vector<QueryBody> out;
     for (auto& b : built.bodies)
-        if (b.shape && b.labels) out.push_back({bodyKey(b), *b.shape, b.labels});
+        if (b.shape && b.labels && (includeConstruction || !b.construction)) out.push_back({bodyKey(b), *b.shape, b.labels});
     return out;
 }
 

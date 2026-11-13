@@ -97,6 +97,8 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
     }
     for (auto& a : anchors) grow(a.origin);
     for (auto& r : rulers) { grow(r.a); grow(r.b); }
+    for (auto& o : opt.overlays)
+        for (auto& m : o.marks) grow(m);
     if (lo.x() > hi.x()) { lo.setConstant(-10); hi.setConstant(10); }
     double size = std::max((hi - lo).norm(), 1.0);
 
@@ -232,6 +234,28 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         p.drawEllipse(a, 3.5, 3.5);
         p.drawEllipse(b, 3.5, 3.5);
         labels.push_back({(a + b) / 2, QString::fromStdString(r.label), r.colour, contrastBackground(r.colour), true});
+    }
+    // [QRY-6] Highlighted queries: edges as thick lines in the chosen colour, a letter at each match.
+    for (auto& o : opt.overlays) {
+        p.setPen(QPen(o.colour, 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        for (auto& line : o.lines) {
+            QPolygonF poly;
+            for (auto& pt : line) {
+                bool ok;
+                QPointF q2 = toPt(pt, ok);
+                if (ok) poly << q2;
+            }
+            p.drawPolyline(poly);
+        }
+        for (auto& m : o.marks) {
+            bool ok;
+            QPointF at = toPt(m, ok);
+            if (!ok) continue;
+            p.setPen(QPen(o.colour.darker(150), 1));
+            p.setBrush(o.colour);
+            p.drawEllipse(at, 3, 3);
+            labels.push_back({at, QString::fromStdString(o.label), o.colour, contrastBackground(o.colour), true});
+        }
     }
     {
         std::vector<QRectF> placed;

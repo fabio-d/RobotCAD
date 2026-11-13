@@ -40,5 +40,9 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
   the red, green and blue of anchor axes; good choices: #E07000 orange, #C000C0 magenta, #008C8C teal, #8C5A00 brown. The numbers are in the reply's table, per ruler: the true 3D distance and the distance as drawn in
   each image, so foreshortening is never misread and no number hides behind geometry. The attached image's label
   repeats them ("A = 35 mm").
+- `highlight: [{query: "lid_rim", colour: "#C000C0"}]` shows a query anchor (guide "labels"): its faces in that
+  colour, its edges as thick lines drawn on top (also where hidden), and a letter at each match (one letter when
+  there are many). The reply's `highlights` table gives, per letter, the query and the labels it found. Labels are
+  never all drawn in the image: use list_labels for the full list.
 - Reference instances and construction layers are ghosted.
 - The image reaches you only through `attach(view, "label")`.

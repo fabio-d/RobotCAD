@@ -313,7 +313,13 @@ std::string View3D::pick(const QPoint& p, QString* text) const {
             if (rayTriangle(a, dir, V(m.indices[i]), V(m.indices[i + 1]), V(m.indices[i + 2]), t) && t < best) {
                 best = t;
                 id = body.id;
-                if (text) *text = QString::fromStdString(body.label);
+                if (text) {
+                    // [QRY-8] The face's provenance label first: the status bar shows the first line.
+                    size_t tri = i / 3;
+                    int face = tri < m.triangleFace.size() ? m.triangleFace[tri] : 0;
+                    std::string lbl = face > 0 && size_t(face) <= body.faceLabels.size() ? body.faceLabels[size_t(face - 1)] : "";
+                    *text = QString::fromStdString((lbl.empty() ? "" : "Face " + lbl + "\n") + body.label);
+                }
             }
         }
     }
@@ -361,10 +367,12 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
     } else {
         QString text;
         std::string id = pick(e->pos(), &text);
-        if (id != hoverId_) {
+        if (id != hoverId_ || text != hoverText_) {   // faces of one body differ in text only
+            bool redraw = id != hoverId_;
             hoverId_ = id;
+            hoverText_ = text;
             emit hovered(text);
-            update();
+            if (redraw) update();
         }
     }
 }

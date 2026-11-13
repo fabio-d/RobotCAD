@@ -10,6 +10,13 @@
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+#include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Builder.hxx>
@@ -91,6 +98,7 @@ std::string bodyKey(const geom::Body& b) { return b.instance.empty() ? b.name : 
 struct Operand {
     std::string text;
     bool body = false;
+    bool query = false;                  // a query anchor: `shape` holds its faces or edges
     std::optional<eval::Placement> anchor;
     TopoDS_Compound shape;
 };
@@ -100,6 +108,71 @@ Operand operand(script::CallContext& ctx, eval::ComponentSystem& cs, std::option
     Operand o;
     if (v.isString()) {
         o.text = v.toString().toStdString();
+        // [QRY-7] A query anchor: one planar face is a plane; one straight or circular edge, or one
+        // cylindrical face, is an axis; anything else is measured as geometry, like a body.
+        const Anchor* an = cs.component().anchor(o.text);
+        if (an && (an->type == "faces" || an->type == "edges")) {
+            if (!built) {
+                geom::BuildOptions bo;
+                bo.tessellate = false;
+                built = geom::build(ctx.project, cs, bo);
+            }
+            auto found = geom::runQuery(cs.component(), o.text, geom::queryBodies(*built));
+            if (found.empty())
+                throw reject("reference_broken", ctx.currentFunction + ": query anchor " + q(o.text) + " finds nothing now", {}, "labels");
+            o.query = true;
+            {
+                BRep_Builder bb;
+                bb.MakeCompound(o.shape);
+                for (auto& m : found) bb.Add(o.shape, m.shape);
+            }
+            if (found.size() == 1) {
+                eval::Placement pl;
+                const TopoDS_Shape& s = found[0].shape;
+                Eigen::Vector3d c(found[0].centre[0], found[0].centre[1], found[0].centre[2]);
+                auto toE = [](const gp_XYZ& x) { return Eigen::Vector3d(x.X(), x.Y(), x.Z()); };
+                try {
+                    if (s.ShapeType() == TopAbs_FACE) {
+                        BRepAdaptor_Surface sf(TopoDS::Face(s));
+                        if (sf.GetType() == GeomAbs_Plane) {
+                            pl.type = "plane";
+                            pl.origin = c;
+                            pl.z = toE(sf.Plane().Axis().Direction().XYZ());
+                            if (s.Orientation() == TopAbs_REVERSED) pl.z = -pl.z;
+                            o.anchor = pl;
+                        } else if (sf.GetType() == GeomAbs_Cylinder) {
+                            pl.type = "axis";
+                            pl.origin = toE(sf.Cylinder().Axis().Location().XYZ());
+                            pl.z = toE(sf.Cylinder().Axis().Direction().XYZ());
+                            o.anchor = pl;
+                        }
+                    } else {
+                        BRepAdaptor_Curve cv(TopoDS::Edge(s));
+                        if (cv.GetType() == GeomAbs_Line) {
+                            pl.type = "axis";
+                            pl.origin = c;
+                            pl.z = toE(cv.Line().Direction().XYZ());
+                            o.anchor = pl;
+                        } else if (cv.GetType() == GeomAbs_Circle) {
+                            pl.type = "axis";
+                            pl.origin = toE(cv.Circle().Location().XYZ());
+                            pl.z = toE(cv.Circle().Axis().Direction().XYZ());
+                            o.anchor = pl;
+                        }
+                    }
+                } catch (const Standard_Failure&) {
+                }
+                if (o.anchor) {
+                    pl = *o.anchor;
+                    pl.x = pl.z.unitOrthogonal();
+                    pl.y = pl.z.cross(pl.x);
+                    o.anchor = pl;
+                    return o;
+                }
+            }
+            o.body = true;
+            return o;
+        }
         o.anchor = cs.anchors().evaluate(o.text, std::string(what) + " " + q(o.text));
         return o;
     }
@@ -426,7 +499,10 @@ void registerInstanceFunctions(Registry& r) {
                           "Two axes or planes: the angle between them and, if parallel, their distance. Two frames: "
                           "the distance between origins and the full transform of b in a's frame [ME-1]. With "
                           "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap, or "
-                          "when one is inside the other; then `inside` is true). "
+                          "when one is inside the other; then `inside` is true). A query anchor (declare_query) "
+                          "works too [QRY-7]: one planar face is a plane, one straight or circular edge or one "
+                          "cylindrical face is an axis (a circle's axis passes through its centre), anything else is "
+                          "measured like a body. "
                           "There is no mass, volume or centre of mass [ME-4].",
            .reply = "distances in mm, angles in degrees; transform: translation [x,y,z] mm and rotation (3 rows) of b "
                     "in a's frame, and the same rotation as axis + angle_deg.",
@@ -445,8 +521,9 @@ void registerInstanceFunctions(Registry& r) {
                Operand A = operand(ctx, cs, built, a[1], "a"), B = operand(ctx, cs, built, a[2], "b");
                QVariantMap m;
                if (A.body || B.body) {
-                   TopoDS_Shape sa = A.body ? TopoDS_Shape(A.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(A.anchor->origin.x(), A.anchor->origin.y(), A.anchor->origin.z())).Vertex());
-                   TopoDS_Shape sb = B.body ? TopoDS_Shape(B.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(B.anchor->origin.x(), B.anchor->origin.y(), B.anchor->origin.z())).Vertex());
+                   // Against bodies, a query anchor is its faces or edges, not its plane or axis.
+                   TopoDS_Shape sa = A.body || A.query ? TopoDS_Shape(A.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(A.anchor->origin.x(), A.anchor->origin.y(), A.anchor->origin.z())).Vertex());
+                   TopoDS_Shape sb = B.body || B.query ? TopoDS_Shape(B.shape) : TopoDS_Shape(BRepBuilderAPI_MakeVertex(gp_Pnt(B.anchor->origin.x(), B.anchor->origin.y(), B.anchor->origin.z())).Vertex());
                    BRepExtrema_DistShapeShape d(sa, sb);
                    if (!d.IsDone()) throw reject("kernel_failure", "measure: the minimum distance could not be computed", {}, "views");
                    // The kernel measures between boundaries: a point inside a body, or a body inside
@@ -580,7 +657,8 @@ void registerInstanceFunctions(Registry& r) {
                      "{ view?: string, views?: string[], cameras?: { anchor: string, fov?: number, offset?: [x,y,z] }[], "
                      "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
-                     "rulers?: { from: string, to: string, colour: string, label?: string }[], section?: string }",
+                     "rulers?: { from: string, to: string, colour: string, label?: string }[], "
+                     "highlight?: { query: string, colour: string, label?: string }[], section?: string }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
                      "orientation, e.g. bottom keeps X to the right); several give one tiled image", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
@@ -594,11 +672,15 @@ void registerInstanceFunctions(Registry& r) {
                           "are drawn in the colour you give each one (required; distinct from each other and from the red, green and "
                           "blue of anchor axes), with only their label (A, B, ... unless you name them); their numbers are in "
                           "the reply: the true 3D distance and the distance as drawn in each image, so "
-                          "foreshortening is never misread and no number is hidden by geometry [RV-6]. Reference instances and construction layers are "
+                          "foreshortening is never misread and no number is hidden by geometry [RV-6]. `highlight` shows query "
+                          "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
+                          "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
+                          "which query and lists the labels it found [QRY-6]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
-                    "camera, in order) }.",
+                    "camera, in order), highlights?: per highlight its label, query, colour, kind, expected, found and "
+                    "the labels it matched }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
                       "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)",
                       "ruler without a colour, or with one too close to another ruler's or to an axis colour"},
@@ -693,6 +775,25 @@ void registerInstanceFunctions(Registry& r) {
                        req.rulers.push_back(rs);
                    }
                }
+               // [QRY-6] Highlighted query anchors: a colour each, chosen by the caller, a letter in the image.
+               QJSValue hl = o.property("highlight");
+               if (!hl.isUndefined() && !isArrayLike(hl))
+                   throw badArgument(ctx, "highlight is an array of { query, colour, label? }");
+               if (isArrayLike(hl)) {
+                   int n = hl.property("length").toInt();
+                   for (int i = 0; i < n; ++i) {
+                       QJSValue hv = hl.property(quint32(i));
+                       render::HighlightSpec hs;
+                       hs.query = field(hv, "query").value_or("");
+                       if (hs.query.empty()) throw badArgument(ctx, "each highlight needs `query`: the name of a query anchor (declare_query)");
+                       auto c = field(hv, "colour");
+                       if (!c) throw badArgument(ctx, "each highlight needs a colour, e.g. {query: \"" + hs.query + "\", colour: \"#E07000\"}");
+                       hs.colour = QColor(QString::fromStdString(*c));
+                       if (!hs.colour.isValid()) throw badArgument(ctx, "highlight colour " + q(*c) + " is not a colour (write #RRGGBB)");
+                       hs.label = field(hv, "label").value_or("");
+                       req.highlights.push_back(hs);
+                   }
+               }
                req.section = field(o, "section").value_or("");
                req.title = comp;
                eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
@@ -724,8 +825,23 @@ void registerInstanceFunctions(Registry& r) {
                    if (!drawn.empty()) cap += " (as drawn: " + drawn + ")";
                    img.caption += (img.caption.empty() ? "" : "; ") + cap;
                }
+               QVariantList hlTable;
+               for (auto& h : res.highlights) {
+                   QVariantList ms;
+                   for (auto& x : h.matches) ms.push_back(QString::fromStdString(x));
+                   hlTable.push_back(QVariantMap{{"label", QString::fromStdString(h.label)},
+                                                 {"query", QString::fromStdString(h.query)},
+                                                 {"colour", h.colour.name()},
+                                                 {"kind", QString::fromStdString(h.kind)},
+                                                 {"expected", QString::fromStdString(h.expected)},
+                                                 {"found", int(h.matches.size())},
+                                                 {"matches", ms}});
+                   img.caption += (img.caption.empty() ? "" : "; ") + h.label + " = " + h.query + " (" +
+                                  std::to_string(h.matches.size()) + " " + h.kind + ")";
+               }
                ctx.rendered.push_back(img);
                QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};
+               if (!hlTable.isEmpty()) m["highlights"] = hlTable;
                if (!res.problems.empty()) {
                    QVariantList probs;
                    for (auto& p : res.problems) probs.push_back(QString::fromStdString(p.message));

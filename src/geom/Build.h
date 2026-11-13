@@ -94,8 +94,9 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
 // Query anchors on built geometry [ANC-4, QRY-*, REF-*]
 // ---------------------------------------------------------------------------
 
-// The bodies a query can match, in build order (keys as bodyKey: "layer", "inst/layer").
-std::vector<QueryBody> queryBodies(const BuildResult& built);
+// The bodies a query can match, in build order (keys as bodyKey: "layer", "inst/layer"):
+// parts and reference instances; construction bodies (operands, keep-outs) only on request.
+std::vector<QueryBody> queryBodies(const BuildResult& built, bool includeConstruction = false);
 
 // A declared query anchor (an anchor of type faces or edges) of `comp`, parsed.
 // Throws Rejection when there is no such query or its text is invalid.

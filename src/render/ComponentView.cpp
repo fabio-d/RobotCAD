@@ -3,6 +3,14 @@
 #include "eval/Anchors.h"
 #include "geom/Build.h"
 
+#include <BRepAdaptor_Curve.hxx>
+#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <TopoDS.hxx>
+
+#include <deque>
+#include <functional>
+#include <set>
+
 namespace rc::render {
 
 namespace {
@@ -34,11 +42,80 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
                          "name an instance path (\"cyl\"), a layer (\"solid\"), or \"instance/layer\"", "views");
         }
     }
+    // [QRY-6] Highlighted queries: matched faces are drawn as their own pieces of
+    // mesh in the chosen colour (no z-fighting); matched edges as overlay lines.
+    std::map<std::string, std::map<int, QColor>> faceColour;   // body key -> face index -> colour
+    std::vector<Overlay> overlays;
+    {
+        auto qbodies = geom::queryBodies(built);
+        char next = char('A' + req.rulers.size() % 26);
+        for (auto& h : req.highlights) {
+            HighlightInfo info;
+            info.query = h.query;
+            info.colour = h.colour;
+            info.label = h.label.empty() ? std::string(1, next++) : h.label;
+            geom::QueryDef d = geom::queryOf(cs.component(), h.query);
+            info.kind = d.kind;
+            info.expected = d.countText();
+            auto found = geom::runQuery(cs.component(), h.query, qbodies);
+            Overlay ov;
+            ov.label = info.label;
+            ov.colour = h.colour;
+            for (auto& m : found) {
+                info.matches.push_back(m.label);
+                // A letter on each match, or only on the first when there are many (the colour shows the rest).
+                if (found.size() <= 4 || ov.marks.empty()) ov.marks.push_back(Eigen::Vector3d(m.centre[0], m.centre[1], m.centre[2]));
+                if (m.face) {
+                    faceColour[qbodies[m.body].key][m.face] = h.colour;
+                } else {
+                    try {
+                        BRepAdaptor_Curve c(TopoDS::Edge(m.shape));
+                        GCPnts_QuasiUniformDeflection pts(c, 0.05);
+                        std::vector<Eigen::Vector3d> line;
+                        if (pts.IsDone())
+                            for (int k = 1; k <= pts.NbPoints(); ++k) {
+                                gp_Pnt pt = pts.Value(k);
+                                line.push_back(Eigen::Vector3d(pt.X(), pt.Y(), pt.Z()));
+                            }
+                        ov.lines.push_back(line);
+                    } catch (...) {
+                    }
+                }
+            }
+            overlays.push_back(ov);
+            res.highlights.push_back(info);
+        }
+    }
+    std::deque<geom::Mesh> meshes;   // split meshes, alive while drawing
     std::vector<ViewBody> bodies;
     for (auto& b : built.bodies) {
         ViewBody vb;
         vb.key = bodyKey(b);
         vb.mesh = &b.mesh;
+        std::vector<std::pair<QColor, const geom::Mesh*>> pieces;
+        if (auto fc = faceColour.find(vb.key); fc != faceColour.end() && b.mesh.triangleFace.size() * 3 == b.mesh.indices.size()) {
+            // The body without its highlighted faces, then one piece per colour.
+            auto subset = [&](const std::function<bool(int)>& keep) {
+                geom::Mesh m;
+                m.positions = b.mesh.positions;
+                m.normals = b.mesh.normals;
+                for (size_t t = 0; t < b.mesh.triangleFace.size(); ++t)
+                    if (keep(b.mesh.triangleFace[t])) {
+                        m.indices.insert(m.indices.end(), b.mesh.indices.begin() + long(3 * t), b.mesh.indices.begin() + long(3 * t + 3));
+                        m.triangleFace.push_back(b.mesh.triangleFace[t]);
+                    }
+                return m;
+            };
+            meshes.push_back(subset([&](int f) { return !fc->second.count(f); }));
+            meshes.back().edges = b.mesh.edges;
+            vb.mesh = &meshes.back();
+            std::map<QRgb, std::set<int>> byColour;
+            for (auto& [f, c] : fc->second) byColour[c.rgb()].insert(f);
+            for (auto& [rgb, faces] : byColour) {
+                meshes.push_back(subset([&](int f) { return faces.count(f) > 0; }));
+                pieces.push_back({QColor::fromRgb(rgb), &meshes.back()});
+            }
+        }
         vb.colour = QColor(QString::fromStdString(b.colour));
         if (b.reference || b.construction) vb.style.transparency = 0.6;   // ghosted [INS-4]
         // Later (more specific) items win: apply in order of key length.
@@ -48,6 +125,16 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         std::sort(hits.begin(), hits.end(), [](auto& a, auto& c) { return a.first.size() < c.first.size(); });
         for (auto& h : hits) vb.style = *h.second;
         bodies.push_back(vb);
+        for (auto& [colour, mesh] : pieces) {
+            ViewBody hb = vb;
+            hb.key = vb.key + "#highlight";
+            hb.mesh = mesh;
+            hb.colour = colour;
+            hb.style.colour = colour;
+            hb.style.transparency = 0;
+            hb.style.hidden = false;
+            bodies.push_back(hb);
+        }
     }
     auto& ae = cs.anchors();
     std::vector<ViewAnchor> anchors;
@@ -66,6 +153,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         rulers.push_back(r);
     }
     ViewOptions vo;
+    vo.overlays = overlays;
     vo.width = req.width;
     vo.height = req.height;
     vo.title = req.title;

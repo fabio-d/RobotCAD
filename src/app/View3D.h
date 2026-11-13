@@ -23,6 +23,7 @@ struct SceneBody {
     QColor colour;
     bool construction = false;
     geom::Mesh mesh;
+    std::vector<std::string> faceLabels;   // per face (mesh.triangleFace - 1): provenance labels [QRY-8]
 };
 
 struct SceneCurve {
@@ -101,6 +102,7 @@ private:
     float distance_ = 200, yaw_ = -45, pitch_ = 30;
     QPoint lastPos_;
     std::string hoverId_;
+    QString hoverText_;
 };
 
 } // namespace rc::app

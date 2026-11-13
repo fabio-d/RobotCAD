@@ -10,6 +10,7 @@
 #include <TopoDS.hxx>
 
 #include <cmath>
+#include <set>
 
 namespace rc::api {
 
@@ -99,7 +100,8 @@ void registerLabelFunctions(Registry& r) {
                           "later operation keeps its label on every piece; faces merged into one keep all their "
                           "labels. An edge is labelled by its two faces, `A | B`, with `#2`... when the same faces "
                           "meet more than once [LBL-2]. Read this before writing a faces() or edges() query.",
-           .reply = "array per body of { body, faces: [{ labels, type: plane | cylinder | cone | sphere | torus | "
+           .reply = "array per body of { body, construction?: true for operands and keep-outs (queries never match "
+                    "these), faces: [{ labels, type: plane | cylinder | cone | sphere | torus | "
                     "freeform | other, area mm2, centre [x,y,z] mm, normal (planes, pointing out of the body) }], "
                     "edges (with edges: true): [{ label, type: line | circle | other, length mm, centre }] }.",
            .errors = {"unknown Component", "no such body (the bodies are listed)"},
@@ -116,7 +118,10 @@ void registerLabelFunctions(Registry& r) {
                std::string only = field(opts, "body").value_or("");
                bool withEdges = boolField(opts, "edges");
                auto built = buildFor(ctx, comp);
-               auto bodies = geom::queryBodies(built);
+               auto bodies = geom::queryBodies(built, true);
+               std::set<std::string> construction;
+               for (auto& b : built.bodies)
+                   if (b.construction) construction.insert(b.instance.empty() ? b.name : b.instance + "/" + b.name);
                QVariantList out;
                for (auto& b : bodies) {
                    if (!only.empty() && b.key != only) continue;
@@ -134,6 +139,7 @@ void registerLabelFunctions(Registry& r) {
                        faces.push_back(f);
                    }
                    QVariantMap m{{"body", QString::fromStdString(b.key)}, {"faces", faces}};
+                   if (construction.count(b.key)) m["construction"] = true;   // not matched by queries
                    if (withEdges) {
                        QVariantList edges;
                        for (auto& e : geom::labelEdges(b.shape, *b.labels)) {

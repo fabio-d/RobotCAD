@@ -65,8 +65,17 @@ struct SectionPlane {
     Eigen::Vector3d point, normal;     // geometry on the +normal side is cut away
 };
 
+// [QRY-6] A highlighted query: its edges drawn as thick lines (on top), a letter at each match.
+struct Overlay {
+    std::string label;
+    QColor colour;
+    std::vector<std::vector<Eigen::Vector3d>> lines;
+    std::vector<Eigen::Vector3d> marks;
+};
+
 struct ViewOptions {
     int width = 640, height = 480;
+    std::vector<Overlay> overlays;
     std::string title;
     std::optional<SectionPlane> section;
     bool scaleBar = true;

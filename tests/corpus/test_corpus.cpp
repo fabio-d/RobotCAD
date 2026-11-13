@@ -353,6 +353,32 @@ private slots:
         QVERIFY2(txt(r).contains("this edit breaks lab::Plate") && txt(r).contains("`peg_a_fin_end` expects exactly 1 face but finds 0: it vanished"),
                  r.text.c_str());
     }
+
+    // [QRY-6, QRY-7] Query anchors in measure and render_view highlight.
+    void queriesInMeasureAndViews() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "labels_ops.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "declare_query(\"lab::Plate\", faces(\"plate_top\", {feature: \"slab\", role: \"end\"}), \"Top\");\n"
+                             "declare_query(\"lab::Plate\", faces(\"plate_bottom\", {feature: \"slab\", role: \"start\"}), \"Bottom\");\n"
+                             "declare_query(\"lab::Plate\", faces(\"hole_wall\", {feature: \"drill_hole\"}), \"Hole\");\n"
+                             "declare_query(\"lab::Plate\", edges(\"top_rim\", {of: \"plate_top\"}, {count: \"any\"}), \"Rim\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // A planar face is a plane, a cylindrical face an axis.
+        r = run(ses, "query", "return [measure(\"lab::Plate\", \"plate_top\", \"plate_bottom\").distance, "
+                              "measure(\"lab::Plate\", \"hole_wall\", \"origin\").distance].join(\",\");");
+        QCOMPARE(txt(r), QString("4,12"));
+        r = run(ses, "query", "const v = render_view(\"lab::Plate\", {highlight: [{query: \"plate_top\", colour: \"#E07000\"}, "
+                              "{query: \"top_rim\", colour: \"#008C8C\", label: \"rim\"}]});\n"
+                              "attach(v, \"plate\");\nreturn v.highlights.map(h => h.label + \"=\" + h.query + \":\" + h.found).join(\",\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QCOMPARE(txt(r), QString("A=plate_top:1,rim=top_rim:13"));
+        QCOMPARE(int(r.images.size()), 1);
+        // A query anchor cannot place anything [ORD-3].
+        r = run(ses, "edit", "create_sketch(\"lab::Plate\", \"on_top\", \"plate_top\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("is a query anchor"), r.text.c_str());
+    }
 };
 
 QTEST_MAIN(TestCorpus)
