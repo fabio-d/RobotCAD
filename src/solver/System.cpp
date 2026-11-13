@@ -15,6 +15,7 @@
 #include <functional>
 #include <numeric>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -187,7 +188,8 @@ struct SparseFactor {
     bool trusted = false;
 };
 
-std::unique_ptr<SparseFactor> sparseFactor(const Eigen::SparseMatrix<double>& A, double relTol, double floor) {
+std::unique_ptr<SparseFactor> sparseFactor(const Eigen::SparseMatrix<double>& A, double relTol, double floor,
+                                           double tolAbs = -1) {
     auto f = std::make_unique<SparseFactor>();
     if (!allFinite(A)) return f;
     const double smaxA = std::sqrt(largestEigenvalue(A.cols(), [&](const Eigen::VectorXd& v) {
@@ -195,7 +197,7 @@ std::unique_ptr<SparseFactor> sparseFactor(const Eigen::SparseMatrix<double>& A,
     }));
     if (!std::isfinite(smaxA)) return f;
     f->smaxA = smaxA;
-    f->tol = relTol * std::max(floor, smaxA);
+    f->tol = tolAbs >= 0 ? tolAbs : relTol * std::max(floor, smaxA);
     if (f->tol <= 0) return f;
     f->qr.setPivotThreshold(f->tol / (10.0 * std::sqrt(double(std::max<Eigen::Index>(1, A.cols())))));
     f->qr.compute(A);
@@ -221,37 +223,117 @@ std::unique_ptr<SparseFactor> trustedOrNull(std::unique_ptr<SparseFactor> f) {
     return nullptr;
 }
 
-int rankSparse(const Eigen::MatrixXd& J) {
-    if (!J.allFinite()) return rankDense(J);
-    std::unique_ptr<SparseFactor> f;
-    {
-        profile::Scope ps(profile::RankSparse);
-        Eigen::SparseMatrix<double> A = J.sparseView(0.0, 0.0);
-        A.makeCompressed();
-        f = trustedOrNull(sparseFactor(A, 1e-9, 1.0));   // System::rankTolerance
+// [PERF-5] Independent pieces. After permuting rows and columns, J is block diagonal with one block
+// per connected component of its row/column graph (by its actual nonzeros): a sketch inside one
+// instance, one leg of a robot. Rank, nullspace, singular values and the minimum-norm step all
+// split exactly over the blocks, provided each block uses the tolerance of the whole matrix (its
+// largest singular value, or largest column norm, over all blocks). Small blocks use the dense
+// SVD / COD (exact); large ones the trusted sparse factor, falling back to dense for that block.
+struct Piece {
+    std::vector<Eigen::Index> rows, cols;   // ascending; a zero column is a piece without rows
+};
+
+std::vector<Piece> piecesOf(const Eigen::MatrixXd& J) {
+    const Eigen::Index m = J.rows(), n = J.cols();
+    std::vector<Eigen::Index> parent(size_t(m + n));
+    std::iota(parent.begin(), parent.end(), Eigen::Index(0));
+    std::function<Eigen::Index(Eigen::Index)> find = [&](Eigen::Index a) {
+        while (parent[size_t(a)] != a) a = parent[size_t(a)] = parent[size_t(parent[size_t(a)])];
+        return a;
+    };
+    std::vector<char> rowUsed(size_t(m), 0);
+    for (Eigen::Index j = 0; j < n; ++j)
+        for (Eigen::Index i = 0; i < m; ++i)
+            if (J(i, j) != 0.0) {
+                rowUsed[size_t(i)] = 1;
+                Eigen::Index a = find(i), b = find(m + j);
+                if (a != b) parent[size_t(std::max(a, b))] = std::min(a, b);
+            }
+    std::map<Eigen::Index, size_t> index;   // root -> piece, in order of first column
+    std::vector<Piece> out;
+    for (Eigen::Index j = 0; j < n; ++j) {
+        auto [it, fresh] = index.emplace(find(m + j), out.size());
+        if (fresh) out.emplace_back();
+        out[it->second].cols.push_back(j);
     }
-    if (!f) return rankDense(J);
-    return int(f->k);
+    for (Eigen::Index i = 0; i < m; ++i)
+        if (rowUsed[size_t(i)]) out[index.at(find(i))].rows.push_back(i);
+    return out;
+}
+
+// Pieces from this many columns on use the sparse factor (check mode: small, to exercise it).
+Eigen::Index sparseFrom() {
+    switch (rankMode()) {
+    case RankMode::Sparse: return 0;
+    case RankMode::Check: return 6;
+    default: return kSparseFromColumns;
+    }
+}
+
+double sigmaMaxEstimate(const Eigen::SparseMatrix<double>& A) {
+    return std::sqrt(largestEigenvalue(A.cols(), [&](const Eigen::VectorXd& v) { return Eigen::VectorXd(A.transpose() * (A * v)); }));
+}
+
+Eigen::SparseMatrix<double> sparseOf(const Eigen::MatrixXd& B) {
+    Eigen::SparseMatrix<double> A = B.sparseView(0.0, 0.0);
+    A.makeCompressed();
+    return A;
+}
+
+int rankDecomposed(const Eigen::MatrixXd& J) {
+    auto pieces = piecesOf(J);
+    std::vector<Eigen::VectorXd> sv(pieces.size());
+    double smax = 0;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const auto& p = pieces[i];
+        if (p.rows.empty()) continue;
+        Eigen::MatrixXd B = J(p.rows, p.cols);
+        if (Eigen::Index(p.cols.size()) < sparseFrom()) {
+            sv[i] = Eigen::JacobiSVD<Eigen::MatrixXd>(B).singularValues();
+            if (sv[i].size()) smax = std::max(smax, sv[i][0]);
+        } else {
+            smax = std::max(smax, sigmaMaxEstimate(sparseOf(B)));
+        }
+    }
+    const double tol = 1e-9 * std::max(1.0, smax);   // System::rankTolerance of the whole matrix
+    int rank = 0;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const auto& p = pieces[i];
+        if (p.rows.empty()) continue;
+        if (Eigen::Index(p.cols.size()) < sparseFrom()) {
+            for (Eigen::Index k = 0; k < sv[i].size(); ++k) rank += sv[i][k] > tol ? 1 : 0;
+            continue;
+        }
+        Eigen::MatrixXd B = J(p.rows, p.cols);
+        auto f = B.allFinite() ? trustedOrNull(sparseFactor(sparseOf(B), 0, 0, tol)) : nullptr;
+        if (f) { rank += int(f->k); continue; }
+        Eigen::VectorXd s = Eigen::JacobiSVD<Eigen::MatrixXd>(B).singularValues();
+        for (Eigen::Index k = 0; k < s.size(); ++k) rank += s[k] > tol ? 1 : 0;
+    }
+    return rank;
 }
 
 int rankOf(const Eigen::MatrixXd& J) {
     if (J.rows() == 0 || J.cols() == 0) return 0;
-    switch (rankMode()) {
-    case RankMode::Dense: return rankDense(J);
-    case RankMode::Sparse: return rankSparse(J);
-    case RankMode::Check: {
-        int d = rankDense(J), s = rankSparse(J);
-        if (d != s) {
-            std::fprintf(stderr, "ROBOTCAD_RANK=check: dense rank %d, sparse rank %d for a %ldx%ld Jacobian\n", d, s,
-                         long(J.rows()), long(J.cols()));
-            std::abort();
+    if (rankMode() != RankMode::Dense && J.allFinite()) {
+        int d = 0;
+        {
+            profile::Scope ps(profile::RankSparse);
+            d = rankDecomposed(J);
+        }
+        if (rankMode() == RankMode::Check) {
+            int dense = rankDense(J);
+            if (dense != d) {
+                std::fprintf(stderr, "ROBOTCAD_RANK=check: dense rank %d, by pieces %d for a %ldx%ld Jacobian\n", dense,
+                             d, long(J.rows()), long(J.cols()));
+                std::abort();
+            }
         }
         return d;
     }
-    case RankMode::Auto: break;
-    }
-    return J.cols() >= kSparseFromColumns ? rankSparse(J) : rankDense(J);
+    return rankDense(J);
 }
+
 } // namespace
 
 int System::rankAt(const std::vector<double>& x, const std::vector<int>& blockIds) const {
@@ -284,33 +366,7 @@ int System::genericRank(const std::vector<double>& x, const std::vector<int>& bl
 }
 
 bool System::nearSingular(const std::vector<double>& x, const std::vector<int>& blockIds, double threshold) const {
-    const RankMode mode = rankMode();
-    if (mode == RankMode::Dense) return conditioning(x, blockIds) < threshold;
-    Eigen::VectorXd r;
-    Eigen::MatrixXd J;
-    evaluate(x, blockIds, r, &J);
-    if (J.rows() == 0 || J.cols() == 0) return false;
-    if (mode == RankMode::Auto && J.cols() < kSparseFromColumns) return conditioning(x, blockIds) < threshold;
-    equilibrate(J);
-    std::optional<bool> fast;
-    if (J.allFinite()) {
-        profile::Scope ps(profile::ConditioningSparse);
-        Eigen::SparseMatrix<double> A = J.sparseView(0.0, 0.0);
-        A.makeCompressed();
-        auto f = sparseFactor(A, 1e-9, 1.0);
-        // A lower bound of the smallest nonzero singular value already above the threshold settles it.
-        if (f->trusted && (f->k == 0 || f->sminBound / std::max(1.0, f->smaxA) >= threshold)) fast = false;
-    }
-    if (mode == RankMode::Check) {
-        double d = conditioning(x, blockIds);
-        if (fast && *fast != (d < threshold) && std::fabs(std::log10(d / threshold)) > std::log10(2.0)) {
-            std::fprintf(stderr, "ROBOTCAD_RANK=check: near-singular verdict differs (conditioning %.6g)\n", d);
-            std::abort();
-        }
-        return d < threshold;
-    }
-    if (fast) return *fast;
-    return conditioning(x, blockIds) < threshold;
+    return conditioning(x, blockIds) < threshold;   // by pieces: cheap and exact [PERF-5]
 }
 
 double System::conditioning(const std::vector<double>& x, const std::vector<int>& blockIds) const {
@@ -371,23 +427,70 @@ double System::conditioningOf(const Eigen::MatrixXd& J) const {
         double smallest = inv > 0 ? std::sqrt(1.0 / inv) : 0.0;
         return smallest / std::max(1.0, std::sqrt(std::max(big, 0.0)));
     };
-    switch (rankMode()) {
-    case RankMode::Dense: return dense();
-    case RankMode::Sparse: return sparse();
-    case RankMode::Check: {
-        double d = dense(), sp = sparse();
-        // Same verdict against the near-singular threshold users see, and close values otherwise.
-        bool far = d > 0 && sp > 0 && std::fabs(std::log10(d / sp)) > 0.05;
-        if (far && std::max(d, sp) > 1e-12) {
-            std::fprintf(stderr, "ROBOTCAD_RANK=check: conditioning dense %.6g, sparse %.6g (%ldx%ld)\n", d, sp,
+    (void)sparse;
+    if (rankMode() == RankMode::Dense || !J.allFinite()) return dense();
+    // [PERF-5] By pieces: the singular values of J are those of its pieces together.
+    double byPieces;
+    {
+        profile::Scope ps(profile::ConditioningSparse);
+        auto pieces = piecesOf(J);
+        struct Info { Eigen::VectorXd sv; bool sparse = false; double smax = 0; };
+        std::vector<Info> info(pieces.size());
+        double smax = 0;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            if (p.rows.empty()) continue;
+            Eigen::MatrixXd B = J(p.rows, p.cols);
+            if (Eigen::Index(p.cols.size()) < sparseFrom()) {
+                info[i].sv = Eigen::JacobiSVD<Eigen::MatrixXd>(B).singularValues();
+                if (info[i].sv.size()) smax = std::max(smax, info[i].sv[0]);
+            } else {
+                info[i].sparse = true;
+                info[i].smax = sigmaMaxEstimate(sparseOf(B));
+                smax = std::max(smax, info[i].smax);
+            }
+        }
+        const double tol = 1e-9 * std::max(1.0, smax);
+        double smallest = std::numeric_limits<double>::infinity();
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            if (p.rows.empty()) continue;
+            Eigen::VectorXd sv = info[i].sv;
+            if (info[i].sparse) {
+                // Smallest nonzero singular value of a large piece: from its trusted factor's R1.
+                Eigen::MatrixXd B = J(p.rows, p.cols);
+                auto f = trustedOrNull(sparseFactor(sparseOf(B), 0, 0, tol));
+                bool done = false;
+                if (f && f->k > 0) {
+                    Eigen::SparseMatrix<double> R1 = f->R.topRows(f->k);
+                    Eigen::SparseMatrix<double> G = R1 * R1.transpose();
+                    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(G);
+                    if (ldlt.info() == Eigen::Success) {
+                        double inv = largestEigenvalue(f->k, [&](const Eigen::VectorXd& v) { return Eigen::VectorXd(ldlt.solve(v)); });
+                        if (std::isfinite(inv) && inv > 0) { smallest = std::min(smallest, std::sqrt(1.0 / inv)); done = true; }
+                    }
+                } else if (f) {
+                    done = true;   // rank 0: nothing above the tolerance
+                }
+                if (done) continue;
+                sv = Eigen::JacobiSVD<Eigen::MatrixXd>(B).singularValues();
+            }
+            for (Eigen::Index k = 0; k < sv.size(); ++k)
+                if (sv[k] > tol) smallest = std::min(smallest, sv[k]);
+        }
+        byPieces = std::isfinite(smallest) ? smallest / std::max(1.0, smax) : 0.0;
+    }
+    if (rankMode() == RankMode::Check) {
+        double d = dense();
+        bool far = d > 0 && byPieces > 0 && std::fabs(std::log10(d / byPieces)) > 0.05;
+        if ((far && std::max(d, byPieces) > 1e-12) || ((d == 0) != (byPieces == 0))) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: conditioning dense %.6g, by pieces %.6g (%ldx%ld)\n", d, byPieces,
                          long(J.rows()), long(J.cols()));
             std::abort();
         }
         return d;
     }
-    case RankMode::Auto: break;
-    }
-    return J.cols() >= kSparseFromColumns ? sparse() : dense();
+    return byPieces;
 }
 
 int System::dofAt(const std::vector<double>& x, const std::vector<int>& blockIds) const {
@@ -433,21 +536,84 @@ Eigen::MatrixXd System::nullspace(const std::vector<double>& x, const std::vecto
         Eigen::HouseholderQR<Eigen::MatrixXd> qr(N);
         return Eigen::MatrixXd(qr.householderQ() * Eigen::MatrixXd::Identity(n, d));
     };
-    const RankMode mode = rankMode();
-    if (mode == RankMode::Dense || (mode == RankMode::Auto && J.cols() < kSparseFromColumns)) return dense();
-    auto sp = sparse();
-    if (mode == RankMode::Check) {
+    (void)sparse;
+    if (rankMode() == RankMode::Dense || !J.allFinite()) return dense();
+    // [PERF-5] By pieces: a basis of each piece's nullspace, placed in its columns; a column no
+    // equation touches is free on its own. Pieces are orthogonal, so the whole basis is orthonormal.
+    Eigen::MatrixXd byPieces;
+    {
+        profile::Scope ps(profile::NullspaceSparse);
+        auto pieces = piecesOf(J);
+        double smax = 0;
+        std::vector<Eigen::VectorXd> sv(pieces.size());
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            if (p.rows.empty()) continue;
+            Eigen::MatrixXd B = J(p.rows, p.cols);
+            if (Eigen::Index(p.cols.size()) < sparseFrom()) {
+                sv[i] = Eigen::JacobiSVD<Eigen::MatrixXd>(B).singularValues();
+                if (sv[i].size()) smax = std::max(smax, sv[i][0]);
+            } else {
+                smax = std::max(smax, sigmaMaxEstimate(sparseOf(B)));
+            }
+        }
+        const double tol = 1e-9 * std::max(1.0, smax);
+        std::vector<Eigen::MatrixXd> parts(pieces.size());
+        Eigen::Index total = 0;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            const Eigen::Index c = Eigen::Index(p.cols.size());
+            if (p.rows.empty()) { parts[i] = Eigen::MatrixXd::Identity(c, c); total += c; continue; }
+            Eigen::MatrixXd B = J(p.rows, p.cols);
+            bool done = false;
+            if (c >= sparseFrom()) {
+                if (auto f = trustedOrNull(sparseFactor(sparseOf(B), 0, 0, tol))) {
+                    const Eigen::Index k = f->k, d = c - k;
+                    Eigen::MatrixXd Bn = Eigen::MatrixXd::Zero(c, d);
+                    if (d > 0) {
+                        if (k > 0) {
+                            Eigen::MatrixXd R12 = Eigen::MatrixXd(f->R.topRows(k).rightCols(d));
+                            Bn.topRows(k) = -Eigen::MatrixXd(f->R11.triangularView<Eigen::Upper>().solve(R12));
+                        }
+                        Bn.bottomRows(d).setIdentity();
+                        Eigen::MatrixXd N = f->qr.colsPermutation() * Bn;
+                        if (N.allFinite()) {
+                            Eigen::HouseholderQR<Eigen::MatrixXd> qr(N);
+                            parts[i] = qr.householderQ() * Eigen::MatrixXd::Identity(c, d);
+                            done = true;
+                        }
+                    } else {
+                        parts[i] = Eigen::MatrixXd(c, 0);
+                        done = true;
+                    }
+                }
+            }
+            if (!done) {
+                Eigen::JacobiSVD<Eigen::MatrixXd> svd(B, Eigen::ComputeFullV);
+                Eigen::Index k = 0;
+                for (Eigen::Index q = 0; q < svd.singularValues().size(); ++q) k += svd.singularValues()[q] > tol ? 1 : 0;
+                parts[i] = svd.matrixV().rightCols(c - k);
+            }
+            total += parts[i].cols();
+        }
+        byPieces = Eigen::MatrixXd::Zero(n, total);
+        Eigen::Index col = 0;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            for (Eigen::Index q = 0; q < parts[i].cols(); ++q, ++col)
+                for (size_t r = 0; r < pieces[i].cols.size(); ++r) byPieces(pieces[i].cols[r], col) = parts[i](Eigen::Index(r), q);
+        }
+    }
+    if (rankMode() == RankMode::Check) {
         Eigen::MatrixXd d = dense();
-        // Same subspace: equal projectors.
-        if (sp && (sp->cols() != d.cols() ||
-                   (*sp * sp->transpose() - d * d.transpose()).norm() > 1e-6 * std::max<double>(1.0, double(d.cols())))) {
-            std::fprintf(stderr, "ROBOTCAD_RANK=check: nullspace differs (dense %ld, sparse %ld columns)\n",
-                         long(d.cols()), long(sp->cols()));
+        if (byPieces.cols() != d.cols() ||
+            (byPieces * byPieces.transpose() - d * d.transpose()).norm() > 1e-6 * std::max<double>(1.0, double(d.cols()))) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: nullspace differs (dense %ld, by pieces %ld columns)\n",
+                         long(d.cols()), long(byPieces.cols()));
             std::abort();
         }
         return d;
     }
-    return sp ? *sp : dense();
+    return byPieces;
 }
 
 int System::removedBy(const std::vector<double>& x, const std::vector<int>& base, int added) const {
@@ -545,13 +711,13 @@ Eigen::VectorXd minNormDense(const Eigen::MatrixXd& A, const Eigen::VectorXd& r)
 // 2. R1^T P2 = Q2 R2: then R1 = P2 R2^T Q2^T, and with w = Q2^T z the minimum-norm z has
 //    R2_11^T w1 = P2^T c, w2 = 0, z = Q2 w.
 // nullopt when a factor is not trusted (the dense decomposition is used instead).
-std::optional<Eigen::VectorXd> minNormSparse(const Eigen::MatrixXd& A, const Eigen::VectorXd& r) {
+std::optional<Eigen::VectorXd> minNormSparse(const Eigen::MatrixXd& A, const Eigen::VectorXd& r, double tolAbs = -1) {
     if (!A.allFinite() || !r.allFinite()) return std::nullopt;
     profile::Scope ps(profile::StepSparse);
     Eigen::SparseMatrix<double> As = A.sparseView(0.0, 0.0);
     As.makeCompressed();
     // The dense decomposition's threshold: 1e-12 relative to the largest pivot.
-    auto f1 = trustedOrNull(sparseFactor(As, 1e-12, 0.0));
+    auto f1 = trustedOrNull(sparseFactor(As, 1e-12, 0.0, tolAbs));
     if (!f1) return std::nullopt;
     const Eigen::Index k = f1->k;
     if (k == 0) return Eigen::VectorXd(Eigen::VectorXd::Zero(A.cols()));
@@ -566,7 +732,7 @@ std::optional<Eigen::VectorXd> minNormSparse(const Eigen::MatrixXd& A, const Eig
     }
     Eigen::SparseMatrix<double> R1t = Eigen::SparseMatrix<double>(f1->R.topRows(k).transpose());
     R1t.makeCompressed();
-    auto f2 = trustedOrNull(sparseFactor(R1t, 1e-12, 0.0));
+    auto f2 = trustedOrNull(sparseFactor(R1t, 1e-12, 0.0, tolAbs));
     if (!f2 || f2->k != k) return std::nullopt;
     Eigen::VectorXd pc = f2->qr.colsPermutation().transpose() * c;
     Eigen::VectorXd w = Eigen::VectorXd::Zero(A.cols());
@@ -595,33 +761,48 @@ Eigen::VectorXd minNormStep(const Eigen::MatrixXd& A, const Eigen::VectorXd& r) 
     return y;
 }
 
+// [PERF-5] The dense decomposition's threshold, taken relative to `maxPivot` (the largest column
+// norm of the whole matrix) rather than to this block's own.
+Eigen::VectorXd minNormDenseAt(const Eigen::MatrixXd& B, const Eigen::VectorXd& r, double maxPivot) {
+    profile::Scope ps(profile::StepDense);
+    double own = 0;
+    for (Eigen::Index j = 0; j < B.cols(); ++j) own = std::max(own, B.col(j).norm());
+    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod;
+    cod.setThreshold(own > 0 ? 1e-12 * maxPivot / own : 1e-12);
+    cod.compute(B);
+    return cod.solve(r);
+}
+
 Eigen::VectorXd minNormStepReduced(const Eigen::MatrixXd& A, const Eigen::VectorXd& r) {
     if (A.rows() == 0 || A.cols() == 0) return Eigen::VectorXd::Zero(A.cols());
-    const RankMode mode = rankMode();
-    if (mode == RankMode::Dense || (mode == RankMode::Auto && A.cols() < kSparseFromColumns)) return minNormDense(A, r);
-    auto sp = minNormSparse(A, r);
-    if (mode == RankMode::Check) {
+    if (rankMode() == RankMode::Dense || !A.allFinite() || !r.allFinite()) return minNormDense(A, r);
+    // By pieces: the least-squares problem splits over the blocks (rows and columns disjoint), and
+    // each block's minimum-norm solution is the corresponding part of the whole one.
+    Eigen::VectorXd y = Eigen::VectorXd::Zero(A.cols());
+    {
+        profile::Scope ps(profile::StepSparse);
+        double maxPivot = 0;
+        for (Eigen::Index j = 0; j < A.cols(); ++j) maxPivot = std::max(maxPivot, A.col(j).norm());
+        for (const auto& p : piecesOf(A)) {
+            if (p.rows.empty()) continue;   // a column no equation touches stays 0
+            Eigen::MatrixXd B = A(p.rows, p.cols);
+            Eigen::VectorXd rb = r(p.rows);
+            std::optional<Eigen::VectorXd> yb;
+            if (Eigen::Index(p.cols.size()) >= sparseFrom()) yb = minNormSparse(B, rb, 1e-12 * maxPivot);
+            if (!yb) yb = minNormDenseAt(B, rb, maxPivot);
+            for (size_t c = 0; c < p.cols.size(); ++c) y[p.cols[c]] = (*yb)[Eigen::Index(c)];
+        }
+    }
+    if (rankMode() == RankMode::Check) {
         Eigen::VectorXd d = minNormDense(A, r);
-        // The minimum-norm least-squares solution is unique. No sparse result means it was not
-        // trusted: the dense step is used, which is the same answer (counted: ROBOTCAD_PROFILE).
-        if (sp && (*sp - d).norm() > 1e-6 * std::max(1.0, d.norm())) {
-            if (const char* dump = std::getenv("ROBOTCAD_RANK_DUMP")) {
-                if (FILE* f = std::fopen(dump, "w")) {
-                    std::fprintf(f, "%ld %ld\n", long(A.rows()), long(A.cols()));
-                    for (Eigen::Index i = 0; i < A.rows(); ++i) {
-                        for (Eigen::Index j = 0; j < A.cols(); ++j) std::fprintf(f, "%.17g ", A(i, j));
-                        std::fprintf(f, "%.17g\n", r[i]);
-                    }
-                    std::fclose(f);
-                }
-            }
-            std::fprintf(stderr, "ROBOTCAD_RANK=check: min-norm step differs: dense |y| %.6g, sparse %s (%ldx%ld)\n",
-                         d.norm(), sp ? std::to_string((*sp - d).norm()).c_str() : "failed", long(A.rows()), long(A.cols()));
+        if ((y - d).norm() > 1e-6 * std::max(1.0, d.norm())) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: min-norm step differs: dense |y| %.6g, by pieces |y| %.6g (%ldx%ld)\n",
+                         d.norm(), y.norm(), long(A.rows()), long(A.cols()));
             std::abort();
         }
         return d;
     }
-    return sp ? *sp : minNormDense(A, r);
+    return y;
 }
 } // namespace
 
