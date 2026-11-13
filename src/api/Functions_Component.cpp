@@ -96,6 +96,11 @@ Impl exposeImpl(const std::string& kind) {
             throw reject("invalid_name", ctx.currentFunction + ": give " + q(member) + " a public name with {as: ...}",
                          {}, "anchors");
         e.requires_ = field(opts, "requires").value_or("");
+        if (!field(opts, "as") && member.find('.') != std::string::npos)
+            throw reject("invalid_name",
+                         ctx.currentFunction + ": " + q(member) + " is a child's member; give it a public name with {as: \"" +
+                             member.substr(member.rfind('.') + 1) + "\"} (or a clearer one)",
+                         {}, "anchors");
         requireIdentifier(ctx, e.as, "a public name");
         for (auto& x : c.exposures)
             if (x.kind == kind && x.as == e.as)

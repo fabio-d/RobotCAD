@@ -21,6 +21,11 @@ add_joint("Servo", "shaft", "revolute", "body.shaft_frame", "horn.hub_frame",
           {range: [-90, 90], motor: true, doc: "Output shaft; 0 is mid travel, positive counter-clockwise seen from the horn"});
 define_pose("Servo", "home", {shaft: 0}, "Mid travel");
 ```
+Direction: at value 0, b's frame equals a's frame; a positive angle turns b counter-clockwise seen from the tip of
+a's Z axis (right-hand rule), so b's X axis then points at +angle from a's X. Check the zero direction and sign with
+measure at two poses before writing docs and remaps.
+To point a frame's Z along another axis, rotate it: `rotate(f, y, 90deg)` turns Z towards +X, `rotate(f, x, -90deg)`
+turns Z towards +Y; the edit reply prints the resulting axes of every new frame.
 Types and their variables (degrees for angles, mm for slides):
 - revolute: one angle about a's Z. prismatic: one slide along a's Z. cylindrical: angle and slide.
 - spherical: yaw, pitch, roll. universal: angle_x, angle_y. planar: x, y, angle.
@@ -33,6 +38,9 @@ A Component may hide its own joint: a servo has instances `body` and `horn`, the
 exposes anchors on both (body mounting frames, the horn's arm frame). A parent mates one part to the servo's body and
 another to its horn, and gets a working mechanism without declaring a joint: the motion comes from inside the servo.
 Expose the joint so the parent can set it: expose_joint("Servo", "shaft").
+
+A parent sees only what a Component exposes, at every level: if Main contains `head`, Main can mate and measure only
+the anchors `head` exposes, and pose only the joints it exposes.
 
 ## Exposing joints with a remap
 expose_joint(C, "pan_servo.shaft", {as: "pan", remap: "pan = shaft - 90deg", range: [-90, 90]}) names the joint for
@@ -69,5 +77,7 @@ ranges.
 check_motion(C, {grid: {pan: 9, tilt: 7}}) runs the interference and keep-out tests at each sample and reports, for
 each problem, the region of joint values where it occurs, plus the clear range of each joint around home.
 {path: ["home", "open", "home"]} interpolates between poses and reports per segment (order matters). {random: 2000,
-seed: 1} samples every joint. A clear result covers the samples only: it is not a proof, and contact is not
+seed: 1} samples every joint. Each sample rebuilds the geometry (typically 20-100 ms) and a script has 60 s: keep to a
+few hundred samples per call. A keep-out (a construction layer with role keep_out, e.g. a camera's field of view) is
+checked against parts from outside the instance that declares it. A clear result covers the samples only: it is not a proof, and contact is not
 modelled (a part pushed by another must be posed by hand or with solve_pose).

@@ -330,12 +330,12 @@ void registerConstraintFunctions(Registry& r) {
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
                     {"constraint", "ConstraintDescription", "from a builder, wrapped in sketch(...) for sketch constraints", false},
-                    {"options", "{ candidate?: string, branch?: string, affinity?: string, name?: string, doc?: string }",
+                    {"options", "{ candidate?: string, branch?: string, affinity?: string, name?: string, doc?: string, replace?: boolean }",
                      "candidate: your choice among the candidates of an earlier aborted run; branch: a branch by "
                      "name, chosen up front (same_direction / opposite_direction, same_normal / facing / "
                      "opposite_normal, external / internal, positive / negative); affinity: an "
                      "expression to minimize over the candidates (e.g. \"-tip.centre.y\" keeps the tip high); it is "
-                     "not stored", true}},
+                     "not stored; replace: remove the constraint called `name` first (to change an equation's value in one call)", true}},
            .returns = "{ removed: number, design_dof: number, free?: string[], flags?: string[], chosen?: string }",
            .summary = "Add a constraint (redundancy-checked, candidates when ambiguous)",
            .description =
@@ -372,15 +372,34 @@ void registerConstraintFunctions(Registry& r) {
                k.doc = field(opts, "doc").value_or(field(c, "doc").value_or(""));
                std::string sketch = field(c, "sketch").value_or("");
                std::string name = field(opts, "name").value_or(field(c, "name").value_or(""));
+               // {replace: true}: a constraint of that name is removed first, so a value is changed in one call.
+               if (boolField(opts, "replace")) {
+                   if (name.empty()) throw badArgument(ctx, "replace needs the constraint's name: {name: \"fix_wall\", replace: true}");
+                   Component& ce = ctx.editComponent(comp);
+                   bool found = false;
+                   auto drop = [&](std::vector<Constraint>& v) {
+                       auto it = std::find_if(v.begin(), v.end(), [&](auto& x) { return x.name == name; });
+                       if (it != v.end()) { v.erase(it); found = true; }
+                   };
+                   drop(ce.constraints);
+                   for (auto& s : ce.sketches) drop(s.constraints);
+                   if (!found) throw reject("unknown_member", "add_constraint: " + q(comp) + " has no constraint " + q(name) + " to replace", {}, "constraints");
+               }
+               const Component& compNow = ctx.component(comp);
                if (name.empty()) {
                    std::string base = k.type;
                    for (auto& r2 : k.refs) base += "_" + r2;
-                   if (k.type == "equation") base = "eq_" + k.value;
-                   name = uniqueConstraintName(comp0, sanitize(base));
+                   // Named after what it sets, not the value: the name survives a change of value.
+                   if (k.type == "equation") {
+                       std::string lhs = k.value.substr(0, k.value.find_first_of(":="));
+                       base = "eq_" + lhs;
+                   }
+                   name = uniqueConstraintName(compNow, sanitize(base));
                } else {
                    requireIdentifier(ctx, name, "a constraint");
-                   if (uniqueConstraintName(comp0, name) != name)
-                       throw reject("duplicate_name", "add_constraint: " + q(comp) + " already has a constraint " + q(name), {}, "constraints");
+                   if (uniqueConstraintName(compNow, name) != name)
+                       throw reject("duplicate_name", "add_constraint: " + q(comp) + " already has a constraint " + q(name),
+                                    "pass {replace: true} to replace it", "constraints");
                }
                k.name = name;
                eval::Choice ch;

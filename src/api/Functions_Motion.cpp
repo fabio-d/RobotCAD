@@ -893,7 +893,8 @@ void registerMotionFunctions(Registry& r) {
                           "the region of joint values where it occurs. random: samples joint space (deterministic "
                           "with `seed`) [SCR-7]. Joints not named stay at home; `exclude` keeps joints at home in "
                           "random mode [CM-3]. The reply states its limits: a clear result covers the samples only, "
-                          "not the motion between them [CM-5].",
+                          "not the motion between them [CM-5]. Cost: each sample rebuilds the geometry, typically 20-100 ms; a script "
+                          "has 60 s, so keep to a few hundred samples per call and split larger checks.",
            .reply = "{ samples, clear: no problem at any sample, problems: [{ code, message, members, at: first pose "
                     "(joint values), count }], segments?: per path segment { from, to, clear, first_problem_at: "
                     "fraction }, regions?: per problem { message, ranges: { joint: [lo, hi] } }, effective_ranges?: "
@@ -1050,6 +1051,36 @@ void registerMotionFunctions(Registry& r) {
                        }
                        samples.push_back(sm);
                    }
+               }
+               if (hasRandom && samples.size() > 2) {
+                   // Visit the random samples nearest-neighbour first: the mechanism then moves a short way
+                   // between samples, which is several times faster than jumping across joint space.
+                   auto dist = [&](const Sample& x, const Sample& y) {
+                       double d = 0;
+                       for (auto& key : keys) {
+                           auto& ref = refs[key];
+                           double span = ref.bounded ? std::max(ref.hi - ref.lo, 1e-9) : 1.0;
+                           d += std::pow((x.target.at(ref.path()) - y.target.at(ref.path())) / span, 2);
+                       }
+                       return d;
+                   };
+                   std::vector<Sample> ordered;
+                   std::vector<char> used(samples.size(), 0);
+                   Sample cur;
+                   cur.target = home;
+                   for (size_t n = 0; n < samples.size(); ++n) {
+                       size_t best = 0;
+                       double bd = 1e300;
+                       for (size_t k = 0; k < samples.size(); ++k)
+                           if (!used[k]) {
+                               double d = dist(cur, samples[k]);
+                               if (d < bd) { bd = d; best = k; }
+                           }
+                       used[best] = 1;
+                       ordered.push_back(samples[best]);
+                       cur = samples[best];
+                   }
+                   samples = std::move(ordered);
                }
                for (auto& sm : samples) sm.shownValues = valuesAsShown(sm.target);
                // Run.

@@ -28,8 +28,9 @@ it; pick by what the number means.
    declare_dimension(C, "wall", "mm", 2, "Wall thickness of the shell, all four sides");
    add_constraint(C, equation("wall = 2mm"));
    ```
-   The value is written in the design, reads well in the outline and in notes, and is changed later by editing the
-   equation. Use it also for relations between chosen sizes: `equation("lid_width = shell_width")`.
+   The value is written in the design and reads well in the outline and in notes. The equation is named after what
+   it sets (`eq_wall`, or your own {name: "fix_wall"}); change the value later in one call with
+   add_constraint(C, equation("wall = 2.4mm"), {name: "eq_wall", replace: true}). Use it also for relations between chosen sizes: `equation("lid_width = shell_width")`.
 2. A size that follows from others (inner width of a shell): define it one way with `:=`.
    ```
    declare_dimension(C, "inner_width", "mm", 76, "Inside width of the shell, wall to wall");
