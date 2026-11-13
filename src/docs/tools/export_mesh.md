@@ -1,0 +1,3 @@
+Write a Component's material parts as a mesh file: STL or OBJ, chosen by the file's extension. Units are millimetres. Construction layers and reference instances are left out. Articulated Components are exported at `home` unless `pose` names a pose. STL has no names or materials, so each part is its own file (`<name>_<part>.stl` when there are several). OBJ writes one file with a named object per part and a `.mtl` beside it with each material's name and colour. A Component that is not fully constrained is still exported, with its current values and a warning that names the free DOF. Files are written outside the design (no revision, no undo). Cannot be called from scripts.
+
+Reply: the files written, the parts with their materials, the triangle count, and any warnings.

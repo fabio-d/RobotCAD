@@ -78,6 +78,9 @@ struct BuildOptions {
     bool tessellate = true;
 };
 
+// A shape's display mesh (faces numbered in exploration order, edges as polylines).
+Mesh tessellateShape(const TopoDS_Shape& shape, const BuildOptions& opt = {});
+
 // Smallest feature the engine accepts [KRN-3, KRN-4].
 inline constexpr double kMinFeatureSize = 0.01;   // mm
 

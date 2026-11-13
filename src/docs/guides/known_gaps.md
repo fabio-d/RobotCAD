@@ -5,9 +5,10 @@ What this version does not do, so you can tell the user.
   axis anchor), tapered extrude, path sweep, loft, fillet, chamfer and bevel, layers, materials, layer merges, modifiers (cut, intersect) with the
   through extent, keep-outs, analytic anchors, face and edge labels, query anchors, checks, instances, exposure,
   mates, joints and poses (open chains), get_mechanism, solve_pose, check_motion, 3D views (with query highlights
-  and poses), measurements, interference checks, branch retry, revisions and save.
-  Not yet: envelopes, snapshots and at_pose checks (6), libraries, import and mirroring (7), closed loops, goal-defined
-  poses, couplings and motion tables (8), git, export and drawings (9).
+  and poses), measurements, interference checks, branch retry, revisions, save, and mesh export (the export_mesh
+  tool: STL, one file per part, or OBJ with material names and colours).
+  Not yet: envelopes, snapshots and at_pose checks (6), libraries, import, mirroring and the free joint (7), closed
+  loops, goal-defined poses, couplings and motion tables (8), git, STEP and URDF export and drawings (9).
 - Mechanisms are open chains: a joint inside one link, or one that closes a loop, is rejected. Poses are by value.
 - A sweep labels all faces made by one profile curve alike, whichever path curve they follow (count them with
   {count: N}).

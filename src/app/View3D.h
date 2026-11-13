@@ -48,9 +48,33 @@ struct Scene {
     std::vector<SceneAnchor> anchors;
 };
 
+// [UI-S1] What the cursor would pick: candidates under it, nearest first (CTRL+click on the same
+// spot steps to the next one, deeper).
+struct PickItem {
+    enum Kind { None, Vertex, Edge, Face, Anchor, Curve } kind = None;
+    int index = -1;            // body (vertex, edge, face), anchor or curve index in the scene
+    int sub = -1;              // edge: polyline; face: face number (1-based), or -(triangle + 1) when unknown
+    QVector3D hit;             // the point on the item nearest the cursor ray
+    float depth = 0;
+    std::string id;            // the scene id of what it belongs to (body, anchor, curve)
+    QString text;
+};
+
+// [UI-V5] A ruler between two picked items: a point (vertex, circle centre, point anchor), a line
+// (straight edge, axis) or a plane (planar face, plane anchor). One-dimensional measures only.
+struct Measurement {
+    bool valid = false;
+    QVector3D a, b;            // the measured segment (drawn), empty when a == b
+    bool legs = false;         // point to point: draw the components along the reference axes
+    QVector3D axes[3];         // the reference axes (world or a frame anchor)
+    QString label;             // at the middle of the segment
+    QString text;              // the full result
+};
+
 class View3D : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
 public:
+    enum class Mode { Select, Measure };
     explicit View3D(QWidget* parent = nullptr);
     ~View3D() override;
 
@@ -62,13 +86,37 @@ public:
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
     void setStandardView(const QString& name);   // iso, front, top, right
+    void setViewAngles(float yaw, float pitch);
     // X-ray: every body translucent (weighted blended order-independent
     // transparency), edges kept; a hovered item is drawn last, opaque, in red.
     void setXRay(bool on);
     bool xRay() const { return xray_; }
 
+    void setMode(Mode m);
+    Mode mode() const { return mode_; }
+    // [UI-S2] Entered instance ("a/b"; "" = the whole Component): the rest is drawn ghosted
+    // and cannot be picked.
+    void setContext(const std::string& instancePath);
+    const std::string& context() const { return context_; }
+    bool inContext(const std::string& id) const;
+    void setSelected(const std::string& id);
+    // The reference for point-to-point components: "" = world axes, else a frame anchor's id.
+    void setMeasureReference(const std::string& anchorId);
+    const std::string& measureReference() const { return reference_; }
+    std::vector<std::pair<std::string, QString>> frameAnchors() const;   // id, label (in context)
+    void clearMeasure();
+    const Measurement& measurement() const { return measurement_; }
+    // For tests and the window: candidates under a widget position; picking as a click would.
+    std::vector<PickItem> candidates(const QPoint& p) const;
+    void clickAt(const QPoint& p, bool ctrl);
+    const std::vector<PickItem>& measureItems() const { return items_; }
+    QPointF toScreen(const QVector3D& w) const;   // widget position of a world point
+
 signals:
     void hovered(const QString& text);
+    void selected(const QString& id);         // select mode: a click ("" = nothing there)
+    void enterRequested(const QString& id);   // select mode: a double click on something
+    void measured(const QString& text);       // measure mode: the result changed ("" = cleared)
 
 protected:
     void initializeGL() override;
@@ -76,6 +124,8 @@ protected:
     void paintGL() override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
@@ -100,6 +150,11 @@ private:
     void drawBodiesXRay(const QMatrix4x4& mvp, const QMatrix4x4& view);
     bool ensureOitTargets();
     void blendOver();
+    std::vector<PickItem> selectCandidates(const QPoint& p) const;   // one per scene id
+    void updateHover(const QPoint& p);
+    void drawPickItem(const PickItem& it, const QColor& c);
+    void drawOverlay();
+    void computeMeasurement();
 
     Scene scene_;
     std::set<std::string> hidden_, highlighted_, hiddenKinds_;
@@ -122,6 +177,17 @@ private:
     QString hoverText_;
     float orbitSign_ = 1.0f;
     bool isHighlighted(const std::string& id) const;
+
+    Mode mode_ = Mode::Select;
+    std::string context_, selected_, reference_;
+    QPoint pressPos_;
+    bool pressMoved_ = false;
+    QPoint lastClick_{-1000, -1000};
+    int cycle_ = 0;                       // CTRL+click on the same spot: index into the candidates
+    std::vector<PickItem> hoverCands_;    // under the cursor (measure mode: snap)
+    QPoint hoverPos_;
+    std::vector<PickItem> items_;         // measure mode: the picked items (0..2)
+    Measurement measurement_;
 };
 
 } // namespace rc::app

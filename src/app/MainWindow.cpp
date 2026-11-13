@@ -1,6 +1,8 @@
 #include "app/MainWindow.h"
 
+#include "app/MaterialPanel.h"
 #include "app/Scene.h"
+#include "api/Export.h"
 #include "eval/Poses.h"
 #include "script/ViewerState.h"
 #include "eval/Validate.h"
@@ -8,6 +10,8 @@
 #include "io/ProjectIO.h"
 
 #include <QAction>
+#include <QActionGroup>
+#include <QFileDialog>
 #include <QApplication>
 #include <QDockWidget>
 #include <QFutureWatcher>
@@ -134,6 +138,13 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     favouritesDock->setWidget(favourites_);
     splitDockWidget(projectDock, favouritesDock, Qt::Vertical);
     resizeDocks({projectDock, favouritesDock}, {660, 330}, Qt::Vertical);
+    materialPanel_ = new MaterialPanel;
+    auto* materialDock = new QDockWidget("Material");
+    materialDock->setObjectName("material");
+    materialDock->setWidget(materialPanel_);
+    addDockWidget(Qt::RightDockWidgetArea, materialDock);
+    tabifyDockWidget(favouritesDock, materialDock);
+    favouritesDock->raise();
     resizeDocks({outlineDock, projectDock}, {340, 300}, Qt::Horizontal);
 
     // Centre: one tab per opened Component (a 3D view beside the XML).
@@ -192,7 +203,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         publishViewerState();
     });
 
-    monitor_ = new MonitorWindow(session_, this);
+    monitor_ = new MonitorWindow(session_);
+    monitor_->setWindowFlags(Qt::Widget);
+    monitor_->hide();
     connect(monitor_, &MonitorWindow::openRevision, this, [this](int rev) {
         auto* t = currentTab();
         openComponent(t ? q(t->component) : "Main", rev);
@@ -203,10 +216,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* file = menuBar()->addMenu("&File");
     auto* saveAct = file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
     saveAct->setToolTip("Write the current revision to disk (outside git mode)");
-    file->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), monitor_, [this] {
-        monitor_->show();
-        monitor_->raise();
-    });
+    file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
+    file->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
     auto* view = menuBar()->addMenu("&View");
@@ -226,11 +237,44 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         for (auto& t : tabList_) t->view->setXRay(on);
         publishViewerState();
     });
+    // [UI-S1, UI-V5] Select or measure; [UI-S2] back and home after entering an instance.
+    view->addSeparator();
+    auto* modes = new QActionGroup(this);
+    selectAction_ = view->addAction("&Select", QKeySequence("S"), this, [this] { setMode(View3D::Mode::Select); });
+    measureAction_ = view->addAction("&Measure (ruler)", QKeySequence("M"), this, [this] { setMode(View3D::Mode::Measure); });
+    for (auto* a : {selectAction_, measureAction_}) {
+        a->setCheckable(true);
+        modes->addAction(a);
+    }
+    selectAction_->setChecked(true);
+    selectAction_->setToolTip("Select mode: a click selects in the outline, a double click enters an instance (S)");
+    measureAction_->setToolTip("Measure mode: click two things for the distance between them (M). "
+                               "CTRL+click on the same spot picks the next thing under it");
+    backAction_ = view->addAction(style()->standardIcon(QStyle::SP_ArrowBack), "&Back", QKeySequence("Alt+Left"), this, &MainWindow::goBack);
+    backAction_->setToolTip("Back out of the entered instance (Alt+Left)");
+    homeAction_ = view->addAction(style()->standardIcon(QStyle::SP_DirHomeIcon), "&Home (top level)", QKeySequence("Alt+Home"), this, &MainWindow::goHome);
+    homeAction_->setToolTip("Back to the whole Component (Alt+Home)");
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("Read me first", this, &MainWindow::showReadMeFirst);
     auto* tb = addToolBar("Main");
     tb->setObjectName("main_toolbar");
     tb->addAction(saveAct);
+    tb->addSeparator();
+    tb->addAction(selectAction_);
+    tb->addAction(measureAction_);
+    referenceButton_ = new QToolButton;
+    referenceButton_->setPopupMode(QToolButton::InstantPopup);
+    referenceButton_->setText("Axes: world");
+    referenceButton_->setToolTip("The axes along which a point-to-point distance is split (world, or a frame anchor's)");
+    referenceButton_->setMenu(new QMenu(referenceButton_));
+    connect(referenceButton_->menu(), &QMenu::aboutToShow, this, &MainWindow::refreshReferenceMenu);
+    referenceButton_->setEnabled(false);
+    tb->addWidget(referenceButton_);
+    tb->addSeparator();
+    tb->addAction(backAction_);
+    tb->addAction(homeAction_);
+    backAction_->setEnabled(false);
+    homeAction_->setEnabled(false);
 
     statusMcp_ = new QLabel;
     statusRevision_ = new QLabel;
@@ -264,6 +308,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int i) {
         QWidget* page = tabs_->widget(i);
         tabs_->removeTab(i);
+        if (page == monitor_) {   // closed, not destroyed: File > MCP Monitor opens it again
+            monitor_->hide();
+            return;
+        }
         tabList_.erase(std::remove_if(tabList_.begin(), tabList_.end(), [page](auto& t) { return t->page == page; }),
                        tabList_.end());
         page->deleteLater();
@@ -281,6 +329,30 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
             if (favourites_->findItems(qn, Qt::MatchExactly).isEmpty()) favourites_->addItem(qn);
         });
         m.exec(tree_->viewport()->mapToGlobal(p));
+    });
+    // A material selected in the project tree: its properties and a preview.
+    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
+        if (!it || it->data(0, Qt::UserRole + 1).toString() != "material") return;
+        materialPanel_->showMaterial(session_->revisions().current().project, it->data(0, Qt::UserRole).toString().toStdString());
+        if (auto* d = findChild<QDockWidget*>("material")) {
+            d->show();
+            d->raise();
+        }
+    });
+    // [UI-S1] Clicking a row selects what it stands for in the view.
+    connect(outline_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+        Tab* t = currentTab();
+        if (!t) return;
+        std::string id = it->data(0, Qt::UserRole).toString().toStdString();
+        t->view->setSelected(id == "root" ? "" : id);
+    });
+    connect(outline_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
+        Tab* t = currentTab();
+        QString id = it->data(0, Qt::UserRole).toString();
+        if (!t || it->data(0, Qt::UserRole + 1).toString() != "instance") return;
+        if (id == "root") return goHome();
+        t->contextStack.push_back(id.mid(9).toStdString());   // "instance:a/b" -> "a/b"
+        applyContext(*t);
     });
     connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { openComponent(it->text()); });
     connect(outline_, &QTreeWidget::itemChanged, this, &MainWindow::onOutlineChanged);
@@ -348,6 +420,12 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     tab->page = tab->view;
     connect(tab->view, &View3D::hovered, this, [this](const QString& t) {
         statusBar()->showMessage(t.section('\n', 0, 0));
+    });
+    tab->view->setMode(mode_);
+    connect(tab->view, &View3D::selected, this, [this](const QString& id) { selectInOutline(id.toStdString()); });
+    connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
+    connect(tab->view, &View3D::measured, this, [this](const QString& t) {
+        if (!t.isEmpty()) statusBar()->showMessage(t.section('\n', 0, 0));
     });
     QString title = qn + (pinnedRevision ? QString(" @ #%1").arg(pinnedRevision) : QString());
     Tab* raw = tab.get();
@@ -430,6 +508,12 @@ void MainWindow::onRevisionChanged() {
 }
 
 void MainWindow::onTabChanged() {
+    if (Tab* t = currentTab()) applyContext(*t);
+    else {
+        backAction_->setEnabled(false);
+        homeAction_->setEnabled(false);
+    }
+    referenceButton_->setEnabled(currentTab() && mode_ == View3D::Mode::Measure);
     refreshOutline();
     refreshProblems();
     refreshInspector();
@@ -661,6 +745,7 @@ void MainWindow::refreshTree() {
         auto* it = new QTreeWidgetItem({q(leafOf(qn))});
         it->setIcon(0, swatch(q(m->colour)));
         it->setToolTip(0, q(qn + " (material " + m->colour + ")\n" + m->doc));
+        it->setData(0, Qt::UserRole, q(qn));
         it->setData(0, Qt::UserRole + 1, "material");
         add(qn, it);
     }
@@ -1089,6 +1174,148 @@ void MainWindow::showReadMeFirst() {
         "<p>Expose (make public to a parent) is not export (write a file). A mate (rigid) is not a joint "
         "(leaves motion). An anchor is not a Bezier control point.</p>"
         "<p>Connect your MCP client to <tt>" + server_->url() + "</tt>.</p>");
+}
+
+} // namespace rc::app
+
+namespace rc::app {
+
+void MainWindow::showMonitor() {
+    if (tabs_->indexOf(monitor_) < 0) tabs_->addTab(monitor_, "MCP Monitor");
+    monitor_->show();
+    tabs_->setCurrentWidget(monitor_);
+}
+
+// [UI-X4, EXM-*] The Component in the current tab, at the pose shown.
+void MainWindow::exportMesh() {
+    Tab* t = currentTab();
+    if (!t) {
+        QMessageBox::information(this, "Export mesh", "Open a Component first: the export writes the one in the current tab.");
+        return;
+    }
+    auto project = projectFor(*t);
+    QString dir = project->root.empty() ? QDir::homePath() : q(project->root);
+    QString suggested = dir + "/" + q(leafOf(t->component)) + ".stl";
+    QString file = QFileDialog::getSaveFileName(this, "Export " + q(t->component), suggested,
+                                                "STL, one file per part (*.stl);;OBJ with materials (*.obj)");
+    if (file.isEmpty()) return;
+    api::MeshExportRequest req;
+    req.component = t->component;
+    req.path = file.toStdString();
+    req.pose = t->pose;
+    req.poseLabel = t->pose.empty() ? "home" : t->poseName.empty() ? "as shown (slider values)" : "`" + t->poseName + "`";
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    auto r = api::exportMesh(*project, req);
+    QApplication::restoreOverrideCursor();
+    if (!r.ok) QMessageBox::warning(this, "Export mesh", q(r.text));
+    else if (!r.warnings.empty()) QMessageBox::warning(this, "Export mesh: written, with warnings", q(r.text));
+    else statusBar()->showMessage(q(r.text).section('\n', 0, 0), 8000);
+}
+
+void MainWindow::setMode(View3D::Mode m) {
+    mode_ = m;
+    for (auto& t : tabList_) t->view->setMode(m);
+    (m == View3D::Mode::Select ? selectAction_ : measureAction_)->setChecked(true);
+    referenceButton_->setEnabled(currentTab() && m == View3D::Mode::Measure);
+    statusBar()->showMessage(m == View3D::Mode::Measure
+                                 ? "Measure: click two things (vertex, edge, face, anchor). CTRL+click the same spot for what is behind."
+                                 : "Select: a click selects in the outline; a double click enters an instance.",
+                             6000);
+}
+
+void MainWindow::refreshReferenceMenu() {
+    QMenu* menu = referenceButton_->menu();
+    menu->clear();
+    Tab* t = currentTab();
+    if (!t) return;
+    auto choose = [this](const std::string& id, const QString& text) {
+        if (Tab* tt = currentTab()) tt->view->setMeasureReference(id);
+        referenceButton_->setText("Axes: " + text);
+    };
+    auto* w = menu->addAction("World axes", this, [choose] { choose("", "world"); });
+    w->setCheckable(true);
+    w->setChecked(t->view->measureReference().empty());
+    menu->addSeparator();
+    for (auto& [id, label] : t->view->frameAnchors()) {
+        QString name = label.section('`', 1, 1);
+        QString path = q(id).startsWith("instance:") ? q(id).mid(9).section("/anchor:", 0, 0) + "." : QString();
+        auto* a = menu->addAction("Frame " + path + name, this, [choose, id, path, name] { choose(id, path + name); });
+        a->setCheckable(true);
+        a->setChecked(t->view->measureReference() == id);
+    }
+}
+
+// The outline row for a view id: the row itself, else the nearest row above it
+// ("instance:a/b/frame#2" -> "instance:a/b/frame" -> "instance:a/b" -> "instance:a").
+void MainWindow::selectInOutline(const std::string& id) {
+    if (id.empty()) {
+        outline_->clearSelection();
+        return;
+    }
+    std::map<std::string, QTreeWidgetItem*> rows;
+    std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* it) {
+        std::string rid = it->data(0, Qt::UserRole).toString().toStdString();
+        if (!rid.empty()) rows.emplace(rid, it);
+        for (int i = 0; i < it->childCount(); ++i) walk(it->child(i));
+    };
+    for (int i = 0; i < outline_->topLevelItemCount(); ++i) walk(outline_->topLevelItem(i));
+    std::string k = id;
+    while (!k.empty()) {
+        if (auto it = rows.find(k); it != rows.end()) {
+            for (QTreeWidgetItem* p = it->second->parent(); p; p = p->parent()) p->setExpanded(true);
+            outline_->setCurrentItem(it->second);
+            outline_->scrollToItem(it->second);
+            return;
+        }
+        size_t cut = k.find_last_of("#/");
+        if (cut == std::string::npos || cut < std::string("instance:").size()) break;
+        k = k.substr(0, cut);
+    }
+    if (auto it = rows.find("root"); it != rows.end()) outline_->setCurrentItem(it->second);
+}
+
+// [UI-S2] A double click on something inside an instance enters the next instance level down
+// toward it; the rest of the Component is ghosted.
+void MainWindow::enterInstance(const QString& qid) {
+    Tab* t = currentTab();
+    if (!t) return;
+    std::string id = qid.toStdString();
+    const std::string pre = "instance:";
+    if (id.compare(0, pre.size(), pre) != 0) return;   // the Component's own member: nothing to enter
+    std::string rest = id.substr(pre.size());           // "a/b/layer"
+    std::string ctx = t->contextStack.empty() ? "" : t->contextStack.back();
+    if (!ctx.empty()) {
+        if (rest.compare(0, ctx.size() + 1, ctx + "/") != 0) return;
+        rest = rest.substr(ctx.size() + 1);
+    }
+    size_t slash = rest.find('/');
+    if (slash == std::string::npos) return;              // a member of the entered instance itself
+    std::string next = (ctx.empty() ? "" : ctx + "/") + rest.substr(0, slash);
+    t->contextStack.push_back(next);
+    applyContext(*t);
+    selectInOutline("instance:" + next);
+}
+
+void MainWindow::goBack() {
+    Tab* t = currentTab();
+    if (!t || t->contextStack.empty()) return;
+    t->contextStack.pop_back();
+    applyContext(*t);
+    selectInOutline(t->contextStack.empty() ? "" : "instance:" + t->contextStack.back());
+}
+
+void MainWindow::goHome() {
+    Tab* t = currentTab();
+    if (!t || t->contextStack.empty()) return;
+    t->contextStack.clear();
+    applyContext(*t);
+    selectInOutline("");
+}
+
+void MainWindow::applyContext(Tab& t) {
+    t.view->setContext(t.contextStack.empty() ? "" : t.contextStack.back());
+    backAction_->setEnabled(!t.contextStack.empty());
+    homeAction_->setEnabled(!t.contextStack.empty());
 }
 
 } // namespace rc::app

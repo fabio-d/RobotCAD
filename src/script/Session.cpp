@@ -1,4 +1,7 @@
 #include "script/Session.h"
+
+#include "api/Export.h"
+#include "eval/Poses.h"
 #include "solver/Profile.h"
 
 #include "api/Registry.h"
@@ -241,6 +244,34 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         revisions_.markSaved();
         return {"Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".", {}, false};
     }
+    if (tool == "export_mesh") {
+        // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
+        auto cur = revisions_.current();
+        api::MeshExportRequest req;
+        req.component = args.value("component").toString().toStdString();
+        req.path = args.value("file").toString().toStdString();
+        if (req.component.empty() || req.path.empty())
+            return {"export_mesh needs `component` and `file` (ending in .stl or .obj).", {}, true};
+        if (args.contains("tolerance")) req.tolerance = args.value("tolerance").toDouble();
+        const Component* c = cur.project->component(req.component);
+        if (!c) {
+            std::vector<std::string> all;
+            for (auto& [qn, x] : cur.project->components) all.push_back(qn);
+            auto sug = expr::suggestNames(req.component, all);
+            return {"There is no Component `" + req.component + "`." + (sug.empty() ? "" : " Did you mean `" + sug[0] + "`?"), {}, true};
+        }
+        std::string pose = args.value("pose").toString().toStdString();
+        if (!pose.empty()) {
+            if (!eval::poseExists(*cur.project, *c, pose)) return {eval::unknownPoseMessage(*cur.project, *c, pose) + ".", {}, true};
+            std::vector<Problem> problems;
+            req.pose = eval::poseValues(*cur.project, *c, pose, problems);
+            for (auto& p : problems)
+                if (p.severity == Severity::Error) return {p.text(), {}, true};
+            req.poseLabel = "`" + pose + "`";
+        }
+        auto r = api::exportMesh(*cur.project, req);
+        return {r.text, {}, !r.ok};
+    }
     return {"Unknown tool `" + tool + "`.", {}, true};
 }
 
@@ -257,6 +288,12 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"undo", desc("undo"), schema({}), false},
         {"redo", desc("redo"), schema({}), false},
         {"save", desc("save"), schema({}), false},
+        {"export_mesh", desc("export_mesh"),
+         schema({{"component", "string", "qualified name of the Component", true},
+                 {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
+                 {"pose", "string", "optional: a pose name; default home", false},
+                 {"tolerance", "number", "optional: tessellation tolerance in mm (default 0.05)", false}}),
+         false},
     };
 }
 

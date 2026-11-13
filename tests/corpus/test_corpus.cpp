@@ -8,6 +8,8 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QTemporaryDir>
+#include <cstring>
 #include <QtTest>
 
 #include <BRepGProp.hxx>
@@ -786,6 +788,49 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         QString comp = QString::fromStdString(io::componentToXml(*ses.revisions().current().project->component("pantilt::Servo")));
         QVERIFY2(comp.contains("Zero is mid travel") && !comp.contains("old note"), comp.toUtf8().constData());
+    }
+
+    // [EXM-1..6] Mesh export: a direct tool. STL one file per part; OBJ one file, named objects, materials.
+    void meshExport() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "pan_tilt.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QTemporaryDir dir;
+        QString obj = dir.filePath("head.obj"), stl = dir.filePath("out/head.stl");
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", obj}, {"pose", "look_left_up"}});
+        QVERIFY2(!r.isError && txt(r).contains("at pose `look_left_up`") && !txt(r).contains("warning"), r.text.c_str());
+        QFile f(obj), m(dir.filePath("head.mtl"));
+        QVERIFY(f.open(QIODevice::ReadOnly) && m.open(QIODevice::ReadOnly));
+        QString o = f.readAll(), mtl = m.readAll();
+        QVERIFY2(o.contains("mtllib head.mtl") && o.contains("\no base/plate\n") && o.contains("usemtl ") &&
+                     !o.contains("field_of_view"),   // a keep-out: construction, left out
+                 qPrintable(o.left(400)));
+        QVERIFY2(mtl.contains("newmtl ") && mtl.contains("\nKd "), qPrintable(mtl));
+        // STL: a file per part, binary, 50 bytes per triangle after the 84-byte header.
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", stl}, {"tolerance", 0.2}});
+        QVERIFY2(!r.isError && txt(r).contains("at pose home"), r.text.c_str());
+        auto stlFiles = QDir(dir.filePath("out")).entryList({"head_*.stl"});
+        QVERIFY2(stlFiles.contains("head_base_plate.stl") && stlFiles.size() >= 5, qPrintable(stlFiles.join(",")));
+        QFile s(dir.filePath("out/head_base_plate.stl"));
+        QVERIFY(s.open(QIODevice::ReadOnly));
+        QByteArray d = s.readAll();
+        uint32_t n = 0;
+        std::memcpy(&n, d.constData() + 80, 4);
+        QVERIFY(n > 0 && d.size() == 84 + 50 * qsizetype(n));
+        // Errors: a wrong extension, an unknown pose; nothing written.
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir.filePath("x.step")}});
+        QVERIFY2(r.isError && txt(r).contains(".stl or .obj"), r.text.c_str());
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", obj}, {"pose", "nope"}});
+        QVERIFY2(r.isError && txt(r).contains("no pose"), r.text.c_str());
+        // [EXM-2] Not fully constrained: written, with a warning naming the free DOF.
+        r = ses.call("edit", {{"script", "create_component(\"Loose\", \"A head not placed yet\");\n"
+                                         "add_instance(\"Loose\", \"head\", \"pantilt::PanTiltHead\", {doc: \"Head\"});\n"
+                                         "return 1;"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("export_mesh", {{"component", "Loose"}, {"file", dir.filePath("loose.obj")}});
+        QVERIFY2(!r.isError && txt(r).contains("warning: `Loose` is not fully constrained (6 design DOF)") &&
+                     txt(r).contains("not placed"),
+                 r.text.c_str());
     }
 
     void buildOrder() {

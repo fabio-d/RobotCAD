@@ -74,6 +74,7 @@ private:
         std::vector<double> shownSolved;
         std::shared_ptr<const Project> exactProject;
         std::map<std::map<std::string, double>, std::vector<double>> exactPoses;
+        std::vector<std::string> contextStack;   // [UI-S2] entered instances, innermost last
     };
     // [UI-R1] Problems and Inspector, computed in the background.
     struct PanesResult {
@@ -97,6 +98,15 @@ private:
     void applyVisibility();
     void showReadMeFirst();
     void showSource();
+    void showMonitor();
+    void exportMesh();
+    void setMode(View3D::Mode m);
+    void enterInstance(const QString& id);
+    void goBack();
+    void goHome();
+    void applyContext(Tab& t);
+    void selectInOutline(const std::string& id);
+    void refreshReferenceMenu();
     void refreshSource();
 
     script::Session* session_;
@@ -119,7 +129,14 @@ private:
     void setBusy(bool on);
     std::unique_ptr<LatestJob<PanesResult>> panesJob_;
     void applyPanes(const PanesResult& r);
-    MonitorWindow* monitor_ = nullptr;
+    MonitorWindow* monitor_ = nullptr;      // a tab, opened from File > MCP Monitor
+    class MaterialPanel* materialPanel_ = nullptr;
+    View3D::Mode mode_ = View3D::Mode::Select;
+    QAction* selectAction_ = nullptr;
+    QAction* measureAction_ = nullptr;
+    QAction* backAction_ = nullptr;
+    QAction* homeAction_ = nullptr;
+    QToolButton* referenceButton_ = nullptr;
     QWidget* sourceWindow_ = nullptr;       // "View > Show source...": the XML of the open Component
     QPlainTextEdit* source_ = nullptr;
     std::vector<std::unique_ptr<Tab>> tabList_;

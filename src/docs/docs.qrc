@@ -27,6 +27,7 @@
     <file>tools/query.md</file>
     <file>tools/redo.md</file>
     <file>tools/save.md</file>
+    <file>tools/export_mesh.md</file>
     <file>tools/undo.md</file>
   </qresource>
 </RCC>

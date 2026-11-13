@@ -159,9 +159,11 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
 Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLabels* labels) {
     Mesh m;
     BRepMesh_IncrementalMesh mesher(shape, opt.linearDeflection, false, opt.angularDeflection, true);
+    int explored = 0;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopoDS_Face& face = TopoDS::Face(ex.Current());
-        const int faceIndex = labels ? labels->faces.FindIndex(face) : 0;
+        ++explored;   // without labels, faces are numbered as explored (the view measures by face)
+        const int faceIndex = labels ? labels->faces.FindIndex(face) : explored;
         TopLoc_Location loc;
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) continue;
@@ -218,6 +220,8 @@ bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
 }
 
 } // namespace
+
+Mesh tessellateShape(const TopoDS_Shape& shape, const BuildOptions& opt) { return tessellate(shape, opt, nullptr); }
 
 namespace {
 

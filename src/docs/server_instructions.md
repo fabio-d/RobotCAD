@@ -83,8 +83,9 @@ bevel, layers (with merges and
 keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 (get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
-(render_view) and measurements. Not yet: closed loops, envelopes and snapshots, import,
-export, git; their functions do not exist yet (get_guide("known_gaps")). Contact between
+(render_view) and measurements, and mesh export (the export_mesh tool: STL or OBJ). Not yet:
+closed loops, envelopes and snapshots, import, STEP and URDF export, git; their functions do not
+exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution
 exists.
 

@@ -81,9 +81,14 @@ add_custom_target(api_lint_check ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/api_lin
 # ---------------------------------------------------------------------------
 # The GUI application. The MCP server lives inside it ([MCP-1]).
 # ---------------------------------------------------------------------------
+# The window's code is a library too, so that tests can drive the views (tests/ui).
 file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
-add_executable(robotcad ${APP_SOURCES})
-target_link_libraries(robotcad PRIVATE robotcad_engine Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+list(FILTER APP_SOURCES EXCLUDE REGEX "/main\\.cpp$")
+add_library(robotcad_ui STATIC ${APP_SOURCES})
+target_link_libraries(robotcad_ui PUBLIC robotcad_engine Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(robotcad_ui PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+add_executable(robotcad src/app/main.cpp)
+target_link_libraries(robotcad PRIVATE robotcad_ui)
 add_dependencies(robotcad api_lint_check)
 
 # ---------------------------------------------------------------------------
@@ -95,6 +100,9 @@ foreach(src ${TEST_SOURCES})
   get_filename_component(name ${src} NAME_WE)
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE robotcad_engine Qt6::Test)
+  if(src MATCHES "/tests/ui/")
+    target_link_libraries(${name} PRIVATE robotcad_ui)
+  endif()
   target_compile_definitions(${name} PRIVATE ROBOTCAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
   # Offscreen windows, but a real display for OpenGL (render_view draws with it).

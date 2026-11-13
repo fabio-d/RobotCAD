@@ -27,7 +27,7 @@ private slots:
         QVERIFY(r["result"].toObject()["instructions"].toString().contains("VOCABULARY"));
         r = wait(srv.handle(req(2, "tools/list")));
         auto tools = r["result"].toObject()["tools"].toArray();
-        QCOMPARE(tools.size(), 8);
+        QCOMPARE(tools.size(), 9);   // ... and export_mesh [EXM-1]
         for (auto t : tools) {
             auto o = t.toObject();
             QVERIFY(!o["description"].toString().isEmpty());
