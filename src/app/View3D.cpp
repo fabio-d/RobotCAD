@@ -4,6 +4,7 @@
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuaternion>
 #include <QPainter>
 #include <QToolTip>
 #include <QWheelEvent>
@@ -111,6 +112,7 @@ View3D::View3D(QWidget* parent) : QOpenGLWidget(parent) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 150);
+    setViewAngles(-45, 30);
 }
 
 View3D::~View3D() {
@@ -176,34 +178,72 @@ void View3D::fitAll() {
     update();
 }
 
+namespace {
+// The camera's orientation from its right, up and back (towards the viewer) directions.
+QQuaternion cameraFrom(const QVector3D& right, const QVector3D& up, const QVector3D& back) {
+    return QQuaternion::fromAxes(right.normalized(), up.normalized(), back.normalized());
+}
+const float kHalfFov = 17.5f;   // degrees: half the vertical field of view (perspective); ortho shows the same height
+} // namespace
+
+// Standard views look at the scene from one side, Z up (top and bottom: Y up, as on a drawing).
 void View3D::setStandardView(const QString& name) {
-    if (name == "front") { yaw_ = 0; pitch_ = 0; }
-    else if (name == "top") { yaw_ = 0; pitch_ = 89.9f; }
-    else if (name == "right") { yaw_ = 90; pitch_ = 0; }
-    else { yaw_ = -45; pitch_ = 30; }
+    const QVector3D X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1);
+    if (name == "front") rot_ = cameraFrom(X, Z, -Y);
+    else if (name == "back") rot_ = cameraFrom(-X, Z, Y);
+    else if (name == "right") rot_ = cameraFrom(Y, Z, X);
+    else if (name == "left") rot_ = cameraFrom(-Y, Z, -X);
+    else if (name == "top") rot_ = cameraFrom(X, Y, Z);
+    else if (name == "bottom") rot_ = cameraFrom(X, -Y, -Z);
+    else return setViewAngles(-45, 30);
+    viewName_ = name;
+    emit viewChanged();
     update();
 }
 
+// Yaw about Z from the front view, pitch above the XY plane.
 void View3D::setViewAngles(float yaw, float pitch) {
-    yaw_ = yaw;
-    pitch_ = std::clamp(pitch, -89.9f, 89.9f);
+    float y = qDegreesToRadians(yaw), p = qDegreesToRadians(std::clamp(pitch, -89.9f, 89.9f));
+    QVector3D back(std::sin(y) * std::cos(p), -std::cos(y) * std::cos(p), std::sin(p));
+    QVector3D right = QVector3D::crossProduct(QVector3D(0, 0, 1), back).normalized();
+    rot_ = cameraFrom(right, QVector3D::crossProduct(back, right), back);
+    viewName_ = yaw == -45 && pitch == 30 ? "iso" : "";
+    emit viewChanged();
     update();
 }
+
+void View3D::setOrtho(bool on) {
+    ortho_ = on;
+    emit viewChanged();
+    update();
+}
+
+QVector3D View3D::cameraRight() const { return rot_.rotatedVector(QVector3D(1, 0, 0)); }
+QVector3D View3D::cameraUp() const { return rot_.rotatedVector(QVector3D(0, 1, 0)); }
+QVector3D View3D::cameraBack() const { return rot_.rotatedVector(QVector3D(0, 0, 1)); }
 
 QMatrix4x4 View3D::viewMatrix() const {
-    // Z is up. yaw about Z, pitch above the XY plane; front view looks along +Y.
-    float y = qDegreesToRadians(yaw_), p = qDegreesToRadians(pitch_);
-    QVector3D dir(std::sin(y) * std::cos(p), -std::cos(y) * std::cos(p), std::sin(p));
     QMatrix4x4 m;
-    m.lookAt(target_ + dir * distance_, target_, QVector3D(0, 0, 1));
+    m.lookAt(target_ + cameraBack() * distance_, target_, cameraUp());
     return m;
 }
 
 QMatrix4x4 View3D::projMatrix() const {
     QMatrix4x4 m;
     float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
-    m.perspective(35.0f, aspect, distance_ * 0.01f, distance_ * 100.0f);
+    if (ortho_) {
+        // The same height at the target as the perspective view shows, so switching keeps the size.
+        float h = distance_ * std::tan(qDegreesToRadians(kHalfFov));
+        m.ortho(-h * aspect, h * aspect, -h, h, -distance_ * 100.0f, distance_ * 100.0f);
+    } else {
+        m.perspective(2 * kHalfFov, aspect, distance_ * 0.01f, distance_ * 100.0f);
+    }
     return m;
+}
+
+// World size of one pixel at the target's depth.
+float View3D::pixelSize() const {
+    return 2 * distance_ * std::tan(qDegreesToRadians(kHalfFov)) / std::max(1, height());
 }
 
 void View3D::initializeGL() {
@@ -1067,8 +1107,11 @@ void View3D::mousePressEvent(QMouseEvent* e) {
     lastPos_ = e->pos();
     pressPos_ = e->pos();
     pressMoved_ = false;
-    // Like grabbing a ball: dragging its lower half sideways turns it the other way.
-    orbitSign_ = e->pos().y() > height() / 2 ? -1.0f : 1.0f;
+    // Orbit about what is under the cursor (else the view's centre): the point stays put on screen.
+    pivot_ = target_;
+    if (e->button() == Qt::LeftButton)
+        for (auto& c : candidates(e->pos()))
+            if (c.kind == PickItem::Face) { pivot_ = c.hit; break; }
 }
 
 void View3D::mouseReleaseEvent(QMouseEvent* e) {
@@ -1095,14 +1138,24 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
     if (e->buttons() && (e->pos() - pressPos_).manhattanLength() > 3) pressMoved_ = true;
     if ((e->buttons() & Qt::LeftButton) && !pressMoved_) return;   // maybe a click
     if (e->buttons() & Qt::LeftButton) {
-        yaw_ += d.x() * 0.4f * orbitSign_;
-        pitch_ = std::clamp(pitch_ + d.y() * 0.4f, -89.9f, 89.9f);
+        // [UI-V8] Orbit about the screen's axes (a trackball): no poles, no gimbal lock; sideways
+        // turns about the screen's vertical, up and down about its horizontal. Shift: turntable
+        // (sideways about the world Z axis, which keeps Z upright on screen).
+        const bool turntable = e->modifiers() & Qt::ShiftModifier;
+        QVector3D yawAxis = turntable ? QVector3D(0, 0, 1) : cameraUp();
+        QQuaternion r = QQuaternion::fromAxisAndAngle(yawAxis, -d.x() * 0.4f) *
+                        QQuaternion::fromAxisAndAngle(cameraRight(), -d.y() * 0.4f);
+        rot_ = (r * rot_).normalized();
+        target_ = pivot_ + r.rotatedVector(target_ - pivot_);
+        if (!viewName_.isEmpty()) {
+            viewName_.clear();
+            emit viewChanged();
+        }
         update();
     } else if (e->buttons() & (Qt::MiddleButton | Qt::RightButton)) {
-        QMatrix4x4 v = viewMatrix();
-        QVector3D right(v(0, 0), v(0, 1), v(0, 2)), up(v(1, 0), v(1, 1), v(1, 2));
-        float k = distance_ * 0.0015f;
-        target_ -= right * d.x() * k - up * d.y() * k;
+        // Pan: the scene follows the cursor exactly at the target's depth.
+        float k = pixelSize();
+        target_ -= cameraRight() * d.x() * k - cameraUp() * d.y() * k;
         update();
     } else {
         updateHover(e->pos());
@@ -1121,9 +1174,16 @@ void View3D::keyReleaseEvent(QKeyEvent* e) {
     QOpenGLWidget::keyReleaseEvent(e);
 }
 
+// Zoom toward the cursor: the point under it (at the target's depth) stays put.
 void View3D::wheelEvent(QWheelEvent* e) {
-    distance_ *= std::pow(0.999f, float(e->angleDelta().y()));
-    distance_ = std::clamp(distance_, 0.1f, 1e6f);
+    float f = std::pow(0.999f, float(e->angleDelta().y()));
+    float nd = std::clamp(distance_ * f, 0.1f, 1e6f);
+    f = nd / distance_;
+    QPointF p = e->position();
+    float k = pixelSize();
+    QVector3D under = target_ + cameraRight() * float(p.x() - width() / 2.0) * k - cameraUp() * float(p.y() - height() / 2.0) * k;
+    target_ = under + (target_ - under) * f;
+    distance_ = nd;
     update();
 }
 

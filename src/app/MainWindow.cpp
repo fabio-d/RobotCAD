@@ -1,5 +1,6 @@
 #include "app/MainWindow.h"
 
+#include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
 #include "app/Scene.h"
 #include "api/Export.h"
@@ -223,15 +224,38 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* view = menuBar()->addMenu("&View");
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
-    view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
-    for (auto [name, key] : {std::pair{"Isometric", "1"}, {"Front", "2"}, {"Top", "3"}, {"Right", "4"}})
-        view->addAction(name, QKeySequence(key), this, [this, n = QString(name).toLower()] {
-            if (auto* t = currentTab()) t->view->setStandardView(n == "isometric" ? "iso" : n);
+    auto* fitAct = view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
+    fitAct->setToolTip("Fit everything in the view (F)");
+    // [UI-V9] Standard views; the one shown is checked (none after orbiting).
+    auto* viewGroup = new QActionGroup(this);
+    viewGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    for (auto [name, key, label] : {std::tuple{"iso", "1", "Iso"}, {"front", "2", "Front"}, {"back", "Ctrl+2", "Back"},
+                                   {"left", "Ctrl+4", "Left"}, {"right", "4", "Right"}, {"top", "3", "Top"},
+                                   {"bottom", "Ctrl+3", "Bottom"}}) {
+        QString n = name;
+        auto* a = view->addAction(QString(label) + (n == "iso" ? "metric" : ""), QKeySequence(key), this, [this, n] {
+            if (auto* t = currentTab()) t->view->setStandardView(n);
         });
+        a->setIconText(label);
+        a->setToolTip(QString("%1 view (%2)").arg(label, key));
+        a->setCheckable(true);
+        viewGroup->addAction(a);
+        viewActions_[n] = a;
+    }
+    view->addSeparator();
+    orthoAction_ = view->addAction("&Orthographic", QKeySequence("5"));
+    orthoAction_->setCheckable(true);
+    orthoAction_->setIconText("Ortho");
+    orthoAction_->setToolTip("Orthographic projection instead of perspective (5)");
+    connect(orthoAction_, &QAction::toggled, this, [this](bool on) {
+        ortho_ = on;
+        for (auto& t : tabList_) t->view->setOrtho(on);
+    });
     view->addSeparator();
     // [UI-X1] X-ray: view state for every tab.
     auto* xray = xrayAction_ = view->addAction("&X-ray", QKeySequence("X"));
     xray->setCheckable(true);
+    xray->setToolTip("X-ray: every body translucent (X)");
     connect(xray, &QAction::toggled, this, [this](bool on) {
         xray_ = on;
         for (auto& t : tabList_) t->view->setXRay(on);
@@ -254,14 +278,37 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     backAction_->setToolTip("Back out of the entered instance (Alt+Left)");
     homeAction_ = view->addAction(style()->standardIcon(QStyle::SP_DirHomeIcon), "&Home (top level)", QKeySequence("Alt+Home"), this, &MainWindow::goHome);
     homeAction_->setToolTip("Back to the whole Component (Alt+Home)");
+    backAction_->setIconText(QString::fromUtf8("\u25C0 Back"));
+    homeAction_->setIconText(QString::fromUtf8("\u2302 Home"));
     auto* help = menuBar()->addMenu("&Help");
+    help->addAction("&Documentation", QKeySequence::HelpContents, this, [this] {
+        if (!help_) help_ = new HelpWindow(this);
+        help_->show();
+        help_->raise();
+        help_->activateWindow();
+    });
     help->addAction("Read me first", this, &MainWindow::showReadMeFirst);
+    help->addSeparator();
+    help->addAction("&About RobotCAD", this, [this] {
+        QMessageBox::about(this, "About RobotCAD",
+                           QString("<h3>RobotCAD %1</h3><p>Parametric CAD for robots, designed by an AI model through MCP "
+                                   "and inspected here.</p><p>MCP server: <tt>%2</tt><br>Built with Qt %3 and Open CASCADE.</p>")
+                               .arg(QApplication::applicationVersion().isEmpty() ? "0.1.0" : QApplication::applicationVersion(),
+                                    server_ ? server_->url() : QString("not running"), QT_VERSION_STR));
+    });
+    help->addAction("About &Qt", qApp, &QApplication::aboutQt);
     auto* tb = addToolBar("Main");
     tb->setObjectName("main_toolbar");
     tb->addAction(saveAct);
-    tb->addSeparator();
-    tb->addAction(selectAction_);
-    tb->addAction(measureAction_);
+    // [UI-V9] The view's state as buttons: mode, X-ray, projection, standard views.
+    auto* vb = addToolBar("View");
+    vb->setObjectName("view_toolbar");
+    vb->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    vb->addAction(selectAction_);
+    vb->addAction(measureAction_);
+    selectAction_->setIconText("Select");
+    measureAction_->setIconText("Measure");
+    xrayAction_->setIconText("X-ray");
     referenceButton_ = new QToolButton;
     referenceButton_->setPopupMode(QToolButton::InstantPopup);
     referenceButton_->setText("Axes: world");
@@ -269,10 +316,17 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     referenceButton_->setMenu(new QMenu(referenceButton_));
     connect(referenceButton_->menu(), &QMenu::aboutToShow, this, &MainWindow::refreshReferenceMenu);
     referenceButton_->setEnabled(false);
-    tb->addWidget(referenceButton_);
-    tb->addSeparator();
-    tb->addAction(backAction_);
-    tb->addAction(homeAction_);
+    vb->addWidget(referenceButton_);
+    vb->addSeparator();
+    vb->addAction(backAction_);
+    vb->addAction(homeAction_);
+    vb->addSeparator();
+    vb->addAction(xrayAction_);
+    vb->addAction(orthoAction_);
+    vb->addSeparator();
+    vb->addAction(fitAct);
+    vb->addWidget(new QLabel(" View: "));
+    for (const char* n : {"iso", "front", "back", "left", "right", "top", "bottom"}) vb->addAction(viewActions_[n]);
     backAction_->setEnabled(false);
     homeAction_->setEnabled(false);
 
@@ -422,6 +476,8 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
         statusBar()->showMessage(t.section('\n', 0, 0));
     });
     tab->view->setMode(mode_);
+    tab->view->setOrtho(ortho_);
+    connect(tab->view, &View3D::viewChanged, this, &MainWindow::refreshViewButtons);
     connect(tab->view, &View3D::selected, this, [this](const QString& id) { selectInOutline(id.toStdString()); });
     connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
     connect(tab->view, &View3D::measured, this, [this](const QString& t) {
@@ -514,6 +570,7 @@ void MainWindow::onTabChanged() {
         homeAction_->setEnabled(false);
     }
     referenceButton_->setEnabled(currentTab() && mode_ == View3D::Mode::Measure);
+    refreshViewButtons();
     refreshOutline();
     refreshProblems();
     refreshInspector();
@@ -1179,6 +1236,12 @@ void MainWindow::showReadMeFirst() {
 } // namespace rc::app
 
 namespace rc::app {
+
+void MainWindow::refreshViewButtons() {
+    Tab* t = currentTab();
+    QString name = t ? t->view->viewName() : QString();
+    for (auto& [n, a] : viewActions_) a->setChecked(n == name);
+}
 
 void MainWindow::showMonitor() {
     if (tabs_->indexOf(monitor_) < 0) tabs_->addTab(monitor_, "MCP Monitor");

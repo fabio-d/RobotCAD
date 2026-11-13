@@ -12,6 +12,7 @@
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLWidget>
+#include <QQuaternion>
 #include <QVector3D>
 #include <memory>
 #include <set>
@@ -85,7 +86,16 @@ public:
     bool isHidden(const std::string& id) const;
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
-    void setStandardView(const QString& name);   // iso, front, top, right
+    void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
+    QString viewName() const { return viewName_; }   // "" after orbiting
+    void setOrtho(bool on);
+    bool ortho() const { return ortho_; }
+    QVector3D cameraRight() const;
+    QVector3D cameraUp() const;
+    QVector3D cameraBack() const;               // towards the viewer
+    const QVector3D& target() const { return target_; }
+    float distance() const { return distance_; }
+    float pixelSize() const;                     // world size of a pixel at the target's depth
     void setViewAngles(float yaw, float pitch);
     // X-ray: every body translucent (weighted blended order-independent
     // transparency), edges kept; a hovered item is drawn last, opaque, in red.
@@ -117,6 +127,7 @@ signals:
     void selected(const QString& id);         // select mode: a click ("" = nothing there)
     void enterRequested(const QString& id);   // select mode: a double click on something
     void measured(const QString& text);       // measure mode: the result changed ("" = cleared)
+    void viewChanged();                       // the standard view or the projection changed
 
 protected:
     void initializeGL() override;
@@ -171,11 +182,14 @@ private:
 
     // Camera: orbit around a target.
     QVector3D target_{0, 0, 0};
-    float distance_ = 200, yaw_ = -45, pitch_ = 30;
+    float distance_ = 200;
+    QQuaternion rot_;   // camera orientation (set to the iso view on construction)
+    QVector3D pivot_;
+    bool ortho_ = false;
+    QString viewName_ = "iso";
     QPoint lastPos_;
     std::string hoverId_;
     QString hoverText_;
-    float orbitSign_ = 1.0f;
     bool isHighlighted(const std::string& id) const;
 
     Mode mode_ = Mode::Select;

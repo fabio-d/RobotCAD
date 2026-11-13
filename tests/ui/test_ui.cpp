@@ -1,4 +1,5 @@
 // The window's views without showing them: picking, measuring, entering instances, previews.
+#include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
 #include "app/Scene.h"
 #include "script/Session.h"
@@ -116,6 +117,69 @@ private slots:
         v.setContext("");
         v.clickAt(at(v, {35, 5, 4}), false);
         QCOMPARE(sel.last().at(0).toString(), QString("layer:base"));
+    }
+
+    // [UI-V8] Orbiting turns about the point under the cursor (it stays put on screen) and goes over
+    // the top without stopping; the wheel zooms toward the cursor; ortho keeps the size at the target.
+    void navigation() {
+        View3D v;
+        v.resize(800, 600);
+        Scene s;
+        s.bodies.push_back(box("layer:block", 0, 0, 0, 40, 30, 20));
+        v.setScene(s, false);
+        v.setStandardView("front");
+        QCOMPARE(v.viewName(), QString("front"));
+        QVERIFY((v.cameraBack() - QVector3D(0, -1, 0)).length() < 1e-5f && (v.cameraUp() - QVector3D(0, 0, 1)).length() < 1e-5f);
+        const QVector3D w(30, 0, 15);   // on the front face
+        QPoint p = at(v, w);
+        auto mouse = [&](QEvent::Type t, QPoint pos, Qt::MouseButtons b, Qt::KeyboardModifiers m = {}) {
+            QMouseEvent e(t, QPointF(pos), v.mapToGlobal(QPointF(pos)), t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, b, m);
+            QCoreApplication::sendEvent(&v, &e);
+        };
+        mouse(QEvent::MouseButtonPress, p, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i) mouse(QEvent::MouseMove, p + QPoint(5 * i, 3 * i), Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, p + QPoint(50, 30), Qt::NoButton);
+        QVERIFY2(QLineF(v.toScreen(w), QPointF(p)).length() < 1.0, qPrintable(QString("%1 %2").arg(v.toScreen(w).x()).arg(v.toScreen(w).y())));
+        QCOMPARE(v.viewName(), QString());
+        // Straight up over the top: 300 px = 120 degrees, no clamp at the pole.
+        v.setStandardView("front");
+        mouse(QEvent::MouseButtonPress, QPoint(5, 5), Qt::LeftButton);   // empty space: about the centre
+        for (int i = 1; i <= 30; ++i) mouse(QEvent::MouseMove, QPoint(5, 5 + 10 * i), Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, QPoint(5, 305), Qt::NoButton);
+        QVERIFY2(v.cameraUp().z() < -0.4f && v.cameraBack().z() > 0.8f,
+                 qPrintable(QString("up z %1 back z %2").arg(v.cameraUp().z()).arg(v.cameraBack().z())));
+        // Zoom toward the cursor: the point under it at the target's depth stays put.
+        v.setStandardView("front");
+        v.fitAll();
+        QVector3D t = v.target();
+        QPoint c(600, 200);
+        QVector3D under = t + v.cameraRight() * float(c.x() - 400) * v.pixelSize() - v.cameraUp() * float(c.y() - 300) * v.pixelSize();
+        QWheelEvent we(QPointF(c), v.mapToGlobal(QPointF(c)), QPoint(), QPoint(0, 240), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&v, &we);
+        QVERIFY(v.distance() < 200);
+        QVERIFY2(QLineF(v.toScreen(under), QPointF(c)).length() < 1.0, "zoom moved the point under the cursor");
+        // Ortho: the same size at the target; measuring still works.
+        QPointF before = v.toScreen(t + v.cameraRight() * 10);
+        v.setOrtho(true);
+        QVERIFY(QLineF(v.toScreen(t + v.cameraRight() * 10), before).length() < 1.0);
+        v.setMode(View3D::Mode::Measure);
+        v.setStandardView("top");
+        v.clickAt(at(v, {0, 0, 20}), false);
+        v.clickAt(at(v, {40, 30, 20}), false);
+        QVERIFY2(v.measurement().text.contains("distance 50.000 mm"), qPrintable(v.measurement().text));
+    }
+
+    // [UI-H1] The documentation browser: every guide, search, links between guides.
+    void help() {
+        HelpWindow h;
+        QVERIFY(h.currentText().contains("VOCABULARY"));
+        QVERIFY(h.visibleTopics().contains("joints") && h.visibleTopics().contains("reference"));
+        h.showTopic("joints");
+        QVERIFY(h.currentText().startsWith("joints"));
+        auto* search = h.findChild<QLineEdit*>();
+        search->setText("loft taper");
+        QStringList v = h.visibleTopics();
+        QVERIFY2(v.contains("sketches") && !v.contains("joints"), qPrintable(v.join(",")));
     }
 
     // [UI-MAT1] The preview: four shapes in the material's colour; properties and use.

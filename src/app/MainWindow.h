@@ -137,6 +137,11 @@ private:
     QAction* backAction_ = nullptr;
     QAction* homeAction_ = nullptr;
     QToolButton* referenceButton_ = nullptr;
+    QAction* orthoAction_ = nullptr;
+    bool ortho_ = false;
+    std::map<QString, QAction*> viewActions_;   // standard views, checked while the view is one
+    void refreshViewButtons();
+    class HelpWindow* help_ = nullptr;
     QWidget* sourceWindow_ = nullptr;       // "View > Show source...": the XML of the open Component
     QPlainTextEdit* source_ = nullptr;
     std::vector<std::unique_ptr<Tab>> tabList_;
