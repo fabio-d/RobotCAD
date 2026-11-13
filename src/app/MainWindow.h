@@ -29,6 +29,8 @@ public:
 
 public slots:
     void openComponent(const QString& qn, int pinnedRevision = 0);
+    void setXRay(bool on);
+    void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
 
 private slots:
     void onRevisionChanged();
@@ -81,6 +83,8 @@ private:
     std::vector<std::unique_ptr<Tab>> tabList_;
     std::vector<Problem> tabProblems_;
     bool updatingOutline_ = false;
+    bool xray_ = false;
+    QAction* xrayAction_ = nullptr;
 };
 
 } // namespace rc::app

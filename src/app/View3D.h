@@ -7,6 +7,7 @@
 
 #include <QMatrix4x4>
 #include <QOpenGLBuffer>
+#include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
@@ -61,6 +62,10 @@ public:
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
     void setStandardView(const QString& name);   // iso, front, top, right
+    // X-ray: every body translucent (weighted blended order-independent
+    // transparency), edges kept; a hovered item is drawn last, opaque, in red.
+    void setXRay(bool on);
+    bool xRay() const { return xray_; }
 
 signals:
     void hovered(const QString& text);
@@ -72,6 +77,8 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
+    void keyPressEvent(QKeyEvent* e) override;
+    void keyReleaseEvent(QKeyEvent* e) override;
     bool event(QEvent* e) override;
 
 private:
@@ -90,12 +97,19 @@ private:
     QMatrix4x4 projMatrix() const;
     std::string pick(const QPoint& p, QString* text) const;
     void drawLines(const std::vector<QVector3D>& pts, const QColor& c, GLenum mode, float width);
+    void drawBodiesXRay(const QMatrix4x4& mvp, const QMatrix4x4& view);
+    bool ensureOitTargets();
+    void blendOver();
 
     Scene scene_;
     std::set<std::string> hidden_, highlighted_, hiddenKinds_;
     bool dirty_ = true;
     std::vector<GpuMesh> gpu_;
-    QOpenGLShaderProgram shaded_, flat_;
+    QOpenGLShaderProgram shaded_, flat_, oit_, composite_;
+    std::unique_ptr<QOpenGLFramebufferObject> accum_, reveal_;   // WBOIT targets
+    std::unique_ptr<QOpenGLVertexArrayObject> quadVao_;
+    bool oitReady_ = false;
+    bool xray_ = false;
     std::unique_ptr<QOpenGLVertexArrayObject> lineVao_;
     QOpenGLBuffer lineVbo_{QOpenGLBuffer::VertexBuffer};
     bool glReady_ = false;

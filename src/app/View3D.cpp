@@ -1,6 +1,8 @@
 #include "app/View3D.h"
 
+#include <QGuiApplication>
 #include <QHelpEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QToolTip>
 #include <QWheelEvent>
@@ -43,6 +45,48 @@ uniform vec4 colour;
 out vec4 fragColour;
 void main() { fragColour = colour; })";
 
+// [UI-X1] Weighted blended order-independent transparency (McGuire and Bavoil 2013).
+// Pass 0 accumulates premultiplied colour * weight (blend ONE, ONE); pass 1
+// multiplies the revealage by (1 - alpha) (blend ZERO, ONE_MINUS_SRC_COLOR).
+// GL 3.3 has no per-target blend functions, so the two go to two targets in two passes.
+const char* kOitFs = R"(#version 330 core
+in vec3 vNormal;
+uniform vec4 colour;
+uniform int pass;
+out vec4 fragColour;
+void main() {
+    // A zero normal (degenerate triangle) would put NaN into the sums and spoil the pixel.
+    vec3 n = dot(vNormal, vNormal) > 1e-12 ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+    if (!gl_FrontFacing) n = -n;
+    float light = 0.35 + 0.65 * max(dot(n, vec3(0.0, 0.0, 1.0)), 0.0);
+    float a = colour.a;
+    float z = gl_FragCoord.z;
+    float w = a * clamp(3e3 * pow(1.0 - z, 3.0), 1e-2, 3e3);
+    if (pass == 0) fragColour = vec4(colour.rgb * light * a, a) * w;
+    else fragColour = vec4(a);
+})";
+
+const char* kQuadVs = R"(#version 330 core
+out vec2 uv;
+void main() {
+    vec2 p = vec2((gl_VertexID & 1) * 2.0 - 1.0, (gl_VertexID >> 1) * 2.0 - 1.0);
+    uv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+
+const char* kCompositeFs = R"(#version 330 core
+in vec2 uv;
+uniform sampler2D accum;
+uniform sampler2D reveal;
+out vec4 fragColour;
+void main() {
+    vec4 s = texture(accum, uv);
+    float r = texture(reveal, uv).r;
+    if (r >= 0.9999) discard;
+    vec3 avg = clamp(s.rgb / max(s.a, 1e-5), 0.0, 1.0);
+    fragColour = vec4(avg, 1.0 - r);
+})";
+
 bool rayTriangle(const QVector3D& o, const QVector3D& d, const QVector3D& a, const QVector3D& b, const QVector3D& c, float& t) {
     QVector3D e1 = b - a, e2 = c - a;
     QVector3D p = QVector3D::crossProduct(d, e2);
@@ -63,12 +107,15 @@ bool rayTriangle(const QVector3D& o, const QVector3D& d, const QVector3D& a, con
 
 View3D::View3D(QWidget* parent) : QOpenGLWidget(parent) {
     setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 150);
 }
 
 View3D::~View3D() {
     makeCurrent();
     freeGpu();
+    accum_.reset();
+    reveal_.reset();
     doneCurrent();
 }
 
@@ -157,15 +204,124 @@ void View3D::initializeGL() {
                shaded_.addShaderFromSourceCode(QOpenGLShader::Fragment, kShadedFs) && shaded_.link() &&
                flat_.addShaderFromSourceCode(QOpenGLShader::Vertex, kFlatVs) &&
                flat_.addShaderFromSourceCode(QOpenGLShader::Fragment, kFlatFs) && flat_.link();
+    oitReady_ = glReady_ && oit_.addShaderFromSourceCode(QOpenGLShader::Vertex, kShadedVs) &&
+                oit_.addShaderFromSourceCode(QOpenGLShader::Fragment, kOitFs) && oit_.link() &&
+                composite_.addShaderFromSourceCode(QOpenGLShader::Vertex, kQuadVs) &&
+                composite_.addShaderFromSourceCode(QOpenGLShader::Fragment, kCompositeFs) && composite_.link();
+    quadVao_ = std::make_unique<QOpenGLVertexArrayObject>();
+    quadVao_->create();
     lineVao_ = std::make_unique<QOpenGLVertexArrayObject>();
     lineVao_->create();
     lineVbo_.create();
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    blendOver();
 }
 
+// Ordinary "over" blending that leaves the destination alpha at 1: the widget's
+// image is composed into the window as premultiplied, and an alpha below 1 there
+// turns translucent pixels into saturated colour fringes.
+void View3D::blendOver() { glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE); }
+
 void View3D::resizeGL(int, int) {}
+
+void View3D::setXRay(bool on) {
+    xray_ = on;
+    update();
+}
+
+bool View3D::ensureOitTargets() {
+    if (!oitReady_) return false;
+    const qreal dpr = devicePixelRatioF();
+    QSize size(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)));
+    if (!accum_ || accum_->size() != size) {
+        QOpenGLFramebufferObjectFormat f;
+        f.setAttachment(QOpenGLFramebufferObject::NoAttachment);
+        f.setInternalTextureFormat(GL_RGBA16F);
+        accum_ = std::make_unique<QOpenGLFramebufferObject>(size, f);
+        reveal_ = std::make_unique<QOpenGLFramebufferObject>(size, f);
+    }
+    return accum_->isValid() && reveal_->isValid();
+}
+
+void View3D::drawBodiesXRay(const QMatrix4x4& mvp, const QMatrix4x4& view) {
+    // What is hovered (in the view or in the outline) stands out: everything else fades.
+    auto hoveredBody = [&](const SceneBody& b) { return hoverId_ == b.id || isHighlighted(b.id); };
+    bool anyHover = !hoverId_.empty() || !highlighted_.empty();
+    const bool isolate = anyHover && (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier);
+    auto visible = [&](const SceneBody& b) { return !isHidden(b.id) && !hiddenKinds_.count(b.kind); };
+    if (ensureOitTargets()) {
+        const GLuint screen = defaultFramebufferObject();
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        for (int pass = 0; pass < 2; ++pass) {
+            QOpenGLFramebufferObject* target = pass == 0 ? accum_.get() : reveal_.get();
+            target->bind();
+            glViewport(0, 0, target->width(), target->height());
+            if (pass == 0) glClearColor(0, 0, 0, 0);
+            else glClearColor(1, 1, 1, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            if (pass == 0) glBlendFunc(GL_ONE, GL_ONE);
+            else glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
+            oit_.bind();
+            oit_.setUniformValue("mvp", mvp);
+            oit_.setUniformValue("view", view);
+            oit_.setUniformValue("pass", pass);
+            for (size_t i = 0; i < scene_.bodies.size(); ++i) {
+                auto& b = scene_.bodies[i];
+                if (!visible(b) || hoveredBody(b)) continue;
+                float a = b.construction ? 0.12f : 0.25f;
+                if (anyHover) a = isolate ? 0.0f : b.construction ? 0.05f : 0.10f;
+                if (a <= 0) continue;
+                QColor c = b.colour;
+                c.setAlphaF(a);
+                oit_.setUniformValue("colour", c);
+                gpu_[i].vao->bind();
+                glDrawElements(GL_TRIANGLES, gpu_[i].count, GL_UNSIGNED_INT, nullptr);
+                gpu_[i].vao->release();
+            }
+            oit_.release();
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, screen);
+        const qreal dpr = devicePixelRatioF();
+        glViewport(0, 0, int(width() * dpr), int(height() * dpr));
+        blendOver();
+        composite_.bind();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, accum_->texture());
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, reveal_->texture());
+        composite_.setUniformValue("accum", 0);
+        composite_.setUniformValue("reveal", 1);
+        quadVao_->bind();
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        quadVao_->release();
+        glActiveTexture(GL_TEXTURE0);
+        composite_.release();
+        glDepthMask(GL_TRUE);
+        glEnable(GL_DEPTH_TEST);
+    }
+    // The hovered bodies last, opaque and red, over everything: a fresh depth buffer
+    // keeps their own faces in order while nothing else can cover them.
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_POLYGON_OFFSET_FILL);   // its own edges stay in front of its faces
+    glPolygonOffset(1, 1);
+    shaded_.bind();
+    shaded_.setUniformValue("mvp", mvp);
+    shaded_.setUniformValue("view", view);
+    for (size_t i = 0; i < scene_.bodies.size(); ++i) {
+        auto& b = scene_.bodies[i];
+        if (!visible(b) || !hoveredBody(b)) continue;
+        shaded_.setUniformValue("colour", QColor("#E04040"));
+        gpu_[i].vao->bind();
+        glDrawElements(GL_TRIANGLES, gpu_[i].count, GL_UNSIGNED_INT, nullptr);
+        gpu_[i].vao->release();
+    }
+    shaded_.release();
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    // The depth buffer now holds only the hovered bodies: edges, curves and anchors
+    // show everywhere except behind them.
+}
 
 void View3D::freeGpu() {
     for (auto& g : gpu_) {
@@ -243,7 +399,8 @@ void View3D::paintGL() {
     QMatrix4x4 view = viewMatrix(), mvp = projMatrix() * view;
 
     // Opaque bodies first, then construction bodies translucent.
-    for (int pass = 0; pass < 2; ++pass) {
+    if (xray_) drawBodiesXRay(mvp, view);
+    else for (int pass = 0; pass < 2; ++pass) {
         shaded_.bind();
         shaded_.setUniformValue("mvp", mvp);
         shaded_.setUniformValue("view", view);
@@ -272,7 +429,13 @@ void View3D::paintGL() {
     flat_.setUniformValue("mvp", mvp);
     for (size_t i = 0; i < scene_.bodies.size(); ++i) {
         if (isHidden(scene_.bodies[i].id) || hiddenKinds_.count(scene_.bodies[i].kind)) continue;
-        flat_.setUniformValue("colour", QColor(30, 30, 30));
+        QColor edge(30, 30, 30);
+        if (xray_) {
+            const bool hov = hoverId_ == scene_.bodies[i].id || isHighlighted(scene_.bodies[i].id);
+            const bool anyHover = !hoverId_.empty() || !highlighted_.empty();
+            edge.setAlphaF(hov ? 1.0f : anyHover ? 0.15f : scene_.bodies[i].construction ? 0.3f : 0.6f);
+        }
+        flat_.setUniformValue("colour", edge);
         glLineWidth(1.0f);
         gpu_[i].edgeVao->bind();
         for (auto [first, count] : gpu_[i].edgeRanges) glDrawArrays(GL_LINE_STRIP, first, count);
@@ -395,6 +558,17 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
             if (redraw) update();
         }
     }
+}
+
+// Alt isolates the hovered item in X-ray: redraw when it changes.
+void View3D::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Alt && xray_) update();
+    QOpenGLWidget::keyPressEvent(e);
+}
+
+void View3D::keyReleaseEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Alt && xray_) update();
+    QOpenGLWidget::keyReleaseEvent(e);
 }
 
 void View3D::wheelEvent(QWheelEvent* e) {

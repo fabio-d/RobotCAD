@@ -40,6 +40,11 @@ int main(int argc, char** argv) {
     parser.addOption(shotOpt);
     QCommandLineOption openOpt("open", "Open this Component in a view at start.", "component");
     parser.addOption(openOpt);
+    QCommandLineOption xrayOpt("xray", "Start with X-ray on (View > X-ray).");
+    parser.addOption(xrayOpt);
+    QCommandLineOption hlOpt("highlight", "Highlight this item id in the opened view, as hovering its outline row does "
+                                          "(for checking the UI, e.g. \"layer:shell\").", "id");
+    parser.addOption(hlOpt);
     parser.process(app);
 
     QString dir = parser.positionalArguments().value(0, QDir::currentPath());
@@ -62,6 +67,8 @@ int main(int argc, char** argv) {
     rc::app::MainWindow window(&session, &server);
     window.show();
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
+    if (parser.isSet(xrayOpt)) window.setXRay(true);
+    if (parser.isSet(hlOpt)) window.highlightInView(parser.value(hlOpt).toStdString());
     if (parser.isSet(shotOpt)) {
         QString file = parser.value(shotOpt);
         QTimer::singleShot(2500, &window, [&window, file] {

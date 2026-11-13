@@ -188,6 +188,14 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         view->addAction(name, QKeySequence(key), this, [this, n = QString(name).toLower()] {
             if (auto* t = currentTab()) t->view->setStandardView(n == "isometric" ? "iso" : n);
         });
+    view->addSeparator();
+    // [UI-X1] X-ray: view state for every tab.
+    auto* xray = xrayAction_ = view->addAction("&X-ray", QKeySequence("X"));
+    xray->setCheckable(true);
+    connect(xray, &QAction::toggled, this, [this](bool on) {
+        xray_ = on;
+        for (auto& t : tabList_) t->view->setXRay(on);
+    });
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("Read me first", this, &MainWindow::showReadMeFirst);
     auto* tb = addToolBar("Main");
@@ -286,6 +294,7 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     tab->component = qn.toStdString();
     tab->pinnedRevision = pinnedRevision;
     tab->view = new View3D;
+    tab->view->setXRay(xray_);
     tab->page = tab->view;
     connect(tab->view, &View3D::hovered, this, [this](const QString& t) {
         statusBar()->showMessage(t.section('\n', 0, 0));
@@ -700,6 +709,12 @@ void MainWindow::refreshProblems() {
         }
     } catch (const Rejection&) {
     }
+}
+
+void MainWindow::setXRay(bool on) { xrayAction_->setChecked(on); }
+
+void MainWindow::highlightInView(const std::string& id) {
+    if (Tab* t = currentTab()) t->view->setHighlighted({id});
 }
 
 void MainWindow::onProblemClicked(QTreeWidgetItem* item) {
