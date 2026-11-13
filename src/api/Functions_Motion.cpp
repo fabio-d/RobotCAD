@@ -219,10 +219,10 @@ std::string poseCacheMode() {
 }
 } // namespace
 
-std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose) {
-    const Component& c = ctx.component(comp);
-    auto target = targetPose(ctx, comp, pose);
-    auto cs = std::make_unique<eval::ComponentSystem>(ctx.project, c, ctx.project.resolvedFor(comp));
+std::unique_ptr<eval::ComponentSystem> systemAtTarget(const Project& project, const std::string& comp,
+                                                      const std::map<std::string, double>& target, double* residual) {
+    const Component& c = *project.component(comp);
+    auto cs = std::make_unique<eval::ComponentSystem>(project, c, project.resolvedFor(comp));
     const std::string mode = poseCacheMode();
     std::optional<std::tuple<std::uint64_t, std::uint64_t, std::map<std::string, double>>> key;
     std::optional<std::vector<double>> hit;
@@ -244,7 +244,11 @@ std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, co
     solver::profile::add(solver::profile::PoseCacheMisses);
     auto r = cs->solve();
     if (r.converged) r = cs->moveToPose(target);
-    if (r.converged && key) {
+    if (!r.converged) {
+        if (residual) *residual = r.residual;
+        return nullptr;
+    }
+    if (key) {
         auto values = cs->system().values();
         if (hit && *hit != values) {
             std::fprintf(stderr, "ROBOTCAD_POSE_CACHE=verify: cached pose differs for %s\n", comp.c_str());
@@ -254,10 +258,18 @@ std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, co
         if (poseCache().solved.size() > 512) poseCache().solved.clear();
         poseCache().solved[*key] = std::move(values);
     }
-    if (!r.converged)
+    return cs;
+}
+
+std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose) {
+    ctx.component(comp);
+    auto target = targetPose(ctx, comp, pose);
+    double residual = 0;
+    auto cs = systemAtTarget(ctx.project, comp, target, &residual);
+    if (!cs)
         throw reject("no_solution",
                      ctx.currentFunction + ": the mechanism of " + q(comp) + " could not be brought to this pose (residual " +
-                         expr::formatNumber(r.residual) + ")",
+                         expr::formatNumber(residual) + ")",
                      "check the joint values; a far pose may need intermediate poses", "joints");
     return cs;
 }
@@ -688,113 +700,131 @@ void registerMotionFunctions(Registry& r) {
                auto freeKeys = stringListField(ctx, req, "free");
                if (goals.empty()) throw badArgument(ctx, "`goals` is required, e.g. [\"arm.tip_point = target_point\"]");
                if (freeKeys.empty()) throw badArgument(ctx, "`free` lists the joints that may move, e.g. [\"pan\", \"tilt\"]");
-               auto cs = systemAtPose(ctx, comp, req.property("from"));
-               auto& sys = cs->system();
-               // Free joints: their pins are left out of the solve.
-               std::vector<eval::JointRef> freeRefs;
-               std::set<int> released;
-               std::vector<int> freeVars;
-               for (auto& k : freeKeys) {
-                   auto ref = requireJoint(ctx, c, k);
-                   freeRefs.push_back(ref);
-                   for (auto* j : cs->allJoints())
-                       for (size_t i = 0; i < j->vars.size(); ++i)
-                           if (j->path(i) == ref.path()) {
-                               released.insert(j->pins[i]);
-                               freeVars.push_back(j->vars[i]);
-                           }
-               }
-               // Goals: point = point, or point = (x, y, z).
-               auto& ae = cs->anchors();
-               solver::Block goal;
-               goal.name = "(goal)";
-               goal.temporary = true;
-               auto pointOf = [&](std::string s) -> eval::V3 {
-                   s.erase(0, s.find_first_not_of(' '));
-                   s.erase(s.find_last_not_of(' ') + 1);
-                   if (!s.empty() && s[0] == '(') {
-                       auto inner = s.substr(1, s.size() - 2);
-                       std::vector<std::string> parts;
-                       std::string cur;
-                       for (char ch : inner) {
-                           if (ch == ',') { parts.push_back(cur); cur.clear(); }
-                           else cur += ch;
-                       }
-                       parts.push_back(cur);
-                       if (parts.size() != 3) throw badArgument(ctx, "a position is written \"(x, y, z)\" with units");
-                       eval::V3 p;
-                       p.x = sys.constant(eval::evaluateConstant(parts[0], "goal x"));
-                       p.y = sys.constant(eval::evaluateConstant(parts[1], "goal y"));
-                       p.z = sys.constant(eval::evaluateConstant(parts[2], "goal z"));
-                       return p;
-                   }
-                   auto sp = ae.symEvaluate(s, "goal");
-                   return sp.o;
+               // [PERF-9] One setup per descent: its own system at the start pose, with the goal rows.
+               // The first is built here (it validates the request); the starts run on pool threads,
+               // each with its own setup, and are merged below in start order.
+               const auto fromTarget = targetPose(ctx, comp, req.property("from"));
+               struct Setup {
+                   std::unique_ptr<eval::ComponentSystem> cs;
+                   std::vector<eval::JointRef> freeRefs;
+                   std::vector<int> freeVars;
+                   int goalBlock = -1;
+                   std::vector<int> blocks;
+                   std::vector<double> start;
                };
-               for (auto& g : goals) {
-                   auto eq = g.find('=');
-                   if (eq == std::string::npos) throw badArgument(ctx, "a goal is written \"a = b\", got " + q(g));
-                   eval::V3 p = pointOf(g.substr(0, eq)), t = pointOf(g.substr(eq + 1));
-                   eval::V3 d = p - t;
-                   goal.rows.push_back(d.x.id);
-                   goal.rows.push_back(d.y.id);
-                   goal.rows.push_back(d.z.id);
-               }
-               sys.blocks.push_back(goal);
-               int goalBlock = int(sys.blocks.size()) - 1;
-               (void)released;
-               // The mechanism alone (pins included): solved exactly at every trial.
-               std::vector<int> blocks;
-               for (int b = 0; b < int(sys.blocks.size()); ++b)
-                   if (!sys.blocks[size_t(b)].temporary) blocks.push_back(b);
-               auto start = sys.values();
+               auto makeSetup = [&](std::unique_ptr<eval::ComponentSystem> csIn) {
+                   Setup st;
+                   st.cs = std::move(csIn);
+                   auto& sys = st.cs->system();
+                   // Free joints: their pins are left out of the solve.
+                   for (auto& k : freeKeys) {
+                       auto ref = eval::resolveJoint(ctx.project, c, k, false, nullptr);
+                       if (!ref) ref = requireJoint(ctx, c, k);
+                       st.freeRefs.push_back(*ref);
+                       for (auto* j : st.cs->allJoints())
+                           for (size_t i = 0; i < j->vars.size(); ++i)
+                               if (j->path(i) == ref->path()) st.freeVars.push_back(j->vars[i]);
+                   }
+                   // Goals: point = point, or point = (x, y, z).
+                   auto& ae = st.cs->anchors();
+                   solver::Block goal;
+                   goal.name = "(goal)";
+                   goal.temporary = true;
+                   auto pointOf = [&](std::string s2) -> eval::V3 {
+                       s2.erase(0, s2.find_first_not_of(' '));
+                       s2.erase(s2.find_last_not_of(' ') + 1);
+                       if (!s2.empty() && s2[0] == '(') {
+                           auto inner = s2.substr(1, s2.size() - 2);
+                           std::vector<std::string> parts;
+                           std::string cur;
+                           for (char ch : inner) {
+                               if (ch == ',') { parts.push_back(cur); cur.clear(); }
+                               else cur += ch;
+                           }
+                           parts.push_back(cur);
+                           if (parts.size() != 3) throw badArgument(ctx, "a position is written \"(x, y, z)\" with units");
+                           eval::V3 pt;
+                           pt.x = sys.constant(eval::evaluateConstant(parts[0], "goal x"));
+                           pt.y = sys.constant(eval::evaluateConstant(parts[1], "goal y"));
+                           pt.z = sys.constant(eval::evaluateConstant(parts[2], "goal z"));
+                           return pt;
+                       }
+                       auto sp = ae.symEvaluate(s2, "goal");
+                       return sp.o;
+                   };
+                   for (auto& g : goals) {
+                       auto eq = g.find('=');
+                       if (eq == std::string::npos) throw badArgument(ctx, "a goal is written \"a = b\", got " + q(g));
+                       eval::V3 p = pointOf(g.substr(0, eq)), t = pointOf(g.substr(eq + 1));
+                       eval::V3 d = p - t;
+                       goal.rows.push_back(d.x.id);
+                       goal.rows.push_back(d.y.id);
+                       goal.rows.push_back(d.z.id);
+                   }
+                   sys.blocks.push_back(goal);
+                   st.goalBlock = int(sys.blocks.size()) - 1;
+                   // The mechanism alone (pins included): solved exactly at every trial.
+                   for (int b2 = 0; b2 < int(sys.blocks.size()); ++b2)
+                       if (!sys.blocks[size_t(b2)].temporary) st.blocks.push_back(b2);
+                   st.start = sys.values();
+                   return st;
+               };
+               Setup main = makeSetup(systemAtPose(ctx, comp, req.property("from")));
+               auto& cs = main.cs;
+               auto& sys = cs->system();
+               const auto& freeRefs = main.freeRefs;
+               const auto& freeVars = main.freeVars;
+               const auto& start = main.start;
                std::vector<double> startJ;
                for (int v : freeVars) startJ.push_back(start[size_t(v)]);
                struct Sol { std::vector<double> j; double residual; std::vector<double> x; };
                std::vector<Sol> sols;
                solver::SolveOptions so;
                so.freezeDimensions = true;
+               std::atomic<bool> stop{false};
                // Goal rows at joint values q, with placements solved from the current state.
-               auto goalAt = [&](const std::vector<double>& q, Eigen::VectorXd& r) {
-                   for (size_t i = 0; i < freeVars.size(); ++i) {
-                       cs->setJointValue(freeRefs[i].path(), q[i]);
-                       sys.unknowns[size_t(freeVars[i])].value = q[i];
+               auto goalAt = [&](Setup& st, const std::vector<double>& qv, Eigen::VectorXd& r) {
+                   auto& sy = st.cs->system();
+                   for (size_t i = 0; i < st.freeVars.size(); ++i) {
+                       st.cs->setJointValue(st.freeRefs[i].path(), qv[i]);
+                       sy.unknowns[size_t(st.freeVars[i])].value = qv[i];
                    }
-                   if (!sys.solve(blocks, so).converged) return false;
-                   sys.evaluate(sys.values(), {goalBlock}, r, nullptr);
+                   if (!sy.solve(st.blocks, so).converged) return false;
+                   sy.evaluate(sy.values(), {st.goalBlock}, r, nullptr);
                    return true;
                };
                // Damped least squares in joint space [IK-6]: an unreachable goal ends at the closest pose.
-               auto descend = [&](std::vector<double> q) -> std::optional<Sol> {
-                   sys.setValues(start);
+               auto descend = [&](Setup& st, std::vector<double> qv) -> std::optional<Sol> {
+                   auto& sy = st.cs->system();
+                   sy.setValues(st.start);
                    Eigen::VectorXd r;
-                   if (!goalAt(q, r)) return std::nullopt;
+                   if (!goalAt(st, qv, r)) return std::nullopt;
                    double lambda = 1e-3;
-                   const size_t n = q.size();
+                   const size_t n = qv.size();
                    for (int it = 0; it < 80 && r.norm() > 1e-10; ++it) {
-                       checkStopped(ctx);
-                       auto here = sys.values();
+                       if (stop.load()) return std::nullopt;
+                       auto here = sy.values();
                        Eigen::MatrixXd J(r.size(), Eigen::Index(n));
                        for (size_t i = 0; i < n; ++i) {
-                           auto qh = q;
+                           auto qh = qv;
                            double h = 1e-6;
                            qh[i] += h;
                            Eigen::VectorXd rh;
-                           if (!goalAt(qh, rh)) return std::nullopt;
+                           if (!goalAt(st, qh, rh)) return std::nullopt;
                            J.col(Eigen::Index(i)) = (rh - r) / h;
-                           sys.setValues(here);
+                           sy.setValues(here);
                        }
                        bool improved = false;
                        for (int tries = 0; tries < 12 && !improved; ++tries) {
                            Eigen::MatrixXd A = J.transpose() * J;
                            A.diagonal() += lambda * (A.diagonal().array() + 1e-9).matrix();
                            Eigen::VectorXd dq = A.ldlt().solve(-J.transpose() * r);
-                           std::vector<double> qn = q;
+                           std::vector<double> qn = qv;
                            for (size_t i = 0; i < n; ++i) qn[i] += dq[Eigen::Index(i)];
-                           sys.setValues(here);
+                           sy.setValues(here);
                            Eigen::VectorXd rn;
-                           if (goalAt(qn, rn) && rn.norm() < r.norm()) {
-                               q = qn;
+                           if (goalAt(st, qn, rn) && rn.norm() < r.norm()) {
+                               qv = qn;
                                r = rn;
                                lambda = std::max(lambda / 4, 1e-9);
                                improved = true;
@@ -803,15 +833,15 @@ void registerMotionFunctions(Registry& r) {
                            }
                        }
                        if (!improved) {
-                           sys.setValues(here);
-                           goalAt(q, r);
+                           sy.setValues(here);
+                           goalAt(st, qv, r);
                            break;
                        }
                    }
                    Sol sol;
-                   sol.j = q;
+                   sol.j = qv;
                    sol.residual = r.size() ? r.norm() / std::sqrt(double(goals.size())) : 0.0;
-                   sol.x = sys.values();
+                   sol.x = sy.values();
                    return sol;
                };
                // Starts: the current pose, then turned by quarter and half turns (deterministic).
@@ -825,8 +855,28 @@ void registerMotionFunctions(Registry& r) {
                        starts.push_back(s);
                    }
                if (starts.size() > 12) starts.resize(12);
-               for (auto& s : starts) {
-                   auto found = descend(s);
+               std::vector<std::optional<Sol>> descents(starts.size());
+               {
+                   // Setups are made here (they may report bad goals); the descents run in parallel.
+                   std::vector<Setup> setups;
+                   setups.push_back(std::move(main));
+                   for (size_t i = 1; i < starts.size(); ++i) {
+                       auto other = systemAtTarget(ctx.project, comp, fromTarget);
+                       if (!other) other = systemAtPose(ctx, comp, req.property("from"));
+                       setups.push_back(makeSetup(std::move(other)));
+                   }
+                   std::vector<QFuture<void>> running;
+                   for (size_t i = 0; i < starts.size(); ++i)
+                       running.push_back(QtConcurrent::run([&, i] { descents[i] = descend(setups[i], starts[i]); }));
+                   for (auto& f : running)
+                       while (!f.isFinished()) {
+                           if (ctx.engine && ctx.engine->isInterrupted()) stop = true;
+                           QThread::msleep(2);
+                       }
+                   checkStopped(ctx);
+                   main = std::move(setups[0]);
+               }
+               for (auto& found : descents) {
                    if (!found) continue;
                    Sol sol = *found;
                    // Angles into (-180, 180] around the start for comparison.
@@ -900,7 +950,7 @@ void registerMotionFunctions(Registry& r) {
                    // [IK-4] Near a singular position: the goal loses rank in the free joints there.
                    sys.setValues(sols[0].x);
                    Eigen::VectorXd r0;
-                   if (goalAt(sols[0].j, r0)) {
+                   if (goalAt(main, sols[0].j, r0)) {
                        auto here = sys.values();
                        Eigen::MatrixXd Jf(r0.size(), Eigen::Index(freeVars.size()));
                        for (size_t i = 0; i < freeVars.size(); ++i) {
@@ -908,7 +958,7 @@ void registerMotionFunctions(Registry& r) {
                            qh[i] += 1e-6;
                            Eigen::VectorXd rh;
                            sys.setValues(here);
-                           if (goalAt(qh, rh)) Jf.col(Eigen::Index(i)) = (rh - r0) / 1e-6;
+                           if (goalAt(main, qh, rh)) Jf.col(Eigen::Index(i)) = (rh - r0) / 1e-6;
                            else Jf.col(Eigen::Index(i)).setZero();
                        }
                        Eigen::JacobiSVD<Eigen::MatrixXd> svd(Jf);

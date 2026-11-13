@@ -24,6 +24,9 @@ std::map<std::string, double> targetPose(script::CallContext& ctx, const std::st
 // The Component solved at a pose (moved there from home in small steps). Rejects when the
 // mechanism cannot be brought there.
 std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose);
+// The same without a script context (any thread): nullptr when the move fails (residual set).
+std::unique_ptr<eval::ComponentSystem> systemAtTarget(const Project& project, const std::string& comp,
+                                                      const std::map<std::string, double>& target, double* residual = nullptr);
 
 // "pan" for an exposed joint, else the canonical path; values in degrees or mm.
 QVariantMap jointValueMap(const Project& project, const Component& comp, const std::map<std::string, double>& values);
