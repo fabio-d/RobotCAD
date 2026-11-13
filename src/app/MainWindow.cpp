@@ -184,7 +184,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     resizeDocks({outlineDock, md}, {660, 330}, Qt::Vertical);
     poseTimer_ = new QTimer(this);
     poseTimer_->setSingleShot(true);
-    poseTimer_->setInterval(60);
+    poseTimer_->setInterval(200);   // a quick scroll of a slider gives one rebuild, not one per step
     connect(poseTimer_, &QTimer::timeout, this, [this] {
         if (Tab* t = currentTab()) refreshTab(*t, true);
         publishViewerState();

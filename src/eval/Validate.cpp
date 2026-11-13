@@ -6,6 +6,7 @@
 #include "eval/Anchors.h"
 #include "geom/Build.h"
 
+#include <optional>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -145,7 +146,7 @@ std::vector<std::string> movedFreeDimensions(const ComponentSystem& before, cons
     std::vector<std::string> moved;
     const auto& sys = after.system();
     auto x = sys.values();
-    Eigen::MatrixXd N = sys.nullspace(x, designBlocks(sys));
+    std::optional<Eigen::MatrixXd> nullspace;   // [PERF-3] only when some dimension moved
     for (size_t i = 0; i < sys.unknowns.size(); ++i) {
         const auto& u = sys.unknowns[i];
         if (u.role != solver::UnknownRole::Dimension) continue;
@@ -154,6 +155,8 @@ std::vector<std::string> movedFreeDimensions(const ComponentSystem& before, cons
         if (bi < 0) continue;
         double old = before.system().unknowns[size_t(bi)].value;
         if (valuesClose(old, u.value)) continue;
+        if (!nullspace) nullspace = sys.nullspace(x, designBlocks(sys));
+        const Eigen::MatrixXd& N = *nullspace;
         bool isFree = N.cols() > 0 && N.row(Eigen::Index(i)).cwiseAbs().maxCoeff() > 1e-7;
         if (!isFree) continue;
         std::ostringstream o;
@@ -299,7 +302,8 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
     // [RED-4] Rank before and after, at the current point and at nearby points.
     int removedHere = sys.removedBy(x0, others, bc->block);
     int removedGeneric = removedHere;
-    for (int s = 0; s < 2; ++s)
+    // [PERF-3] Nearby points can only show more removed DOF, and no more than the nominal count.
+    for (int s = 0; s < 2 && removedGeneric < nominal; ++s)
         removedGeneric = std::max(removedGeneric, sys.removedBy(solver::perturbed(x0, s, 1e-3), others, bc->block));
     if (removedGeneric < nominal) {
         auto overlap = sys.redundancyOverlap(x0, others, bc->block);

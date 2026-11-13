@@ -2225,7 +2225,7 @@ DofReport ComponentSystem::dofReport() const {
         rep.unreliableReason =
             "count unreliable here: the geometry is at a special configuration (tangent, collinear or zero-size "
             "elements); nearby, the count would be " + std::to_string(n - generic) + " [DIAG-6]";
-    } else if (double cond = sys_.conditioning(x, blocks); cond < kNearSingular) {
+    } else if (sys_.nearSingular(x, blocks, kNearSingular)) {
         rep.unreliable = true;
         rep.unreliableReason =
             "count unreliable here: the geometry is near a special configuration (constraints that are almost "

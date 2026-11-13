@@ -182,6 +182,8 @@ struct SparseFactor {
     double tol = 0;
     Eigen::SparseMatrix<double> R;     // R (all of it), column-major
     Eigen::SparseMatrix<double> R11;   // leading k x k, upper triangular
+    double smaxA = 0;                  // sigma_max(A), estimated
+    double sminBound = 0;              // a lower bound of sigma_min(R11), hence of A's smallest nonzero one
     bool trusted = false;
 };
 
@@ -192,6 +194,7 @@ std::unique_ptr<SparseFactor> sparseFactor(const Eigen::SparseMatrix<double>& A,
         return Eigen::VectorXd(A.transpose() * (A * v));
     }));
     if (!std::isfinite(smaxA)) return f;
+    f->smaxA = smaxA;
     f->tol = relTol * std::max(floor, smaxA);
     if (f->tol <= 0) return f;
     f->qr.setPivotThreshold(f->tol / (10.0 * std::sqrt(double(std::max<Eigen::Index>(1, A.cols())))));
@@ -207,6 +210,7 @@ std::unique_ptr<SparseFactor> sparseFactor(const Eigen::SparseMatrix<double>& A,
     const double invNorm1 = inverseNorm1(f->R11);
     if (!(invNorm1 > 0) || !std::isfinite(invNorm1)) return f;
     const double sminBound = 1.0 / (std::sqrt(double(f->k)) * 10.0 * invNorm1);
+    f->sminBound = sminBound;
     f->trusted = sminBound >= 10.0 * f->tol;
     return f;
 }
@@ -271,8 +275,42 @@ std::vector<double> perturbed(const std::vector<double>& x, int seed, double sca
 
 int System::genericRank(const std::vector<double>& x, const std::vector<int>& blockIds) const {
     int r = rankAt(x, blockIds);
-    for (int s = 0; s < 2; ++s) r = std::max(r, rankAt(perturbed(x, s, 1e-3), blockIds));
+    // [PERF-3] A rank that is already the largest possible cannot grow at nearby points.
+    size_t rows = 0;
+    for (int b : blockIds) rows += blocks[size_t(b)].rows.size() + blocks[size_t(b)].merges.size();
+    const int full = int(std::min(rows, unknowns.size()));
+    for (int s = 0; s < 2 && r < full; ++s) r = std::max(r, rankAt(perturbed(x, s, 1e-3), blockIds));
     return r;
+}
+
+bool System::nearSingular(const std::vector<double>& x, const std::vector<int>& blockIds, double threshold) const {
+    const RankMode mode = rankMode();
+    if (mode == RankMode::Dense) return conditioning(x, blockIds) < threshold;
+    Eigen::VectorXd r;
+    Eigen::MatrixXd J;
+    evaluate(x, blockIds, r, &J);
+    if (J.rows() == 0 || J.cols() == 0) return false;
+    if (mode == RankMode::Auto && J.cols() < kSparseFromColumns) return conditioning(x, blockIds) < threshold;
+    equilibrate(J);
+    std::optional<bool> fast;
+    if (J.allFinite()) {
+        profile::Scope ps(profile::ConditioningSparse);
+        Eigen::SparseMatrix<double> A = J.sparseView(0.0, 0.0);
+        A.makeCompressed();
+        auto f = sparseFactor(A, 1e-9, 1.0);
+        // A lower bound of the smallest nonzero singular value already above the threshold settles it.
+        if (f->trusted && (f->k == 0 || f->sminBound / std::max(1.0, f->smaxA) >= threshold)) fast = false;
+    }
+    if (mode == RankMode::Check) {
+        double d = conditioning(x, blockIds);
+        if (fast && *fast != (d < threshold) && std::fabs(std::log10(d / threshold)) > std::log10(2.0)) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: near-singular verdict differs (conditioning %.6g)\n", d);
+            std::abort();
+        }
+        return d < threshold;
+    }
+    if (fast) return *fast;
+    return conditioning(x, blockIds) < threshold;
 }
 
 double System::conditioning(const std::vector<double>& x, const std::vector<int>& blockIds) const {
@@ -280,6 +318,11 @@ double System::conditioning(const std::vector<double>& x, const std::vector<int>
     Eigen::MatrixXd J;
     evaluate(x, blockIds, r, &J);
     if (J.rows() == 0 || J.cols() == 0) return 1.0;
+    equilibrate(J);
+    return conditioningOf(J);
+}
+
+void System::equilibrate(Eigen::MatrixXd& J) const {
     // Equilibrate first. Instance placements mix units: a rotation moves points by
     // their lever arm in mm (an instance 120 mm away turns 120 times faster than one
     // at the origin). Their columns are scaled to unit length, so that a far instance
@@ -294,6 +337,9 @@ double System::conditioning(const std::vector<double>& x, const std::vector<int>
         double n = J.row(i).norm();
         if (n > 1e-300) J.row(i) /= n;
     }
+}
+
+double System::conditioningOf(const Eigen::MatrixXd& J) const {
     auto dense = [&] {
         profile::Scope ps(profile::ConditioningDense);
         Eigen::JacobiSVD<Eigen::MatrixXd> svd(J);
@@ -373,13 +419,44 @@ int System::removedBy(const std::vector<double>& x, const std::vector<int>& base
 
 std::vector<int> System::redundancyOverlap(const std::vector<double>& x, const std::vector<int>& base,
                                            int added) const {
+    // The constraints the added one overlaps with: going through `base` in order, each block is
+    // dropped when the added block still removes `target` without it. [PERF-3] Done by bisection:
+    // removedBy can only fall as the base grows, so if dropping a whole chunk keeps `target`, the
+    // one-by-one pass would have dropped each of its members; otherwise the chunk is split, left
+    // half first, which replays that pass's order. Same result, O(kept * log n) rank pairs.
     int target = removedBy(x, base, added);
     std::vector<int> set = base;
-    for (size_t k = 0; k < set.size();) {
-        std::vector<int> without = set;
-        without.erase(without.begin() + long(k));
-        if (removedBy(x, without, added) == target) set = without;
-        else ++k;
+    std::function<void(size_t, size_t)> visit = [&](size_t lo, size_t hi) {   // [lo, hi) of `set`
+        if (lo >= hi) return;
+        std::vector<int> without;
+        without.reserve(set.size() - (hi - lo));
+        for (size_t i = 0; i < set.size(); ++i)
+            if (i < lo || i >= hi) without.push_back(set[i]);
+        if (removedBy(x, without, added) == target) {
+            set = without;   // the whole chunk goes
+            return;
+        }
+        if (hi - lo == 1) return;   // this one stays
+        const size_t mid = lo + (hi - lo) / 2;
+        const size_t before = set.size();
+        visit(lo, mid);
+        const size_t removed = before - set.size();   // the left half shrank by this much
+        visit(mid - removed, hi - removed);
+    };
+    visit(0, set.size());
+    if (rankMode() == RankMode::Check) {
+        std::vector<int> linear = base;
+        for (size_t k = 0; k < linear.size();) {
+            std::vector<int> without = linear;
+            without.erase(without.begin() + long(k));
+            if (removedBy(x, without, added) == target) linear = without;
+            else ++k;
+        }
+        if (linear != set) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: redundancy overlap differs (bisection %zu, one by one %zu)\n",
+                         set.size(), linear.size());
+            std::abort();
+        }
     }
     return set;
 }

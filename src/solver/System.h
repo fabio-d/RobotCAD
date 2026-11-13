@@ -87,6 +87,10 @@ public:
     // Smallest singular value above the rank tolerance, relative to the largest
     // (1 when well conditioned). Small values mean "near a special configuration".
     double conditioning(const std::vector<double>& x, const std::vector<int>& blockIds) const;
+    // [PERF-3] conditioning(x, blockIds) < threshold, decided cheaply when a bound settles it.
+    bool nearSingular(const std::vector<double>& x, const std::vector<int>& blockIds, double threshold) const;
+    void equilibrate(Eigen::MatrixXd& J) const;          // placement columns and all rows to unit length
+    double conditioningOf(const Eigen::MatrixXd& J) const;   // of an equilibrated Jacobian
 
     // Design DOF of the selected blocks at x: unknowns - rank.
     int dofAt(const std::vector<double>& x, const std::vector<int>& blockIds) const;
