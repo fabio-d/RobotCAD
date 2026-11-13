@@ -351,8 +351,8 @@ void MainWindow::onRevisionChanged() {
     refreshTree();
     for (auto& t : tabList_) {   // a pose that no longer resolves falls back to home
         auto project = projectFor(*t);
-        if (!t->poseName.empty() && project->component(t->component) && !project->component(t->component)->pose(t->poseName) &&
-            t->poseName != "home") {
+        if (!t->poseName.empty() && project->component(t->component) &&
+            !eval::poseExists(*project, *project->component(t->component), t->poseName)) {
             t->pose.clear();
             t->poseName.clear();
         }
@@ -408,9 +408,9 @@ void MainWindow::refreshMotion() {
     auto current = home;
     for (auto& [k, v] : t->pose) current[k] = v;
     // [UI-M2] One pose chooser: home first, then the named poses; shows the pose last applied.
-    std::vector<std::string> names{"home"};
-    for (auto& p : c->poses)
-        if (p.name != "home") names.push_back(p.name);
+    std::vector<std::string> names{"home"};   // then own poses, then the instances' ("head.look_left_up")
+    for (auto& n : eval::reachablePoses(*project, *c))
+        if (n != "home") names.push_back(n);
     auto* chooser = new QToolButton;
     chooser->setPopupMode(QToolButton::InstantPopup);
     chooser->setToolButtonStyle(Qt::ToolButtonTextOnly);

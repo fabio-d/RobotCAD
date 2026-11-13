@@ -19,6 +19,11 @@ stops existing, but an analytic anchor for that plane still works.
 - `cylinder(axis, r)` and `sphere(point, r)` - surfaces (type surface), for mate_tangent.
 - `inst.anchor` - an anchor an instance exposes, in this Component's frame, with members (`cyl.top_frame.xy`).
 Lengths and angles are expressions with units and may use dimensions: `offset(origin.xy, wall)`.
+`offset(plane, d)` moves the plane along its own normal: a positive d goes the way the normal points, a negative d
+the other way. The normal of `origin.xy` is +Z, of `origin.xz` -Y, of `origin.yz` +X; for any other plane,
+list_anchors (or the edit reply) shows it. So for a plane `front_plane` whose normal is -Y (it faces backwards),
+the plane 60 mm in front of it towards +Y is `offset(front_plane, -60mm)`. Say in a plane's doc which way its
+normal points.
 
 ## Good anchors
 Name them for what and where they are (`top_frame`, `mount_hole_a_axis`), and say in the doc which way they point.

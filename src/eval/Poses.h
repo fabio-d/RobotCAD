@@ -53,6 +53,13 @@ void parseRemap(const std::string& remap, const std::string& as, const std::stri
 std::map<std::string, double> poseValues(const Project& project, const Component& comp, const std::string& pose,
                                          std::vector<Problem>& problems);
 
+// [POSE-7] Pose names usable in `comp`: its own, and each child instance's as "instance.pose"
+// (recursively: "arm.gripper.open"). An instance pinned to a pose has no reachable poses.
+std::vector<std::string> reachablePoses(const Project& project, const Component& comp);
+bool poseExists(const Project& project, const Component& comp, const std::string& name);
+// "`C` has no pose `x`", with where a pose of that name is reachable ("`head.x` is ...") or a suggestion.
+std::string unknownPoseMessage(const Project& project, const Component& comp, const std::string& name);
+
 // Applies explicit values ({key: value in internal units}) on top of `base`.
 void applyJointValues(const Project& project, const Component& comp, const std::map<std::string, double>& values,
                       std::map<std::string, double>& base, std::vector<Problem>& problems);

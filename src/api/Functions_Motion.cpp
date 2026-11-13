@@ -133,14 +133,9 @@ std::vector<PoseEntry> poseEntries(script::CallContext& ctx, const Component& co
         if (inst && v.isString()) {
             const Component* cc = ctx.project.component(inst->component);
             std::string pn = v.toString().toStdString();
-            if (cc && !cc->pose(pn)) {
-                std::vector<std::string> names;
-                for (auto& p : cc->poses) names.push_back(p.name);
-                std::string m = ctx.currentFunction + ": " + inst->component + " (instance " + q(key) + ") has no pose " + q(pn);
-                auto sug = expr::suggestNames(pn, names);
-                if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
-                throw reject("unknown_pose", m, {}, "joints");
-            }
+            if (cc && !eval::poseExists(ctx.project, *cc, pn))
+                throw reject("unknown_pose", ctx.currentFunction + ": instance " + q(key) + ": " +
+                                                 eval::unknownPoseMessage(ctx.project, *cc, pn), {}, "joints");
             PoseEntry e;
             e.instance = key;
             e.pose = pn;
@@ -168,14 +163,9 @@ std::map<std::string, double> targetPose(script::CallContext& ctx, const std::st
     if (pose.isUndefined() || pose.isNull()) values = eval::poseValues(ctx.project, c, "home", problems);
     else if (pose.isString()) {
         std::string pn = pose.toString().toStdString();
-        if (!c.pose(pn) && pn != "home") {
-            std::vector<std::string> names;
-            for (auto& p : c.poses) names.push_back(p.name);
-            std::string m = ctx.currentFunction + ": " + q(comp) + " has no pose " + q(pn);
-            auto sug = expr::suggestNames(pn, names);
-            if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
-            throw reject("unknown_pose", m, names.empty() ? "define_pose defines one" : "", "joints");
-        }
+        if (!eval::poseExists(ctx.project, c, pn))
+            throw reject("unknown_pose", ctx.currentFunction + ": " + eval::unknownPoseMessage(ctx.project, c, pn),
+                         eval::reachablePoses(ctx.project, c).empty() ? "define_pose defines one" : "", "joints");
         values = eval::poseValues(ctx.project, c, pn, problems);
     } else {
         Component tmp = c;
@@ -450,9 +440,13 @@ void registerMotionFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false}},
            .returns = "{ name, doc, values }[]",
            .summary = "The named poses of a Component with all their joint values",
-           .description = "Each pose with its doc and the value of every joint at that pose (including joints it "
-                          "leaves at `home`), in degrees or mm, by exposed name where there is one.",
-           .reply = "array of { name, doc, values: { joint: value }, problems?: string[] }.",
+           .description = "Each pose usable in this Component with its doc and the value of every joint at that pose "
+                          "(including joints it leaves at `home`), in degrees or mm, by the name this Component uses "
+                          "for each joint. Its own poses come first, then those of its instances, named "
+                          "\"instance.pose\" (\"head.look_left_up\"): usable wherever a pose name is taken, the rest "
+                          "of the Component at home [POSE-7].",
+           .reply = "array of { name, doc, values: { joint: value }, instance?: the instance whose pose it is, "
+                    "defined_in?: its Component, problems?: string[] }.",
            .errors = {"unknown Component"},
            .guides = {"joints"},
            .example = "return list_poses(\"Main\");",
@@ -460,12 +454,28 @@ void registerMotionFunctions(Registry& r) {
                std::string comp = argString(ctx, a, 0, "component");
                const Component& c = ctx.component(comp);
                QVariantList out;
-               for (auto& p : c.poses) {
+               for (auto& name : eval::reachablePoses(ctx.project, c)) {
+                   // Own poses, then the instances' as "instance.pose" [POSE-7].
+                   const Component* owner = &c;
+                   std::string last = name, inst;
+                   for (size_t dot; (dot = last.find('.')) != std::string::npos;) {
+                       const Instance* in = owner->instance(last.substr(0, dot));
+                       inst += (inst.empty() ? "" : ".") + last.substr(0, dot);
+                       owner = in ? ctx.project.component(in->component) : nullptr;
+                       if (!owner) break;
+                       last = last.substr(dot + 1);
+                   }
+                   const Pose* p = owner ? owner->pose(last) : nullptr;
+                   if (!p) continue;
                    std::vector<Problem> problems;
-                   auto vals = eval::poseValues(ctx.project, c, p.name, problems);
-                   QVariantMap m{{"name", QString::fromStdString(p.name)},
-                                 {"doc", QString::fromStdString(p.doc)},
+                   auto vals = eval::poseValues(ctx.project, c, name, problems);
+                   QVariantMap m{{"name", QString::fromStdString(name)},
+                                 {"doc", QString::fromStdString(p->doc)},
                                  {"values", jointValueMap(ctx.project, c, vals)}};
+                   if (!inst.empty()) {
+                       m["instance"] = QString::fromStdString(inst);
+                       m["defined_in"] = QString::fromStdString(owner->qualifiedName);
+                   }
                    QVariantList pr;
                    for (auto& x : problems) pr.push_back(QString::fromStdString(x.message));
                    if (!pr.isEmpty()) m["problems"] = pr;

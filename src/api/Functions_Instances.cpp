@@ -1,5 +1,6 @@
 // Composition: instances, bindings, moving instances, exposing through levels,
 // the instance tree; and measuring: measure, get_bounding_box, render_view.
+#include "eval/Poses.h"
 #include "api/Common.h"
 #include "api/Motion.h"
 #include "eval/Anchors.h"
@@ -268,14 +269,8 @@ void registerInstanceFunctions(Registry& r) {
                in.requires_ = field(opts, "requires").value_or("");
                // [JX-4] Pinned to one of the child's poses: rigid here.
                in.pose = field(opts, "pose").value_or("");
-               if (!in.pose.empty() && !child.pose(in.pose)) {
-                   std::vector<std::string> names;
-                   for (auto& p : child.poses) names.push_back(p.name);
-                   std::string m = "add_instance: " + q(of) + " has no pose " + q(in.pose);
-                   auto sug = expr::suggestNames(in.pose, names);
-                   if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
-                   throw reject("unknown_pose", m, {}, "joints");
-               }
+               if (!in.pose.empty() && !eval::poseExists(ctx.project, child, in.pose))
+                   throw reject("unknown_pose", "add_instance: " + eval::unknownPoseMessage(ctx.project, child, in.pose), {}, "joints");
                QJSValue bind = opts.property("bind");
                if (bind.isObject()) {
                    QJSValueIterator it(bind);

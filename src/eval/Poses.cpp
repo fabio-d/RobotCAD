@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "eval/Poses.h"
 
 #include "eval/ComponentSystem.h"
@@ -232,12 +233,23 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
              std::map<std::string, double>& out, std::vector<Problem>& problems) {
     const Pose* p = comp.pose(poseName);
     if (!p) {
+        // [POSE-7] "instance.pose": a child's pose, the rest at home.
+        if (auto dot = poseName.find('.'); dot != std::string::npos && depth < 16) {
+            const std::string inst = poseName.substr(0, dot), rest = poseName.substr(dot + 1);
+            const Instance* in = comp.instance(inst);
+            const Component* cc = in ? project.component(in->component) : nullptr;
+            if (cc && in->pose.empty()) {
+                std::map<std::string, double> sub;
+                defaults(project, *cc, depth + 1, sub, problems);
+                setFrom(project, *cc, rest, depth + 1, sub, problems);
+                for (auto& [k, v] : sub) out[prefixKey(*cc, inst, k)] = v;
+                return;
+            }
+        }
         std::vector<std::string> names;
         for (auto& x : comp.poses) names.push_back(x.name);
-        std::string m = comp.qualifiedName + " has no pose " + q(poseName);
-        auto sug = expr::suggestNames(poseName, names);
-        if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
-        problems.push_back(poseProblem(comp, "", m, names.empty() ? "define_pose defines one" : ""));
+        problems.push_back(poseProblem(comp, "", unknownPoseMessage(project, comp, poseName),
+                                       reachablePoses(project, comp).empty() ? "define_pose defines one" : ""));
         return;
     }
     for (auto& e : p->entries) {
@@ -270,6 +282,52 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
 }
 
 } // namespace
+
+namespace {
+void collectPoses(const Project& project, const Component& comp, const std::string& prefix, int depth,
+                  std::vector<std::string>& out) {
+    for (auto& p : comp.poses)
+        if (prefix.empty() || p.name != "home") out.push_back(prefix + p.name);   // an instance's home is the default anyway
+    if (depth > 16) return;
+    for (auto& in : comp.instances) {
+        if (!in.pose.empty()) continue;   // pinned: rigid, no poses of its own here
+        if (const Component* cc = project.component(in.component)) collectPoses(project, *cc, prefix + in.name + ".", depth + 1, out);
+    }
+}
+} // namespace
+
+std::vector<std::string> reachablePoses(const Project& project, const Component& comp) {
+    std::vector<std::string> out;
+    collectPoses(project, comp, "", 0, out);
+    return out;
+}
+
+bool poseExists(const Project& project, const Component& comp, const std::string& name) {
+    if (name == "home" || comp.pose(name)) return true;
+    auto dot = name.find('.');
+    if (dot == std::string::npos) return false;
+    const Instance* in = comp.instance(name.substr(0, dot));
+    const Component* cc = in && in->pose.empty() ? project.component(in->component) : nullptr;
+    return cc && poseExists(project, *cc, name.substr(dot + 1));
+}
+
+std::string unknownPoseMessage(const Project& project, const Component& comp, const std::string& name) {
+    std::string m = q(comp.qualifiedName) + " has no pose " + q(name);
+    auto all = reachablePoses(project, comp);
+    std::vector<std::string> inChildren;
+    for (auto& n : all)
+        if (n.size() > name.size() + 1 && n.compare(n.size() - name.size() - 1, std::string::npos, "." + name) == 0)
+            inChildren.push_back(n);
+    if (!inChildren.empty()) {
+        m += "; poses of instances are named by the instance: ";
+        for (size_t i = 0; i < inChildren.size() && i < 4; ++i) m += (i ? ", " : "") + q(inChildren[i]);
+        return m;
+    }
+    auto sug = expr::suggestNames(name, all);
+    if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+    else if (!all.empty()) m += "; list_poses lists the poses usable here";
+    return m;
+}
 
 std::map<std::string, double> poseValues(const Project& project, const Component& comp, const std::string& pose,
                                          std::vector<Problem>& problems) {

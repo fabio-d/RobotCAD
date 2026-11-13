@@ -721,6 +721,20 @@ private slots:
                               "return JSON.stringify(m.sampled_ranges) + \" | \" + JSON.stringify(m.problems.map(p => p.at));");
         QVERIFY2(txt(r).startsWith("{\"head.pan\":[-90,90],\"head.tilt\":[-80,60]}"), r.text.c_str());
         QVERIFY2(!txt(r).contains("shaft"), r.text.c_str());
+        // [POSE-7] The head's poses are usable in the rig as "head.pose"; a bare name points there.
+        r = run(ses, "query", "return list_poses(\"Rig\").map(p => p.name + \"=\" + JSON.stringify(p.values)).join(\" \");");
+        QVERIFY2(txt(r).contains("head.look_left_up={\"head.pan\":60,\"head.tilt\":40}") && !txt(r).contains("head.home="),
+                 r.text.c_str());
+        r = run(ses, "query", "return check_motion(\"Rig\", {path: [\"head.home\", \"head.look_left_up\"], steps: 2}).clear;");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "return check_motion(\"Rig\", {path: [\"home\", \"look_left_up\"]});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("`Rig` has no pose `look_left_up`; poses of instances are named by the instance: `head.look_left_up`"),
+                 r.text.c_str());
+        r = run(ses, "edit", "define_pose(\"Rig\", \"home\", {head: \"home\"}, \"Head at home\");\n"
+                             "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {pose: \"look_left_upp\", doc: \"Spare\"});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("did you mean `look_left_up`"), r.text.c_str());
         // Docs and notes of a joint can be corrected.
         r = run(ses, "edit", "set_doc(\"pantilt::PanTiltHead.pan_servo\", \"Pan servo, shaft vertical, under the bracket\");\n"
                              "add_note(\"pantilt::Servo.shaft\", \"old note\");\n"
