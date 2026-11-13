@@ -1,5 +1,5 @@
 # sketches
-Building a Component from sketch to body: sketches, entities, profiles, extrude.
+Building a Component from sketch to body: sketches, entities, profiles, extrude (straight and tapered), revolve, sweep, loft, fillet, chamfer, bevel.
 
 ## The sequence
 1. create_component(name, doc) - the doc says where the origin is and which way the axes point.
@@ -40,6 +40,10 @@ distance: mm number or expression ("height", "wall * 2"). symmetric: half to eac
 Geometry in one layer fuses into bodies; different layers never fuse. Problems (open loops, missing layer or material,
 kernel failures) are reported at the end of the edit script, with the feature named. Selected loops whose outlines
 cross each other are rejected by name: make them nested (a hole) or apart, or use two features.
+taper: a draft angle in degrees. Every side face slopes by it; the profile is exact at the sketch plane (with
+symmetric, it narrows both ways from there). Positive narrows the outline and widens holes away from the sketch;
+negative does the opposite. A taper so steep that the faces meet before the far end is rejected with how far they
+move: to end in a point, use a loft from a {point} section. Labels stay those of a straight extrude.
 
 ## Revolve
 revolve(name, {sketch, axis, layer, angle?}). The axis is a line of the sketch, the sketch's own x_axis or y_axis, or
@@ -55,11 +59,31 @@ listed in order from the path's start, consecutive ends coincident. The profile'
 start and be perpendicular to it there; the engine does not move it for you. A path that bends tighter than the
 profile's size folds the solid and is rejected.
 
+## Loft
+loft(name, {sections, layer, ruled?}) skins a solid through closed outlines on different planes, in order:
+`sections: ["inlet", "outlet"]` (each sketch's only loop), `{sketch, profile}` for a loop of a sketch with several,
+and `{point: anchor}` as the first or last section to end in a tip. A camera's field of view is
+`loft("view", {sections: [{point: "lens_point"}, "far_frame"], ruled: true, layer: "view"})` with a rectangle of the
+image's proportions on a plane in front of the lens. Curves of consecutive sections are matched in loop order from
+each loop's first entity: give the sections the same number of curves to avoid a twisted skin. ruled: flat faces
+between sections (exact for a pyramid); otherwise a smooth skin. One outline per section: cut holes with another
+feature or a modifier. Side faces carry the first outline section's entity names; start and end are the first and
+last sections.
+
 ## Fillet and chamfer
 fillet(name, {edges, radius, layer}) and chamfer(name, {edges, distance, layer}) take edges query anchors (guide
 "labels"), evaluated on the layer as built by the steps before them (cuts included; guide "layers", Build order). Order matters: a fillet's rim query counts the
 edges that exist at that point. Rounds that meet other rounds are hard for the kernel: round connected edges in one
-feature when you can.
+feature when you can. A fillet on an outside edge is a round; on an inside corner it fills. A chamfer cuts a strip
+of equal width off both faces.
+
+## Bevel
+bevel(name, {faces, hinge, angle, layer}) slopes whole faces: each face named by the faces query anchors turns about
+the line where it meets the hinge plane, by `angle` degrees from where it is (positive removes material). The hinge
+is a faces query naming one planar face (`plate_top`) or a plane anchor. A plate with all four sides sloped 30deg
+under its top face: faces("plate_sides", {feature: "plate", role: "side"}, {count: 4}), hinge "plate_top". A
+cylinder's side bevelled about its base becomes a cone. Neighbouring faces stretch or shrink to meet the sloped ones;
+the faces keep their labels. A face parallel to the hinge plane cannot tilt about it.
 
 ## Example
 ```js

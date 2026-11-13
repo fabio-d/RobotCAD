@@ -277,15 +277,19 @@ void registerSketchFunctions(Registry& r) {
            .category = "features",
            .readOnly = true,
            .args = {{"name", "string", "feature name", false},
-                    {"options", "{ sketch: string, layer: string, distance?: number | string, profile?: string[], symmetric?: boolean, reverse?: boolean, extent?: \"distance\" | \"through\" }",
+                    {"options", "{ sketch: string, layer: string, distance?: number | string, profile?: string[], symmetric?: boolean, reverse?: boolean, extent?: \"distance\" | \"through\", taper?: number | string }",
                      "distance in mm or an expression (\"height\"); profile: the loops to use, each named by any of "
-                     "its entities (required when the sketch has several loops; nested loops become holes)", false}},
+                     "its entities (required when the sketch has several loops; nested loops become holes); taper: "
+                     "draft angle in deg (positive narrows away from the sketch, holes widen; negative widens)", false}},
            .returns = "FeatureDescription",
            .summary = "Describe an extrusion of a sketch profile",
            .description = "Extrudes the selected closed loops of a sketch along the sketch normal [FT-1]. Selected "
                           "loops nested inside other selected loops become holes. `symmetric` extends half the "
-                          "distance to each side; `reverse` extrudes against the normal. The through extent needs "
-                          "modifiers (milestone 3).",
+                          "distance to each side; `reverse` extrudes against the normal. `taper` slopes every side face "
+                          "by that angle, the profile exact at the sketch plane (both ways when symmetric): a "
+                          "draft, a frustum or a tapered boss. A taper so steep that the profile closes before the "
+                          "far end is rejected with the largest angle that fits. The through extent is used by "
+                          "modifiers and takes no taper.",
            .reply = "a description to pass to add_feature.",
            .errors = {},
            .guides = {"sketches"},
@@ -403,11 +407,70 @@ void registerSketchFunctions(Registry& r) {
                return m;
            }});
 
+    r.add({.name = "loft",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ sections: (string | { sketch: string, profile?: string } | { point: string })[], layer: string, ruled?: boolean }",
+                     "sections in order: a sketch name (its only closed loop), {sketch, profile} (the loop through that "
+                     "entity), or {point: anchor} as the first or last section (the loft ends in a tip); ruled: flat "
+                     "faces between consecutive sections instead of a smooth skin", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a loft: a solid skinned through outlines on different planes",
+           .description = "Makes a solid through two or more sections [FT-7]: closed outlines in sketches on separate "
+                          "planes (often parallel planes, but any planes), or a point anchor at either end. Corresponding "
+                          "curves are matched in loop order, starting from each loop's first entity: give the sections "
+                          "the same number of curves for a predictable skin. Each section is one outline; cut holes "
+                          "with a separate feature or modifier. Side faces are labelled by the first section's "
+                          "entities (role side); the first and last sections are the start and end faces. A pyramid or "
+                          "a camera's viewing frustum is a loft from {point: \"lens_point\"} to a rectangle.",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"sketches"},
+           .example = "return loft(\"nozzle\", {sections: [\"inlet\", \"outlet\"], layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "loft");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
+    r.add({.name = "bevel",
+           .category = "features",
+           .readOnly = true,
+           .args = {{"name", "string", "feature name", false},
+                    {"options", "{ faces: string | string[], hinge: string, angle: number | string, layer: string }",
+                     "faces: faces query anchors, the faces to slope; hinge: a faces query anchor naming one planar "
+                     "face, or a plane anchor: where the sloped faces keep their place; angle in deg or an expression, "
+                     "how far each face tilts from where it is (positive removes material)", false}},
+           .returns = "FeatureDescription",
+           .summary = "Describe a bevel: slope whole faces about a hinge plane",
+           .description = "Tilts each selected face about the line where it meets the hinge plane [FT-8], so that the "
+                          "whole face slopes (a chamfer only cuts off a strip along an edge). Typical: the side faces of "
+                          "a plate, hinged on its top face, sloped 30deg to make a bevelled edge; or a cylinder's side "
+                          "hinged on its base, which becomes a cone. Neighbouring faces are extended or trimmed to meet "
+                          "the sloped ones. The faces keep their labels. A face parallel to the hinge plane cannot be "
+                          "tilted about it; an angle so large that a face vanishes is rejected.",
+           .reply = "a description to pass to add_feature.",
+           .errors = {},
+           .guides = {"labels"},
+           .example = "return bevel(\"edge_bevel\", {faces: \"plate_sides\", hinge: \"plate_top\", angle: 30, layer: \"solid\"});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string name = argString(ctx, a, 0, "name");
+               QJSValue o = argObject(ctx, a, 1, "options", false);
+               QJSValue m = cloneObject(ctx, o);
+               m.setProperty("feature", "bevel");
+               m.setProperty("name", QString::fromStdString(name));
+               return m;
+           }});
+
     r.add({.name = "add_feature",
            .category = "features",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"feature", "FeatureDescription", "from extrude(), revolve(), sweep(), fillet() or chamfer()", false},
+                    {"feature", "FeatureDescription", "from extrude(), revolve(), sweep(), loft(), fillet(), chamfer() or bevel()", false},
                     {"options", "{ doc?: string, requires?: string, before?: string, after?: string }",
                      "optional doc and condition; before / after: another feature or modifier, to place this step "
                      "there in the build order (default: at the end)", true}},
@@ -431,8 +494,9 @@ void registerSketchFunctions(Registry& r) {
                QJSValue o = argObject(ctx, a, 1, "feature", false);
                QJSValue opts = argObject(ctx, a, 2, "options");
                std::string type = field(o, "feature").value_or("");
-               if (type != "extrude" && type != "revolve" && type != "sweep" && type != "fillet" && type != "chamfer")
-                   throw badArgument(ctx, "expected a feature built with extrude(), revolve(), sweep(), fillet() or chamfer()");
+               if (type != "extrude" && type != "revolve" && type != "sweep" && type != "loft" && type != "fillet" &&
+                   type != "chamfer" && type != "bevel")
+                   throw badArgument(ctx, "expected a feature built with extrude(), revolve(), sweep(), loft(), fillet(), chamfer() or bevel()");
                Component& c = ctx.editComponent(comp);
                Feature f;
                f.type = type;
@@ -465,6 +529,64 @@ void registerSketchFunctions(Registry& r) {
                    c.features.push_back(f);
                    return reply(ctx, {{"ok", true}});
                }
+               if (type == "bevel") {
+                   // [FT-8] Faces from query anchors, a hinge plane; checked against the geometry when the script ends.
+                   QJSValue fv = o.property("faces");
+                   if (fv.isString()) f.faces = {fv.toString().toStdString()};
+                   else f.faces = stringListField(ctx, o, "faces");
+                   if (f.faces.empty()) throw badArgument(ctx, "a bevel needs `faces`: the name of a faces query anchor (declare_query)");
+                   for (auto& n : f.faces) {
+                       const Anchor* an = c.anchor(n);
+                       if (!an || an->type != "faces")
+                           throw reject("unknown_anchor", "add_feature: " + q(n) + " is not a faces query anchor of " + q(comp),
+                                        "declare it first: declare_query(C, faces(\"" + n + "\", {...}), doc)", "labels");
+                   }
+                   f.hinge = field(o, "hinge").value_or("");
+                   if (f.hinge.empty())
+                       throw badArgument(ctx, "a bevel needs a `hinge`: a faces query anchor naming one planar face, or a plane anchor");
+                   QJSValue ang = o.property("angle");
+                   if (ang.isUndefined()) throw badArgument(ctx, "a bevel needs an angle");
+                   f.angle = valueText(ctx, ang, "deg", "angle");
+                   applyCommonOptions(opts, f);
+                   f.step = placeStep(ctx, c, opts);
+                   c.features.push_back(f);
+                   return reply(ctx, {{"ok", true}});
+               }
+               if (type == "loft") {
+                   // [FT-7] Sections: sketch names, {sketch, profile}, or {point} at either end.
+                   QJSValue secs = o.property("sections");
+                   const int n = secs.isArray() ? secs.property("length").toInt() : 0;
+                   if (n < 2) throw badArgument(ctx, "a loft needs `sections`: at least two, in order");
+                   for (int i = 0; i < n; ++i) {
+                       QJSValue s = secs.property(quint32(i));
+                       LoftSection sec;
+                       if (s.isString()) sec.sketch = s.toString().toStdString();
+                       else if (s.isObject()) {
+                           sec.sketch = field(s, "sketch").value_or("");
+                           sec.profile = field(s, "profile").value_or("");
+                           sec.point = field(s, "point").value_or("");
+                       }
+                       const std::string where = "sections[" + std::to_string(i) + "]";
+                       if (sec.point.empty() == sec.sketch.empty())
+                           throw badArgument(ctx, where + " is a sketch name, {sketch, profile?} or {point}");
+                       if (!sec.point.empty() && i != 0 && i != n - 1)
+                           throw badArgument(ctx, where + ": a point may only be the first or the last section");
+                       if (!sec.sketch.empty()) {
+                           const Sketch* sk = c.sketch(sec.sketch);
+                           if (!sk) throw reject("unknown_sketch", "add_feature: " + q(comp) + " has no sketch " + q(sec.sketch), {}, "sketches");
+                           if (!sec.profile.empty() && !sk->entity(sec.profile))
+                               throw reject("unknown_member", "add_feature: sketch " + q(sec.sketch) + " has no entity " + q(sec.profile), {}, "sketches");
+                       }
+                       f.sections.push_back(sec);
+                   }
+                   if (!f.sections.front().point.empty() && !f.sections.back().point.empty() && n == 2)
+                       throw badArgument(ctx, "a loft needs at least one outline section between its points");
+                   f.ruled = boolField(o, "ruled");
+                   applyCommonOptions(opts, f);
+                   f.step = placeStep(ctx, c, opts);
+                   c.features.push_back(f);
+                   return reply(ctx, {{"ok", true}});
+               }
                if (!c.sketch(f.sketch)) throw reject("unknown_sketch", "add_feature: " + q(comp) + " has no sketch " + q(f.sketch), {}, "sketches");
                if (type == "sweep") {
                    QJSValue path = o.property("path");
@@ -492,6 +614,11 @@ void registerSketchFunctions(Registry& r) {
                QJSValue d = o.property("distance");
                if (!d.isUndefined()) f.distance = valueText(ctx, d, "mm", "distance");
                else if (f.extent == "distance") throw badArgument(ctx, "an extrude needs a distance");
+               QJSValue tp = o.property("taper");
+               if (!tp.isUndefined()) {
+                   if (f.extent == "through") throw badArgument(ctx, "a through extrude takes no taper");
+                   f.taper = valueText(ctx, tp, "deg", "taper");
+               }
                }
                for (auto& p : f.profile)
                    if (!c.sketch(f.sketch)->entity(p))

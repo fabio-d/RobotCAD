@@ -1,3 +1,5 @@
+#include <TopExp_Explorer.hxx>
+#include <BRepBuilderAPI_ModifyShape.hxx>
 #include "geom/Labels.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -93,8 +95,15 @@ FaceLabelsPtr carryLabels(BRepBuilderAPI_MakeShape& op, const std::vector<Labell
             if (mods && !mods->IsEmpty()) {
                 for (TopTools_ListOfShape::Iterator it(*mods); it.More(); it.Next())
                     if (it.Value().ShapeType() == TopAbs_FACE) add(it.Value());
-            } else {
+            } else if (out->faces.FindIndex(f) > 0) {
                 add(f);   // unchanged: the face itself is in the result
+            } else if (auto* mod = dynamic_cast<BRepBuilderAPI_ModifyShape*>(&op)) {
+                // A shape modification (draft) reports its images through ModifiedShape only.
+                try {
+                    TopoDS_Shape img = mod->ModifiedShape(f);
+                    for (TopExp_Explorer ex(img, TopAbs_FACE); ex.More(); ex.Next()) add(ex.Current());
+                } catch (...) {
+                }
             }
         }
     }

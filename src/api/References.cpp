@@ -50,6 +50,7 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
         f(ft.distance, "", "feature `" + ft.name + "`");
         f(ft.radius, "", "feature `" + ft.name + "`");
         f(ft.angle, "", "feature `" + ft.name + "`");
+        f(ft.taper, "", "feature `" + ft.name + "`");
         f(ft.requires_, "", "feature `" + ft.name + "`");
     }
     for (auto& k : c.constraints) { f(k.value, "", "constraint `" + k.name + "`"); f(k.requires_, "", "constraint `" + k.name + "`"); }
@@ -104,6 +105,18 @@ std::vector<std::string> referrers(const Component& cIn, const std::string& kind
     for (auto& f : c.features) {
         if (kind == "entity" && f.sketch == sketch && f.axis == name) add("feature `" + f.name + "` (its axis)");
         if (kind == "sketch" && f.sketch == name) add("feature `" + f.name + "`");
+        for (auto& sec : f.sections) {
+            if (kind == "sketch" && sec.sketch == name) add("feature `" + f.name + "` (a loft section)");
+            if (kind == "entity" && sec.sketch == sketch && sec.profile == name) add("feature `" + f.name + "` (a loft section)");
+            if (kind == "anchor" && sec.point == name) add("feature `" + f.name + "` (a loft section)");
+        }
+        if (kind == "anchor") {
+            for (auto& e : f.edges)
+                if (e == name) add("feature `" + f.name + "` (its edges)");
+            for (auto& e : f.faces)
+                if (e == name) add("feature `" + f.name + "` (its faces)");
+            if (f.hinge == name) add("feature `" + f.name + "` (its hinge)");
+        }
         if (kind == "layer" && f.layer == name) add("feature `" + f.name + "`");
         if (kind == "entity" && f.sketch == sketch)
             for (auto& p : f.profile)
@@ -180,6 +193,18 @@ void renameMember(Component& c, const std::string& kind, const std::string& from
     for (auto& f : c.features) {
         if (kind == "entity" && f.sketch == sketch && f.axis == from) f.axis = to;
         if (kind == "sketch" && f.sketch == from) f.sketch = to;
+        for (auto& sec : f.sections) {
+            if (kind == "sketch" && sec.sketch == from) sec.sketch = to;
+            if (kind == "entity" && sec.sketch == sketch && sec.profile == from) sec.profile = to;
+            if (kind == "anchor" && sec.point == from) sec.point = to;
+        }
+        if (kind == "anchor") {
+            for (auto& e : f.edges)
+                if (e == from) e = to;
+            for (auto& e : f.faces)
+                if (e == from) e = to;
+            if (f.hinge == from) f.hinge = to;
+        }
         if (kind == "layer" && f.layer == from) f.layer = to;
         if (kind == "entity" && f.sketch == sketch)
             for (auto& p : f.profile)

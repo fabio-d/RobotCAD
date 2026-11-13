@@ -1,11 +1,17 @@
 // Regression corpus [TEST-1, TEST-2, TEST-5]: complete scripts (tests/corpus/scripts)
 // run from a starting project, asserting on DOF reports, problems, measurements and XML.
 // Milestone 1 covers the single-Component parts of the worked examples.
+#include "eval/ComponentSystem.h"
+#include "geom/Build.h"
 #include "io/ProjectIO.h"
 #include "script/Session.h"
 
 #include <QFile>
 #include <QtTest>
+
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <cmath>
 
 using namespace rc;
 
@@ -20,6 +26,22 @@ script::ToolReply run(script::Session& s, const char* tool, const QString& scrip
 }
 script::ToolReply runFile(script::Session& s, const char* tool, const char* file) { return run(s, tool, scriptFile(file)); }
 QString txt(const script::ToolReply& r) { return QString::fromStdString(r.text); }
+// Volume of a Component's bodies as built at the session's current revision.
+double builtVolume(script::Session& s, const char* comp, std::string* problems = nullptr) {
+    const Project& p = *s.revisions().current().project;
+    eval::ComponentSystem cs(p, *p.component(comp), p.resolvedFor(comp));
+    auto r = geom::build(p, cs);
+    if (problems)
+        for (auto& pr : r.problems) *problems += pr.text() + "\n";
+    double v = 0;
+    for (auto& b : r.bodies) {
+        if (!b.shape) continue;
+        GProp_GProps g;
+        BRepGProp::VolumeProperties(*b.shape, g);
+        v += g.Mass();
+    }
+    return v;
+}
 } // namespace
 
 class TestCorpus : public QObject {
@@ -463,6 +485,58 @@ private slots:
         r = run(ses, "edit", "add_check(\"Main\", \"below\", \"arm.p_height < 0mm\", \"Below\");");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("A: flips `arm/p_off_base`"), r.text.c_str());
+    }
+
+    // [FT-1, FT-7, FT-8] Tapered extrude (with holes, symmetric), loft (from a point, round to rectangle), bevel.
+    void taperLoftBevel() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "taper_loft_bevel.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        auto frustum = [](double a1, double a2, double h) { return h / 3 * (a1 + a2 + std::sqrt(a1 * a2)); };
+        const double t10 = std::tan(10 * std::numbers::pi / 180), t5 = std::tan(5 * std::numbers::pi / 180),
+                     t30 = std::tan(30 * std::numbers::pi / 180);
+        std::string probs;
+        double top = 20 - 2 * 10 * t10;
+        QVERIFY2(std::fabs(builtVolume(ses, "lab::Frustum", &probs) - frustum(400, top * top, 10)) < 1e-3, probs.c_str());
+        // Ring: each half is a cone frustum minus a widening bore.
+        double ro = 10 - 3 * t5, ri = 4 + 3 * t5, pi = std::numbers::pi;
+        double ring = 2 * (pi * 3 / 3 * (100 + ro * ro + 10 * ro) - pi * 3 / 3 * (16 + ri * ri + 4 * ri));
+        QVERIFY2(std::fabs(builtVolume(ses, "lab::Ring", &probs) - ring) < 1e-3, probs.c_str());
+        QVERIFY2(std::fabs(builtVolume(ses, "lab::View", &probs) - 40 * 30 * 60 / 3.0) < 1e-3, probs.c_str());
+        double nozzle = builtVolume(ses, "lab::Nozzle", &probs);
+        QVERIFY2(nozzle > 64 * 20 && nozzle < pi * 64 * 20, probs.c_str());
+        double b = 5 * t30;
+        const double plate = 5.0 / 6 * (800 + (40 - 2 * b) * (20 - 2 * b) + 4 * (40 - b) * (20 - b));   // prismatoid
+        QVERIFY2(std::fabs(builtVolume(ses, "lab::Plate", &probs) - plate) < 1e-3, probs.c_str());
+        // Labels: tapered sides keep their entities; the loft's sides come from its first outline section.
+        QString labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"lab::Frustum\"")));
+        QCOMPARE(labels, QString("solid: frustum:end, frustum:outline.bottom:side, frustum:outline.left:side, "
+                                 "frustum:outline.right:side, frustum:outline.top:side, frustum:start"));
+        labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"lab::View\"")));
+        QVERIFY2(labels.contains("cone:frame.bottom:side") && labels.contains("cone:end") && !labels.contains("cone:start"),
+                 labels.toUtf8().constData());
+        labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"lab::Plate\"")));
+        QCOMPARE(labels, QString("solid: plate:end, plate:outline.bottom:side, plate:outline.left:side, "
+                                 "plate:outline.right:side, plate:outline.top:side, plate:start"));
+        // The file keeps all of it.
+        QString xml = QString::fromStdString(io::componentToXml(*ses.revisions().current().project->component("lab::View")));
+        QVERIFY2(xml.contains("<section point=\"origin\"/>") && xml.contains("<section sketch=\"far\"/>") && xml.contains("ruled=\"true\""),
+                 xml.toUtf8().constData());
+
+        // Too steep: the frustum's faces would meet before 10 mm.
+        r = run(ses, "edit", "remove_member(\"lab::Frustum\", \"feature\", \"frustum\");\n"
+                             "add_feature(\"lab::Frustum\", extrude(\"frustum\", {sketch: \"base\", distance: 10, taper: 50, layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("the taper of 50deg could not be built"), r.text.c_str());
+        // A bevel hinged on a face parallel to the one it slopes.
+        r = run(ses, "edit", "declare_query(\"lab::Plate\", faces(\"plate_bottom\", {feature: \"plate\", role: \"start\"}), \"Bottom\");\n"
+                             "add_feature(\"lab::Plate\", bevel(\"bad\", {faces: \"plate_bottom\", hinge: \"plate_top\", angle: 10, layer: \"solid\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("parallel to the hinge plane"), r.text.c_str());
+        // A point in the middle of a loft.
+        r = run(ses, "edit", "add_feature(\"lab::View\", loft(\"bad\", {sections: [\"far\", {point: \"origin\"}, \"far\"], layer: \"view\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("a point may only be the first or the last section"), r.text.c_str());
     }
 
     // [FT-4, LBL-5, LBL-6] Chamfer and fillet: labels of the new faces, survival of the others, strict counts.

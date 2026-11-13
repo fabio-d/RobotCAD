@@ -206,10 +206,21 @@ std::string componentToXml(const Component& c) {
         x.attr("distance", f.distance);
         x.attr("axis", f.axis);
         x.attr("angle", f.angle);
+        x.attr("taper", f.taper);
+        x.attr("faces", joinWords(f.faces));
+        x.attr("hinge", f.hinge);
         if (f.symmetric) x.attr("symmetric", "true");
         if (f.reverse) x.attr("reverse", "true");
+        if (f.ruled) x.attr("ruled", "true");
         x.attr("layer", f.layer, true);
         x.common(f);
+        for (auto& sec : f.sections) {
+            x.w.writeStartElement("section");
+            x.attr("sketch", sec.sketch);
+            x.attr("profile", sec.profile);
+            x.attr("point", sec.point);
+            x.w.writeEndElement();
+        }
         x.notes(f.notes);
         x.w.writeEndElement();
                 } else {
@@ -583,7 +594,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             Feature f;
             x.attrs({"name", "type", "layer"},
                     {"sketch", "profile", "extent", "distance", "axis", "angle", "symmetric", "reverse", "requires", "doc",
-                     "edges", "radius", "path_sketch", "path"});
+                     "edges", "radius", "path_sketch", "path", "taper", "faces", "hinge", "ruled"});
             x.readMemberCommon(f);
             f.type = x.get("type");
             f.sketch = x.get("sketch");
@@ -598,8 +609,19 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             f.angle = x.get("angle");
             f.symmetric = isTrue(x.get("symmetric"));
             f.reverse = isTrue(x.get("reverse"));
+            f.taper = x.get("taper");
+            f.faces = splitWords(x.get("faces"));
+            f.hinge = x.get("hinge");
+            f.ruled = isTrue(x.get("ruled"));
             f.layer = x.get("layer");
-            x.readNotes(f.notes, "feature");
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("note")) f.notes.push_back(x.text());
+                else if (x.r.name() == QLatin1String("section")) {
+                    x.attrs({}, {"sketch", "profile", "point"});
+                    f.sections.push_back(LoftSection{x.get("sketch"), x.get("profile"), x.get("point")});
+                    x.r.skipCurrentElement();
+                } else x.unknownElement("feature");
+            }
             f.step = ++buildStep;   // [BLD-1] file order is build order
             c.features.push_back(f);
         } else if (el == "modifier") {

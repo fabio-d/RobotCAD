@@ -2,7 +2,7 @@
 What this version does not do, so you can tell the user.
 
 - Available: parameters, dimensions, sketches with constraints (rectangles included), extrude, revolve (about any
-  axis anchor), path sweep, fillet and chamfer, layers, materials, layer merges, modifiers (cut, intersect) with the
+  axis anchor), tapered extrude, path sweep, loft, fillet, chamfer and bevel, layers, materials, layer merges, modifiers (cut, intersect) with the
   through extent, keep-outs, analytic anchors, face and edge labels, query anchors, checks, instances, exposure,
   mates, joints and poses (open chains), get_mechanism, solve_pose, check_motion, 3D views (with query highlights
   and poses), measurements, interference checks, branch retry, revisions and save.

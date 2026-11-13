@@ -27,6 +27,10 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Pln.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Quaternion.hxx>
@@ -1218,6 +1222,275 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         replaceLayer(f.layer, layerIdx, LabelledShape{result, resultLabels}, layerFeatureNames);
     };
 
+    // A closed loop of a sketch as a wire; each edge recorded with the sketch entity it comes from [LBL-1].
+    auto loopWire = [&](const Feature& f, const std::string& fname, const std::string& sketchName, const eval::Placement& plane,
+            const eval::Loop* l, TopoDS_Wire& w, std::vector<std::pair<TopoDS_Edge, std::string>>& sourceEdges) {
+        BRepBuilderAPI_MakeWire mw;
+        if (l->entities.size() == 1) {
+            const eval::EntityGeometry* g = nullptr;
+            for (auto& e : geometry[sketchName])
+                if (e.name == l->entities[0]) g = &e;
+            if (g && g->kind == EntityKind::Rectangle) {
+                auto& v = g->v;
+                if (!(std::fabs(v[2] - v[0]) >= kMinFeatureSize && std::fabs(v[3] - v[1]) >= kMinFeatureSize)) {
+                    fail(kernelProblem(qn, fname + ": rectangle " + q(g->name), "its width or height is below the "
+                                       "minimum feature size", true, {f.name, g->name}));
+                    return false;
+                }
+                BRepBuilderAPI_MakePolygon poly;
+                auto corners = eval::samplePolyline(*g);
+                corners.pop_back();   // the closing point; Close() adds that side
+                for (auto [u, w2] : corners) poly.Add(P(plane.toWorld(u, w2)));
+                poly.Close();
+                w = poly.Wire();
+                // Sides in polygon order: bottom, right, top, left (as named in constraints).
+                static const char* sideNames[] = {"bottom", "right", "top", "left"};
+                int k = 0;
+                for (BRepTools_WireExplorer we(w); we.More() && k < 4; we.Next(), ++k)
+                    sourceEdges.push_back({we.Current(), g->name + "." + sideNames[k]});
+                return true;
+            }
+        }
+        for (size_t i = 0; i < l->entities.size(); ++i) {
+            const eval::EntityGeometry* g = nullptr;
+            for (auto& e : geometry[sketchName])
+                if (e.name == l->entities[i]) g = &e;
+            bool ok;
+            std::string err;
+            TopoDS_Edge e = makeEdge(*g, plane, ok, err);
+            if (!ok) {
+                fail(kernelProblem(qn, fname + ": edge from " + q(g->name), err, true, {f.name, g->name}));
+                return false;
+            }
+            sourceEdges.push_back({e, g->name});
+            mw.Add(e);
+            if (!mw.IsDone()) {
+                fail(kernelProblem(qn, fname + ": joining " + q(g->name) + " into a closed outline",
+                                   "its end does not meet the previous curve", true, {f.name, g->name}));
+                return false;
+            }
+        }
+        w = mw.Wire();
+        return true;
+    };
+
+    // [FT-7] Loft: outlines of several sketches (or a tip point at either end) skinned into one solid.
+    auto applyLoft = [&](const Feature& f, const std::string& fname) {
+        BRepOffsetAPI_ThruSections mk(true, f.ruled);
+        std::vector<std::pair<TopoDS_Edge, FaceLabel>> sides;   // from the first outline section
+        bool haveSides = false;
+        size_t outlines = 0;
+        for (size_t i = 0; i < f.sections.size(); ++i) {
+            const LoftSection& sec = f.sections[i];
+            const std::string where = fname + ": section " + std::to_string(i + 1);
+            if (!sec.point.empty()) {
+                eval::Placement pt;
+                try {
+                    pt = anchors.evaluate(sec.point, where);
+                } catch (const Rejection&) {
+                    designProblem("unknown_anchor", where + ": " + q(sec.point) + " is not an anchor", {}, "sketches", {f.name});
+                    return;
+                }
+                if (pt.type != "point" && pt.type != "frame") {
+                    designProblem("section_invalid", where + ": " + q(sec.point) + " is a " + pt.type + "; a point is needed",
+                                  {}, "sketches", {f.name});
+                    return;
+                }
+                mk.AddVertex(BRepBuilderAPI_MakeVertex(P(pt.origin)));
+                continue;
+            }
+            if (!comp.sketch(sec.sketch)) {
+                designProblem("unknown_sketch", where + " uses sketch " + q(sec.sketch) + ", which does not exist", {}, "sketches", {f.name});
+                return;
+            }
+            auto loops = eval::findLoops(geometry[sec.sketch]);
+            const eval::Loop* loop = nullptr;
+            if (sec.profile.empty()) {
+                if (loops.loops.size() != 1) {
+                    designProblem("profile_needed",
+                                  where + ": sketch " + q(sec.sketch) + " has " + std::to_string(loops.loops.size()) +
+                                      " closed loops; name the one to use: {sketch: " + q(sec.sketch) + ", profile: <entity>}",
+                                  loops.problems.empty() ? std::string() : loops.problems[0], "sketches", {f.name});
+                    return;
+                }
+                loop = &loops.loops[0];
+            } else {
+                for (auto& l : loops.loops)
+                    for (auto& e : l.entities)
+                        if (e == sec.profile) loop = &l;
+                if (!loop) {
+                    designProblem("profile_invalid", where + ": " + q(sec.profile) + " is not part of a closed loop of sketch " + q(sec.sketch),
+                                  "close the loop with coincident constraints on its end points", "sketches", {f.name, sec.profile});
+                    return;
+                }
+            }
+            std::vector<std::pair<TopoDS_Edge, std::string>> src;
+            TopoDS_Wire w;
+            if (!loopWire(f, where, sec.sketch, anchors.sketchPlane(sec.sketch), loop, w, src)) return;
+            if (!haveSides) {
+                for (auto& [e, n] : src) sides.push_back({e, FaceLabel{"", f.name, n, "side"}});
+                haveSides = true;
+            }
+            mk.AddWire(w);
+            ++outlines;
+        }
+        if (outlines == 0) {
+            designProblem("section_invalid", fname + ": a loft needs at least one outline section", {}, "sketches", {f.name});
+            return;
+        }
+        try {
+            mk.Build();
+        } catch (const Standard_Failure&) {
+        }
+        if (!mk.IsDone()) {
+            fail(kernelProblem(qn, fname, "the loft could not be built through its sections; sections that cross each other "
+                                          "or twist a lot cannot be skinned", true, {f.name}));
+            return;
+        }
+        const FaceLabel startLabel{"", f.name, "", "start"}, endLabel{"", f.name, "", "end"};
+        TopoDS_Shape solid = mk.Shape();
+        FaceLabelsPtr labels = labelSwept(mk, solid, sides, &startLabel, &endLabel);
+        std::string why;
+        double vol;
+        if (!validSolid(solid, why, vol)) {
+            fail(kernelProblem(qn, fname, why + " (sections in different directions, or a skin folding onto itself)", true, {f.name}));
+            return;
+        }
+        fuseIntoLayer(f.layer, f.name, LabelledShape{solid, labels});
+    };
+
+    // [FT-8] Bevel: whole faces sloped about the line where each meets a hinge plane.
+    auto applyBevel = [&](const Feature& f, const std::string& fname) {
+        auto layerIdx = layerBodies(f.layer);
+        if (layerIdx.empty()) {
+            designProblem("nothing_to_round", fname + ": layer " + q(f.layer) + " has no body yet at this step",
+                          "add the bevel after the features that make the body (steps apply in order)", "labels", {f.name});
+            return;
+        }
+        std::vector<std::string> layerFeatureNames;
+        LabelledShape current = layerShape(layerIdx, layerFeatureNames);
+        TopoDS_Shape body = current.shape;
+        std::vector<QueryBody> qb{{f.layer, body, current.labels}};
+        // A faces query evaluated on the body at this step, with its expected count.
+        auto facesOf = [&](const std::string& name, std::vector<QueryMatch>& found) {
+            QueryDef d = queryOf(comp, name);
+            if (d.kind != "faces") {
+                designProblem("invalid_query", fname + ": " + q(name) + " is an edges query; a bevel needs faces queries",
+                              "declare faces(name, {...})", "labels", {f.name, name});
+                return false;
+            }
+            try {
+                found = evaluateQuery(d, qb, queryLookupFor(comp));
+            } catch (const std::invalid_argument& e) {
+                designProblem("invalid_query", fname + ": query anchor " + q(name) + ": " + e.what(), {}, "labels", {f.name, name});
+                return false;
+            }
+            if (!d.countOk(found.size())) {
+                Problem p;
+                p.code = "reference_broken";
+                p.component = qn;
+                p.message = fname + ": " + queryMismatch(name, d, found) + " (on layer " + q(f.layer) +
+                            " as built by the features before " + q(f.name) + ")";
+                p.hint = "fix the selector or its count; list_labels shows the faces [REF-1]";
+                p.guide = "labels";
+                p.members = {f.name, name};
+                fail(p);
+                return false;
+            }
+            res.stepQueries[name] = StepQuery{f.name, qb, found};
+            return true;
+        };
+        // The hinge plane: one planar face of a faces query, or a plane anchor.
+        gp_Pln hinge;
+        if (const Anchor* ha = comp.anchor(f.hinge); ha && ha->type == "faces") {
+            std::vector<QueryMatch> hf;
+            if (!facesOf(f.hinge, hf)) return;
+            if (hf.size() != 1 || hf[0].surface != "plane") {
+                designProblem("hinge_invalid", fname + ": the hinge " + q(f.hinge) + " must name one planar face; it names " +
+                                                   std::to_string(hf.size()) + (hf.size() == 1 ? " " + hf[0].surface + " face" : " faces"),
+                              {}, "labels", {f.name, f.hinge});
+                return;
+            }
+            BRepAdaptor_Surface sf(TopoDS::Face(hf[0].shape));
+            hinge = sf.Plane();
+        } else {
+            eval::Placement pl;
+            try {
+                pl = anchors.evaluate(f.hinge, fname + " hinge");
+            } catch (const Rejection&) {
+                designProblem("hinge_invalid", fname + ": the hinge " + q(f.hinge) + " is neither a faces query anchor nor a plane anchor",
+                              {}, "labels", {f.name, f.hinge});
+                return;
+            }
+            if (pl.type != "plane" && pl.type != "frame") {
+                designProblem("hinge_invalid", fname + ": the hinge " + q(f.hinge) + " is a " + pl.type + "; a plane is needed",
+                              {}, "labels", {f.name, f.hinge});
+                return;
+            }
+            hinge = gp_Pln(P(pl.origin), D(pl.z));
+        }
+        const double angle = cs.evaluateScalar(f.angle, expr::kAngle, fname + " angle");
+        if (!(std::fabs(angle) >= 1e-4) || std::fabs(angle) >= std::numbers::pi / 2 - 1e-4) {
+            designProblem("angle_invalid", fname + ": the angle must be between 0 and 90deg (either sign), not " +
+                                               expr::formatNumber(angle * 180 / std::numbers::pi) + "deg",
+                          {}, "labels", {f.name});
+            return;
+        }
+        std::vector<TopoDS_Face> faces;
+        std::vector<std::string> faceLabels;
+        for (auto& name : f.faces) {
+            std::vector<QueryMatch> found;
+            if (!facesOf(name, found)) return;
+            for (auto& m : found) {
+                bool dup = false;
+                for (auto& x : faces) dup |= x.IsSame(m.shape);
+                if (!dup) { faces.push_back(TopoDS::Face(m.shape)); faceLabels.push_back(m.label); }
+            }
+        }
+        const gp_Dir n = hinge.Axis().Direction();
+        BRepOffsetAPI_DraftAngle mk(body);
+        try {
+            for (size_t i = 0; i < faces.size(); ++i) {
+                BRepAdaptor_Surface sf(faces[i]);
+                if (sf.GetType() == GeomAbs_Plane && sf.Plane().Axis().Direction().IsParallel(n, 1e-6)) {
+                    designProblem("bevel_invalid", fname + ": face " + faceLabels[i] + " is parallel to the hinge plane, "
+                                                   "so it cannot be tilted about it",
+                                  "pick a hinge plane that crosses or bounds the face, e.g. the face next to it", "labels", {f.name});
+                    return;
+                }
+                // Pulled from the hinge plane towards the face: a positive angle then removes material.
+                GProp_GProps g;
+                BRepGProp::SurfaceProperties(faces[i], g);
+                gp_Vec toFace(hinge.Location(), g.CentreOfMass());
+                gp_Dir pull = toFace.Dot(gp_Vec(n)) < 0 ? n.Reversed() : n;
+                mk.Add(faces[i], pull, angle, hinge);
+                if (!mk.AddDone()) {
+                    designProblem("bevel_invalid", fname + ": face " + faceLabels[i] + " cannot be sloped about the hinge plane "
+                                                   "(its neighbours cannot be extended to meet it)",
+                                  "bevel fewer faces at once, or pick a hinge plane the face meets", "labels", {f.name});
+                    return;
+                }
+            }
+            mk.Build();
+        } catch (const Standard_Failure&) {
+        }
+        auto tooLarge = [&](const std::string& detail) {
+            designProblem("bevel_invalid", fname + ": the bevel of " + expr::formatNumber(angle * 180 / std::numbers::pi) +
+                                               "deg on " + std::to_string(faces.size()) + " face" + (faces.size() > 1 ? "s" : "") +
+                                               " (" + faceLabels[0] + (faces.size() > 1 ? ", ..." : "") + ") could not be built: " + detail,
+                          "use a smaller angle (a face that slopes past its neighbours vanishes), or bevel fewer faces at once",
+                          "labels", {f.name});
+        };
+        if (!mk.IsDone()) { tooLarge("the sloped faces do not close into a solid"); return; }
+        TopoDS_Shape result = mk.Shape();
+        std::string why;
+        double vol;
+        if (!validSolid(result, why, vol)) { tooLarge(why); return; }
+        auto labels = carryLabels(mk, {{body, current.labels}}, result);
+        layerFeatureNames.push_back(f.name);
+        replaceLayer(f.layer, layerIdx, LabelledShape{result, labels}, layerFeatureNames);
+    };
+
     // [BLD-1] Features and modifiers, in their declared order (step).
     struct Step {
         int step;
@@ -1237,17 +1510,18 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         try {
             if (!eval::requiresHolds(f.requires_, comp, cs.params())) continue;
             const std::string fname = "feature " + q(f.name) + " of " + q(qn);
-            if (f.type == "fillet" || f.type == "chamfer") {
+            if (f.type == "fillet" || f.type == "chamfer" || f.type == "bevel") {
                 if (!comp.layer(f.layer)) {
-                    designProblem("unknown_layer", fname + " rounds layer " + q(f.layer) + ", which does not exist", {}, "layers", {f.name});
+                    designProblem("unknown_layer", fname + " changes layer " + q(f.layer) + ", which does not exist", {}, "layers", {f.name});
                     continue;
                 }
-                applyRounding(f, fname);
+                if (f.type == "bevel") applyBevel(f, fname);
+                else applyRounding(f, fname);
                 continue;
             }
-            if (f.type != "extrude" && f.type != "revolve" && f.type != "sweep") {
+            if (f.type != "extrude" && f.type != "revolve" && f.type != "sweep" && f.type != "loft") {
                 designProblem("not_implemented", fname + ": feature type " + q(f.type) + " is not available",
-                              "extrude, revolve, sweep, fillet and chamfer are available", "sketches", {f.name});
+                              "extrude, revolve, sweep, loft, fillet, chamfer and bevel are available", "sketches", {f.name});
                 continue;
             }
             const bool revolve = f.type == "revolve";
@@ -1262,6 +1536,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 designProblem("unknown_material",
                               "layer " + q(layer->name) + " refers to material " + q(layer->material) + ", which does not exist",
                               "create it with create_material", "layers", {layer->name});
+                continue;
+            }
+            if (f.type == "loft") {
+                applyLoft(f, fname);
                 continue;
             }
             const bool through = f.extent == "through" && !revolve;
@@ -1361,6 +1639,17 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 continue;
             }
             distance = cs.evaluateScalar(f.distance, expr::kLength, fname + " distance");
+            }
+            double taper = 0;
+            if (!f.taper.empty() && f.type == "extrude") {
+                taper = cs.evaluateScalar(f.taper, expr::kAngle, fname + " taper");
+                if (std::fabs(taper) < 1e-9) taper = 0;
+                if (through || std::fabs(taper) >= std::numbers::pi / 2 - 1e-4) {
+                    designProblem("taper_invalid", fname + (through ? ": a through extrude takes no taper"
+                                                                    : ": the taper must be between -90 and 90deg"),
+                                  {}, "sketches", {f.name});
+                    continue;
+                }
             }
             if (!revolve && !through && !sweepFeature && !(distance >= kMinFeatureSize)) {
                 designProblem("distance_too_small",
@@ -1529,53 +1818,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 int d = depthOf(outer);
                 if (d % 2) continue;
                 auto makeWire = [&](const eval::Loop* l, TopoDS_Wire& w) {
-                    BRepBuilderAPI_MakeWire mw;
-                    if (l->entities.size() == 1) {
-                        const eval::EntityGeometry* g = nullptr;
-                        for (auto& e : geometry[f.sketch])
-                            if (e.name == l->entities[0]) g = &e;
-                        if (g && g->kind == EntityKind::Rectangle) {
-                            auto& v = g->v;
-                            if (!(std::fabs(v[2] - v[0]) >= kMinFeatureSize && std::fabs(v[3] - v[1]) >= kMinFeatureSize)) {
-                                fail(kernelProblem(qn, fname + ": rectangle " + q(g->name), "its width or height is below the "
-                                                   "minimum feature size", true, {f.name, g->name}));
-                                return false;
-                            }
-                            BRepBuilderAPI_MakePolygon poly;
-                            auto corners = eval::samplePolyline(*g);
-                            corners.pop_back();   // the closing point; Close() adds that side
-                            for (auto [u, w2] : corners) poly.Add(P(plane.toWorld(u, w2)));
-                            poly.Close();
-                            w = poly.Wire();
-                            // Sides in polygon order: bottom, right, top, left (as named in constraints).
-                            static const char* sideNames[] = {"bottom", "right", "top", "left"};
-                            int k = 0;
-                            for (BRepTools_WireExplorer we(w); we.More() && k < 4; we.Next(), ++k)
-                                sourceEdges.push_back({we.Current(), g->name + "." + sideNames[k]});
-                            return true;
-                        }
-                    }
-                    for (size_t i = 0; i < l->entities.size(); ++i) {
-                        const eval::EntityGeometry* g = nullptr;
-                        for (auto& e : geometry[f.sketch])
-                            if (e.name == l->entities[i]) g = &e;
-                        bool ok;
-                        std::string err;
-                        TopoDS_Edge e = makeEdge(*g, plane, ok, err);
-                        if (!ok) {
-                            fail(kernelProblem(qn, fname + ": edge from " + q(g->name), err, true, {f.name, g->name}));
-                            return false;
-                        }
-                        sourceEdges.push_back({e, g->name});
-                        mw.Add(e);
-                        if (!mw.IsDone()) {
-                            fail(kernelProblem(qn, fname + ": joining " + q(g->name) + " into a closed outline",
-                                               "its end does not meet the previous curve", true, {f.name, g->name}));
-                            return false;
-                        }
-                    }
-                    w = mw.Wire();
-                    return true;
+                    return loopWire(f, fname, f.sketch, plane, l, w, sourceEdges);
                 };
                 TopoDS_Wire ow;
                 if (!makeWire(outer, ow)) { broken = true; break; }
@@ -1632,6 +1875,66 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 } else {
                 gp_Vec dir(D(plane.z));
                 dir *= f.reverse ? -distance : distance;
+                if (taper != 0) {
+                    // [FT-1] Tapered: prisms from the sketch plane, their sides drafted about it.
+                    auto drafted = [&](const gp_Vec& v, const FaceLabel* farLabel, TopoDS_Shape& out, FaceLabelsPtr& outLabels) {
+                        BRepPrimAPI_MakePrism pr(face, v);
+                        if (!pr.IsDone()) return false;
+                        TopoDS_Shape straight = pr.Shape();
+                        FaceLabelsPtr straightLabels = labelSwept(pr, straight, sides, f.symmetric ? nullptr : &startLabel, farLabel);
+                        BRepOffsetAPI_DraftAngle da(straight);
+                        const gp_Pln neutral(P(plane.origin), D(plane.z));
+                        try {
+                            for (TopExp_Explorer ex(straight, TopAbs_FACE); ex.More(); ex.Next()) {
+                                bool cap = false;
+                                for (const TopoDS_Shape c : {pr.FirstShape(), pr.LastShape()})
+                                    for (TopExp_Explorer cx(c, TopAbs_FACE); cx.More(); cx.Next()) cap |= cx.Current().IsSame(ex.Current());
+                                if (cap) continue;
+                                da.Add(TopoDS::Face(ex.Current()), gp_Dir(v), taper, neutral);
+                                if (!da.AddDone()) return false;
+                            }
+                            da.Build();
+                        } catch (const Standard_Failure&) {
+                            return false;
+                        }
+                        if (!da.IsDone()) return false;
+                        out = da.Shape();
+                        std::string why;
+                        double vol;
+                        if (!validSolid(out, why, vol)) return false;
+                        outLabels = carryLabels(da, {{straight, straightLabels}}, out);
+                        return true;
+                    };
+                    bool ok;
+                    if (f.symmetric) {
+                        TopoDS_Shape a, b;
+                        FaceLabelsPtr la, lb;
+                        ok = drafted(dir * 0.5, &endLabel, a, la) && drafted(dir * -0.5, &startLabel, b, lb);
+                        if (ok) {
+                            BRepAlgoAPI_Fuse fuse(a, b);
+                            ok = fuse.IsDone();
+                            if (ok) {
+                                solid = fuse.Shape();
+                                solidLabels = carryLabels(fuse, {{a, la}, {b, lb}}, solid);
+                            }
+                        }
+                    } else {
+                        ok = drafted(dir, &endLabel, solid, solidLabels);
+                    }
+                    if (!ok) {
+                        const double reach = f.symmetric ? distance / 2 : distance;
+                        designProblem("taper_invalid",
+                                      fname + ": the taper of " + expr::formatNumber(taper * 180 / std::numbers::pi) +
+                                          "deg could not be built: over " + expr::formatNumber(reach) + " mm the side faces move by " +
+                                          expr::formatNumber(reach * std::tan(std::fabs(taper))) + " mm, and a profile (or a gap "
+                                          "between outlines and holes) narrower than twice that closes before the far end",
+                                      "use a smaller taper or a shorter distance; for a shape that ends in a point use loft "
+                                      "with a {point} section",
+                                      "sketches", {f.name});
+                        broken = true;
+                        break;
+                    }
+                } else {
                 TopoDS_Shape base = face;
                 if (f.symmetric) {
                     gp_Trsf t;
@@ -1651,6 +1954,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 }
                 solid = prism.Shape();
                 solidLabels = labelSwept(prism, solid, sides, &startLabel, &endLabel);
+                }
                 }
                 std::string why;
                 double vol;
@@ -2036,6 +2340,10 @@ std::vector<Problem> checkQueries(const Component& comp, const BuildResult& buil
     for (auto& f : comp.features)
         if (f.type == "fillet" || f.type == "chamfer")
             for (auto& e : f.edges) usedByFeatures.insert(e);
+        else if (f.type == "bevel") {
+            for (auto& e : f.faces) usedByFeatures.insert(e);
+            usedByFeatures.insert(f.hinge);
+        }
     auto bodies = queryBodies(built);
     for (auto& a : comp.anchors) {
         if (a.type != "faces" && a.type != "edges") continue;

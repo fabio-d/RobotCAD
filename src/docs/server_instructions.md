@@ -70,7 +70,8 @@ sensible points. In a git repository the project is in git mode and files are
 written only by commits (commit tools arrive in a later milestone).
 
 LIMITS (this version). Available: Components with parameters, dimensions, sketches,
-constraints, extrude, revolve, path sweep, fillet and chamfer, layers (with merges and
+constraints, extrude (straight or tapered), revolve, path sweep, loft, fillet, chamfer,
+bevel, layers (with merges and
 keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 (get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views

@@ -10,7 +10,8 @@ Every face of a built body knows where it came from [LBL-1]. Its label is
 - entity: the sketch curve that made it; a rectangle's sides are `outline.bottom`, `outline.right`, `outline.top`,
   `outline.left`. Faces made by the whole profile have no entity.
 - role: `side` (made by a profile curve), `start` (the profile itself), `end` (its copy at the far end of an extrude
-  or a partial revolve), `fillet` or `chamfer` (then the entity is the edge the face replaced).
+  or a partial revolve, the last section of a loft), `fillet` or `chamfer` (then the entity is the edge the face
+  replaced). A taper or a bevel slopes faces without relabelling them.
 - instance: present for faces that come from a child instance (`lid/outer_block:outline.top:side`).
 
 Labels are carried through every later operation: fusing features in a layer, merging instance layers, modifier
@@ -51,7 +52,7 @@ A query used by a fillet or chamfer is evaluated on the geometry just before tha
 edges it rounds); every other query is evaluated on the finished geometry, after merges and modifiers.
 
 ## What query anchors can and cannot do
-They are read-only inputs [ORD-3]: use them in fillet and chamfer, measure (measure(C, "lid_top_face", ...)),
+They are read-only inputs [ORD-3]: use them in fillet, chamfer and bevel, measure (measure(C, "lid_top_face", ...)),
 render_view highlight and list_anchors. They cannot place anything: no mates, sketch planes or anchor expressions,
 because the geometry they come from is built from the very values a mate would change. For placing, declare an
 analytic anchor from the same dimensions.

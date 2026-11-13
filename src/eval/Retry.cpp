@@ -104,13 +104,18 @@ void seeds(const Component& comp, const std::vector<Problem>& failures, std::set
         for (auto& m : p.members) {
             if (const Anchor* a = comp.anchor(m); a && (a->type == "faces" || a->type == "edges")) fromQuery(*a);
             else if (const Feature* f = comp.feature(m)) {
-                if (f->type == "fillet" || f->type == "chamfer") {
+                if (f->type == "fillet" || f->type == "chamfer" || f->type == "bevel") {
                     for (auto& e : f->edges)
                         if (const Anchor* a2 = comp.anchor(e)) fromQuery(*a2);
-                    for (auto& t : tokens(f->distance + " " + f->radius)) out.insert(t);
+                    for (auto& e : f->faces)
+                        if (const Anchor* a2 = comp.anchor(e)) fromQuery(*a2);
+                    if (const Anchor* a2 = comp.anchor(f->hinge); a2 && a2->type == "faces") fromQuery(*a2);
+                    for (auto& t : tokens(f->distance + " " + f->radius + " " + f->angle)) out.insert(t);
                 } else {
-                    out.insert(f->sketch + ".");
-                    for (auto& t : tokens(f->distance + " " + f->angle)) out.insert(t);
+                    if (!f->sketch.empty()) out.insert(f->sketch + ".");
+                    for (auto& sec : f->sections)
+                        if (!sec.sketch.empty()) out.insert(sec.sketch + ".");
+                    for (auto& t : tokens(f->distance + " " + f->angle + " " + f->taper)) out.insert(t);
                 }
             } else if (const Check* c = comp.check(m)) {
                 for (auto& t : tokens(c->expression)) {

@@ -75,7 +75,15 @@ struct Sketch : MemberBase {
     SketchEntity* entity(const std::string& n);
 };
 
-// [FT-*] A feature: extrude, revolve, sweep (a profile along a path), fillet, chamfer.
+// [FT-7] One section of a loft: a closed loop of a sketch, or a point anchor (first or last only).
+struct LoftSection {
+    std::string sketch;
+    std::string profile;               // an entity of the loop; empty = the sketch's only loop
+    std::string point;                 // a point anchor instead of a sketch: the loft ends in a tip
+    auto operator<=>(const LoftSection&) const = default;
+};
+
+// [FT-*] A feature: extrude, revolve, sweep (a profile along a path), loft, fillet, chamfer, bevel.
 struct Feature : MemberBase {
     std::string type = "extrude";
     std::string sketch;                // the profile's sketch (none for fillet and chamfer)
@@ -86,7 +94,12 @@ struct Feature : MemberBase {
     std::string extent = "distance";   // distance | through
     std::string layer;
     std::string axis;                  // revolve: a sketch line, x_axis / y_axis of the sketch, or an axis anchor
-    std::string angle;                 // revolve: expression, empty = a full turn
+    std::string angle;                 // revolve: expression, empty = a full turn; bevel: the tilt
+    std::string taper;                 // extrude: draft angle expression, empty = straight [FT-1]
+    std::vector<LoftSection> sections; // loft: in order [FT-7]
+    bool ruled = false;                // loft: flat faces between sections
+    std::vector<std::string> faces;    // bevel: faces query anchors [FT-8]
+    std::string hinge;                 // bevel: a faces query (one planar face) or a plane anchor
     std::vector<std::string> edges;    // fillet, chamfer: edges query anchors [FT-4]
     std::string radius;                // fillet: radius expression
     std::string pathSketch;            // sweep: the sketch holding the path

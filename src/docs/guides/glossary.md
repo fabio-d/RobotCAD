@@ -19,6 +19,11 @@ The words of this program. Several differ from what you will assume. Read this f
 | Link | A maximal set of bodies that cannot move relative to each other. Computed. | Thinking a link is one Component or one body. |
 | Envelope | A construction body covering everything a moving set of bodies passes through. | Calling it a "sweep". |
 | Sweep | A path-sweep feature: a profile moved along a path. | Using it for motion envelopes. |
+| Fillet | Any rounded edge, made by fillet(): a round on an outside edge (convex, removes material) or a fillet proper in an inside corner (concave, adds material). | Looking for a separate "round" feature: a round is a fillet on an outside edge. |
+| Chamfer | A small flat cut along an edge, equal setback on both faces, made by chamfer(); most of each face stays. | Using chamfer to slope a whole face: that is a bevel. |
+| Bevel | A whole face sloped about a hinge line, made by bevel(); no square part of that face is left. | Calling a small corner cut a bevel (that is a chamfer). |
+| Taper | Side faces of an extrude sloped by a draft angle (extrude {taper}); "draft" in moulding. | Looking for a separate draft feature. |
+| Loft | A solid skinned through outlines on different planes, or from a point to an outline (a pyramid, a field of view). | Using a sweep for a change of cross-section. |
 | Operand | The body a modifier cuts or intersects with. | Calling it the "tool" (a tool is an MCP tool). |
 | Revision | One in-memory undo snapshot of the whole project. | Calling it a "state" or "commit". |
 | Pose | A set of joint variable values. | Calling it a "state" or "position". |
@@ -54,7 +59,8 @@ Numbers are right only for a long uniform series whose position is its index: ge
 
 ## Geometry
 - Sketch: a planar drawing on a plane anchor. Sketch entity: point, line, arc, circle, Bezier curve, expression curve.
-- Feature: an operation that makes geometry (extrude now; revolve, fillet, chamfer, sweep, import later).
+- Feature: an operation that makes geometry: extrude (straight or tapered), revolve, sweep, loft, fillet, chamfer,
+  bevel (import later).
 - Layer: material layer (has a material) or construction layer (role operand or keep_out). Geometry in one layer fuses.
 - Material: an element with a name and a colour, nothing else.
 - Modifier, operand (milestone 3); envelope, snapshot: later milestones.

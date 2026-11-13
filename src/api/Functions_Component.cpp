@@ -1010,8 +1010,25 @@ void registerComponentFunctions(Registry& r) {
                for (auto& f : c.features) {
                    auto m = memberMap(f);
                    m["type"] = QString::fromStdString(f.type);
-                   m["sketch"] = QString::fromStdString(f.sketch);
+                   if (!f.sketch.empty()) m["sketch"] = QString::fromStdString(f.sketch);
                    if (!f.profile.empty()) m["profile"] = toVariant(f.profile);
+                   if (!f.taper.empty()) m["taper"] = QString::fromStdString(f.taper);
+                   if (!f.angle.empty()) m["angle"] = QString::fromStdString(f.angle);
+                   if (!f.edges.empty()) m["edges"] = toVariant(f.edges);
+                   if (!f.faces.empty()) m["faces"] = toVariant(f.faces);
+                   if (!f.hinge.empty()) m["hinge"] = QString::fromStdString(f.hinge);
+                   if (!f.sections.empty()) {
+                       QVariantList secs;
+                       for (auto& sec : f.sections) {
+                           QVariantMap sm;
+                           if (!sec.point.empty()) sm["point"] = QString::fromStdString(sec.point);
+                           else sm["sketch"] = QString::fromStdString(sec.sketch);
+                           if (!sec.profile.empty()) sm["profile"] = QString::fromStdString(sec.profile);
+                           secs.push_back(sm);
+                       }
+                       m["sections"] = secs;
+                   }
+                   if (f.ruled) m["ruled"] = true;
                    if (!f.distance.empty()) m["distance"] = QString::fromStdString(f.distance);
                    if (f.symmetric) m["symmetric"] = true;
                    if (f.reverse) m["reverse"] = true;
