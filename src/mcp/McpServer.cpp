@@ -133,7 +133,14 @@ QFuture<QJsonObject> McpServer::handle(const QJsonObject& msg) {
     auto ready = [](QJsonObject o) { return QtFuture::makeReadyValueFuture(o); };
 
     if (msg.value("jsonrpc").toString() != "2.0") return ready(rpcError(id, -32600, "jsonrpc must be \"2.0\""));
-    if (notification) return ready({});   // notifications/initialized, cancelled, ...
+    if (notification) {
+        if (method == "notifications/cancelled") {
+            QJsonValue rid = params.value("requestId");
+            session_->noteCancelled(rid.isString() ? rid.toString().toStdString()
+                                                   : QString::number(rid.toVariant().toLongLong()).toStdString());
+        }
+        return ready({});   // notifications/initialized, ...
+    }
     if (method == "initialize") return ready(rpcResult(id, initializeResult(params)));
     if (method == "ping") return ready(rpcResult(id, {}));
     if (method == "tools/list") return ready(rpcResult(id, toolsList()));
@@ -143,7 +150,8 @@ QFuture<QJsonObject> McpServer::handle(const QJsonObject& msg) {
         for (auto& t : script::Session::tools()) known |= t.name == name;
         if (!known) return ready(rpcError(id, -32602, "unknown tool: " + QString::fromStdString(name)));
         QJsonObject args = params.value("arguments").toObject();
-        return session_->submit(name, args).then([id](const script::ToolReply& r) { return rpcResult(id, toolResult(r)); });
+        std::string key = id.isString() ? id.toString().toStdString() : QString::number(id.toVariant().toLongLong()).toStdString();
+        return session_->submit(name, args, "mcp", key).then([id](const script::ToolReply& r) { return rpcResult(id, toolResult(r)); });
     }
     if (method == "resources/list") return ready(rpcResult(id, {{"resources", QJsonArray{}}}));
     if (method == "prompts/list") return ready(rpcResult(id, {{"prompts", QJsonArray{}}}));

@@ -75,6 +75,30 @@ private slots:
         QCOMPARE(int(ses.revisions().all().size()), 7);
         QCOMPARE(int(ses.revisions().current().project->component("Main")->dimensions.size()), 6);
     }
+
+    void cancellation() {
+        // [MCP-4] A cancellation that arrives after an edit was applied is reported in
+        // the next reply, with the revision; a cancelled call that has not run is skipped.
+        script::Session ses(Project::newProject(""), {});
+        mcp::McpServer srv(&ses);
+        auto r = wait(srv.handle(req(7, "tools/call", {{"name", "edit"}, {"arguments", QJsonObject{{"script",
+            "declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"}}}})));
+        QVERIFY(!r["result"].toObject()["isError"].toBool());
+        QVERIFY(wait(srv.handle({{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"},
+                                 {"params", QJsonObject{{"requestId", 7}}}})).isEmpty());
+        r = wait(srv.handle(req(8, "tools/call", {{"name", "query"}, {"arguments", QJsonObject{{"script", "return 1;"}}}})));
+        QString text = r["result"].toObject()["content"].toArray()[0].toObject()["text"].toString();
+        QVERIFY2(text.contains("notice: the call you cancelled (request 7)") && text.contains("revision #2"), qPrintable(text));
+        // Only once.
+        r = wait(srv.handle(req(9, "tools/call", {{"name", "query"}, {"arguments", QJsonObject{{"script", "return 1;"}}}})));
+        QVERIFY(!r["result"].toObject()["content"].toArray()[0].toObject()["text"].toString().contains("notice"));
+        // Cancelled before running: skipped, nothing applied.
+        ses.noteCancelled("10");
+        r = wait(srv.handle(req(10, "tools/call", {{"name", "edit"}, {"arguments", QJsonObject{{"script",
+            "declare_dimension(\"Main\", \"b\", \"mm\", 1, \"B\");"}}}})));
+        QVERIFY(r["result"].toObject()["content"].toArray()[0].toObject()["text"].toString().contains("Cancelled"));
+        QVERIFY(!ses.revisions().current().project->component("Main")->dimension("b"));
+    }
 };
 
 QTEST_MAIN(TestMcp)

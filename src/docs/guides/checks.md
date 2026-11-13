@@ -8,8 +8,15 @@ assembled branch: "these two points are on the same side of this line" catches a
 
 ## check_design
 Like compile plus lint for one Component: it solves, rebuilds, and reports every problem with severity, the members
-involved, measured values and a hint. In this milestone it covers solving, redundancy, references, anchors, body
-validity (valid solid, positive volume) and declared checks, plus the DOF count. It states what it does not check yet:
-interference, clearance, keep-outs, containment and floating bodies need instances (later milestones).
+involved, measured values and a hint. It covers solving, redundancy, references, anchors, body validity (valid solid,
+positive volume), layer merges and modifiers, keep-outs, interference and declared checks, plus the DOF count. It
+states what it does not check yet: clearance, containment and floating bodies (later milestones).
+
+## Interference
+Two different parts (bodies in material layers) must not share volume. Touching is fine. Each overlap is reported
+with both body paths, the common volume, its centre and its extent, so you can see which way to move. Bodies of one
+layer are fused into one part, so parts that are meant to be one piece belong in one layer (merge instance layers
+with declare_layer {merge}). Construction layers and reference instances never count. Run check_design after placing
+anything next to something else: a part sketched on the wrong plane shows up here first.
 
 Nothing physical is checked: no mass, strength or stability.

@@ -15,7 +15,9 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QThreadPool>
+#include <map>
 #include <mutex>
+#include <set>
 
 namespace rc::script {
 
@@ -45,9 +47,17 @@ public:
     ~Session() override;
 
     // Runs a tool call on the session thread; the future completes with the reply.
-    QFuture<ToolReply> submit(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp");
+    // `requestKey` identifies the MCP request so that a later cancellation can find it.
+    QFuture<ToolReply> submit(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp",
+                              const std::string& requestKey = {});
     // Same, synchronously (for tests and tools that run on the session thread already).
-    ToolReply call(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp");
+    ToolReply call(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp",
+                   const std::string& requestKey = {});
+
+    // The client cancelled a request [MCP-4]. A call that has not started yet is
+    // skipped; an edit that was already applied stays applied (calls are atomic),
+    // and the next reply says so, with the revision to undo.
+    void noteCancelled(const std::string& requestKey);
 
     RevisionStack& revisions() { return revisions_; }
     const RevisionStack& revisions() const { return revisions_; }
@@ -84,6 +94,11 @@ private:
     int nextCallId_ = 1;
     QThreadPool pool_;
     Limits limits_;
+
+    std::mutex cancelMutex_;
+    std::set<std::string> cancelled_;               // cancelled request keys not yet seen running
+    std::map<std::string, int> appliedByKey_;       // request key -> revision it produced (recent)
+    std::vector<std::string> notices_;              // told in the next reply
 };
 
 } // namespace rc::script

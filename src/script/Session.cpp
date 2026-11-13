@@ -79,11 +79,33 @@ bool Session::gitMode() const {
     }
 }
 
-QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& args, const std::string& source) {
-    return QtConcurrent::run(&pool_, [this, tool, args, source] { return call(tool, args, source); });
+QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& args, const std::string& source,
+                                   const std::string& requestKey) {
+    return QtConcurrent::run(&pool_, [this, tool, args, source, requestKey] { return call(tool, args, source, requestKey); });
 }
 
-ToolReply Session::call(const std::string& tool, const QJsonObject& args, const std::string& source) {
+void Session::noteCancelled(const std::string& requestKey) {
+    if (requestKey.empty()) return;
+    std::lock_guard lock(cancelMutex_);
+    auto it = appliedByKey_.find(requestKey);
+    if (it != appliedByKey_.end()) {
+        notices_.push_back("the call you cancelled (request " + requestKey + ") had already been applied as revision #" +
+                           std::to_string(it->second) + "; it is part of the design now. undo reverts it.");
+        appliedByKey_.erase(it);
+    } else {
+        cancelled_.insert(requestKey);
+    }
+}
+
+ToolReply Session::call(const std::string& tool, const QJsonObject& args, const std::string& source,
+                        const std::string& requestKey) {
+    if (!requestKey.empty()) {
+        std::lock_guard lock(cancelMutex_);
+        if (cancelled_.erase(requestKey)) {
+            // Cancelled before it ran: nothing to do, nothing recorded.
+            return {"Cancelled by the client before it ran; nothing was applied.", {}, true};
+        }
+    }
     MonitorEntry entry;
     {
         std::lock_guard lock(monitorMutex_);
@@ -104,6 +126,28 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
     } catch (const std::exception& e) {
         reply.text = std::string("internal error: ") + e.what();
         reply.isError = true;
+    }
+    {
+        std::lock_guard lock(cancelMutex_);
+        if (!requestKey.empty() && entry.revisionId) {
+            if (cancelled_.erase(requestKey))   // cancelled while it was running
+                notices_.push_back("the call you cancelled (request " + requestKey + ") finished before the "
+                                   "cancellation arrived and was applied as revision #" +
+                                   std::to_string(entry.revisionId) + "; undo reverts it.");
+            else {
+                appliedByKey_[requestKey] = entry.revisionId;
+                if (appliedByKey_.size() > 64) appliedByKey_.erase(appliedByKey_.begin());
+            }
+        } else if (!requestKey.empty()) {
+            cancelled_.erase(requestKey);       // a cancelled query has no effect to report
+        }
+        if (!notices_.empty()) {
+            // Tell the client in the very next reply, whatever it is.
+            std::string n;
+            for (auto& x : notices_) n += "\nnotice: " + x;
+            reply.text += n;
+            notices_.clear();
+        }
     }
     entry.reply = reply;
     {

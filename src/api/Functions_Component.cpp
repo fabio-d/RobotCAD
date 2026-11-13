@@ -8,6 +8,8 @@
 #include "expr/Units.h"
 #include "io/ProjectIO.h"
 
+#include <set>
+
 namespace rc::api {
 
 namespace {
@@ -55,8 +57,15 @@ void requireMemberExists(script::CallContext& ctx, const Component& c, const std
                      "both levels in one call [EXP-6, EXP-8]";
             throw reject("private_member", m, {}, "exposure");
         }
+        // A layer path naming an instance the script adds later: checked when the
+        // script ends, by the build of the final validation ("a script is validated
+        // as a whole at its end").
+        if (kind == "layer" && ctx.editMode && !c.instance(inst)) return;
     }
-    bool ok = (kind == "dimension" && c.dimension(name)) || (kind == "anchor" && c.anchor(name)) ||
+    // The implicit origin frame and its planes and axes can be exposed too.
+    static const std::set<std::string> implicitAnchors = {"origin",   "origin.xy", "origin.xz", "origin.yz",
+                                                          "origin.x", "origin.y",  "origin.z"};
+    bool ok = (kind == "dimension" && c.dimension(name)) || (kind == "anchor" && (c.anchor(name) || implicitAnchors.count(name))) ||
               (kind == "layer" && c.layer(name));
     if (!ok) {
         std::vector<std::string> names;
@@ -81,6 +90,9 @@ Impl exposeImpl(const std::string& kind) {
         e.kind = kind;
         e.member = member;
         e.as = field(opts, "as").value_or(member);
+        if (e.as.find('.') != std::string::npos && member.rfind("origin.", 0) == 0)
+            throw reject("invalid_name", ctx.currentFunction + ": give " + q(member) + " a public name with {as: ...}",
+                         {}, "anchors");
         e.requires_ = field(opts, "requires").value_or("");
         requireIdentifier(ctx, e.as, "a public name");
         for (auto& x : c.exposures)
@@ -694,7 +706,8 @@ void registerComponentFunctions(Registry& r) {
            .summary = "Make an anchor public to parents (optionally renamed)",
            .description = "Exposes an anchor so that parents can mate to it. The simplest rigid attachment is one "
                           "fixed mate between two exposed frames [MATE-1]. Of two coincident child anchors, expose one "
-                          "and drop the other [EXP-4].",
+                          "and drop the other [EXP-4]. The implicit `origin` frame (and origin.xy, origin.z, ...) can be "
+                          "exposed directly, e.g. expose_anchor(C, \"origin\", {as: \"mount_frame\"}).",
            .reply = "{ ok: true, exposed_as: the public name }.",
            .errors = {"unknown anchor", "public name already used"},
            .guides = {"anchors"},
@@ -982,14 +995,15 @@ void registerComponentFunctions(Registry& r) {
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false}},
            .returns = "{ values: { [path: string]: number }, units: string }",
-           .summary = "Current solved values of every unknown",
+           .summary = "Current solved values of every unknown (read them from .values)",
            .description = "The resolved values are part of the design [START-2]: they carry the chosen branch of "
-                          "every constraint. Paths are those used by set_start_value and the DOF report.",
+                          "every constraint. Paths are those used by set_start_value and the DOF report. The values "
+                          "are under `values`, not at the top level: get_resolved_values(C).values[\"wall\"].",
            .reply = "{ values: path -> value (dimensions in their declared unit, sketch lengths in mm, angles in "
                     "deg; curve parameters of constraints are unitless), units: a reminder of the units }.",
            .errors = {"unknown Component"},
            .guides = {"constraints"},
-           .example = "return get_resolved_values(\"Main\");",
+           .example = "var v = get_resolved_values(\"Main\").values;\nreturn Object.keys(v).length;",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
                const Component& c = ctx.component(comp);

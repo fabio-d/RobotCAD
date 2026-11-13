@@ -80,4 +80,8 @@ void clearBuildCache();
 // that declares a keep-out must not enter it.
 std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built);
 
+// [CD-1] Material parts that share volume (touching is allowed). Construction
+// layers and reference instances are excluded.
+std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built);
+
 } // namespace rc::geom

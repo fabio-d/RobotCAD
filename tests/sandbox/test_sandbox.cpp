@@ -57,6 +57,72 @@ private slots:
         QCOMPARE(int(ses.revisions().all().size()), 4);     // undo and redo are revisions too
     }
 
+    void changeReportGivesWorldDirections() {
+        // A plane translated from the origin keeps the origin's +Z normal; the report says so.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("declare_anchor(\"Main\", \"back_plane\", \"plane\", \"translate(origin, -7mm, 0mm, 0mm)\", \"Back\");\n"
+                                    "declare_anchor(\"Main\", \"side_plane\", \"plane\", \"origin.yz\", \"Side\");\n"
+                                    "create_sketch(\"Main\", \"p\", \"origin.xz\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).contains("anchor back_plane (plane): through (-7, 0, 0), normal +Z"), qPrintable(txt(r)));
+        QVERIFY2(txt(r).contains("anchor side_plane (plane): through (0, 0, 0), normal +X"), qPrintable(txt(r)));
+        QVERIFY2(txt(r).contains("sketch p on origin.xz") && txt(r).contains("normal -Y"), qPrintable(txt(r)));
+        // Unchanged anchors are not repeated.
+        r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));
+        QVERIFY2(!txt(r).contains("back_plane"), qPrintable(txt(r)));
+    }
+
+    void exposeOriginAndLateMerge() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"shapes::Peg\", \"A peg\");\n"
+            "declare_layer(\"shapes::Peg\", \"body\", \"material\", \"materials::PLA\", \"Body\");\n"
+            "create_sketch(\"shapes::Peg\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"shapes::Peg\", \"base\", circle(\"rim\", {radius: 2}));\n"
+            "add_constraint(\"shapes::Peg\", sketch(\"base\", coincident(\"rim.centre\", \"origin\")));\n"
+            "add_constraint(\"shapes::Peg\", sketch(\"base\", equation(\"rim.radius = 2mm\")));\n"
+            "add_feature(\"shapes::Peg\", extrude(\"peg\", {sketch: \"base\", distance: 5, layer: \"body\"}));\n"
+            "expose_anchor(\"shapes::Peg\", \"origin\", {as: \"base_frame\"});\n"
+            "expose_layer(\"shapes::Peg\", \"body\");\n"
+            // The merge names an instance added further down: checked when the script ends.
+            "declare_layer(\"Main\", \"pegs\", \"material\", \"materials::PLA\", \"Pegs\", {merge: [\"peg_a.body\"]});\n"
+            "add_instance(\"Main\", \"peg_a\", \"shapes::Peg\", {doc: \"First peg\"});\n"
+            "add_constraint(\"Main\", mate_fixed(\"peg_a.base_frame\", \"origin\"));"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        // A merge naming an instance that never appears still fails at the end.
+        r = ses.call("edit", s("declare_layer(\"Main\", \"more\", \"material\", \"materials::PLA\", \"More\", {merge: [\"peg_z.body\"]});"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("peg_z"), qPrintable(txt(r)));
+    }
+
+    void interferenceVersusTouching() {
+        // [CD-1] Two parts sharing volume are reported; touching parts are not.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_dimension(\"Main\", \"lift\", \"mm\", 3, \"Height of the upper disc\");\n"
+            "add_constraint(\"Main\", equation(\"lift = 3mm\", {name: \"fix_lift\"}));\n"
+            "declare_anchor(\"Main\", \"upper_plane\", \"plane\", \"offset(origin.xy, lift)\", \"Bottom of the upper disc\");\n"
+            "for (const [layer, plane] of [[\"lower\", \"origin.xy\"], [\"upper\", \"upper_plane\"]]) {\n"
+            "  declare_layer(\"Main\", layer, \"material\", \"materials::PLA\", \"A disc\");\n"
+            "  create_sketch(\"Main\", layer + \"_section\", plane);\n"
+            "  add_sketch_entity(\"Main\", layer + \"_section\", circle(\"rim\", {radius: 5}));\n"
+            "  add_constraint(\"Main\", sketch(layer + \"_section\", coincident(\"rim.centre\", \"origin\")));\n"
+            "  add_constraint(\"Main\", sketch(layer + \"_section\", equation(\"rim.radius = 5mm\")));\n"
+            "  add_feature(\"Main\", extrude(layer + \"_disc\", {sketch: layer + \"_section\", distance: 5, layer: layer}));\n"
+            "}"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("query", s("return check_design(\"Main\").problems.filter(p => p.code == \"interference\");"));
+        QVERIFY2(txt(r).contains("parts `lower` and `upper` overlap") && txt(r).contains("157.1 mm3"), qPrintable(txt(r)));
+        r = ses.call("edit", s("set_constraint_value(\"Main\", \"fix_lift\", \"lift = 5mm\");"));
+        if (r.isError) r = ses.call("edit", s("remove_member(\"Main\", \"constraint\", \"fix_lift\");\n"
+                                              "add_constraint(\"Main\", equation(\"lift = 5mm\", {name: \"fix_lift\"}));"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("query", s("return check_design(\"Main\").problems.filter(p => p.code == \"interference\").length;"));
+        QCOMPARE(txt(r), QString("0"));
+    }
+
     void mutatingFunctionsDoNotExistInQuery() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("query", s("create_component(\"X\", \"doc\");"));

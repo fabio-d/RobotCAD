@@ -5,6 +5,7 @@
 
 #include "api/Convert.h"
 #include "api/Registry.h"
+#include "eval/Anchors.h"
 #include "eval/Validate.h"
 #include "render/ComponentView.h"
 #include "render/SketchImage.h"
@@ -358,6 +359,58 @@ std::string formatProposal(const eval::Proposal& p, int line, const std::string&
 
 } // namespace
 
+// World directions of anchors and sketch planes an edit added or redefined, so
+// that a plane facing the wrong way shows up in the change report.
+std::string vecText(const Eigen::Vector3d& v) {
+    char b[96];
+    auto z = [](double x) { return std::abs(x) < 1e-9 ? 0.0 : x; };
+    std::snprintf(b, sizeof b, "(%.4g, %.4g, %.4g)", z(v.x()), z(v.y()), z(v.z()));
+    return b;
+}
+
+std::string dirText(const Eigen::Vector3d& v) {
+    static const char* names[] = {"X", "Y", "Z"};
+    for (int i = 0; i < 3; ++i)
+        if (std::abs(std::abs(v[i]) - 1.0) < 1e-9) return std::string(v[i] > 0 ? "+" : "-") + names[i];
+    return vecText(v);
+}
+
+std::string placementReport(const Project& before, const Project& after, const std::string& qn) {
+    const Component* c = after.component(qn);
+    if (!c) return {};
+    const Component* old = before.component(qn);
+    std::ostringstream o;
+    try {
+        eval::ComponentSystem cs(after, *c, after.resolvedFor(qn));
+        eval::AnchorEvaluator ae(cs);
+        for (auto& an : c->anchors) {
+            const Anchor* prev = old ? old->anchor(an.name) : nullptr;
+            if (prev && prev->definition == an.definition && prev->type == an.type) continue;
+            eval::Placement pl;
+            try { pl = ae.anchor(an.name); } catch (const Rejection&) { continue; }
+            o << "\n  anchor " << an.name << " (" << an.type << "): ";
+            if (an.type == "point") o << "at " << vecText(pl.origin);
+            else if (an.type == "axis") o << "through " << vecText(pl.origin) << ", direction " << dirText(pl.z);
+            else if (an.type == "plane") o << "through " << vecText(pl.origin) << ", normal " << dirText(pl.z);
+            else if (an.type == "frame")
+                o << "at " << vecText(pl.origin) << ", x " << dirText(pl.x) << ", y " << dirText(pl.y) << ", z " << dirText(pl.z);
+            else o << "at " << vecText(pl.origin);
+        }
+        for (auto& sk : c->sketches) {
+            const Sketch* prev = old ? old->sketch(sk.name) : nullptr;
+            if (prev && prev->plane == sk.plane) continue;
+            eval::Placement pl;
+            try { pl = ae.sketchPlane(sk.name); } catch (const Rejection&) { continue; }
+            o << "\n  sketch " << sk.name << " on " << sk.plane << ": origin " << vecText(pl.origin) << ", sketch x = "
+              << dirText(pl.x) << ", sketch y = " << dirText(pl.y) << ", normal " << dirText(pl.z)
+              << " (an extrude goes along the normal; reverse goes against it)";
+        }
+    } catch (const Rejection&) {
+    } catch (const std::exception&) {
+    }
+    return o.str();
+}
+
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
                        const Limits& limits) {
     ScriptResult res;
@@ -548,6 +601,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 if (d.unreliable) o << " (count unreliable here)";
             } catch (const Rejection&) {
             }
+            o << placementReport(start, ctx.project, qn);
         }
         for (auto& f : ctx.flags) o << "\nflag: " << f;
         for (auto& w : warnings) o << "\nwarning: " << w;

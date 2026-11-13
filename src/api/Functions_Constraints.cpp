@@ -463,9 +463,9 @@ void registerConstraintFunctions(Registry& r) {
            .description = "Solves, builds and checks a Component and lists every problem with severity, members, "
                           "measured values and a hint [CD-*]. It covers: solving, redundancy, references, body validity "
                           "(valid, positive volume), layer merges and modifiers (misses, slivers, gaps, line contact), "
-                          "keep-out volumes (no part from outside the declaring instance may enter one), declared "
-                          "checks and DOF. Interference between parts, clearance, containment and floating bodies come "
-                          "later; the reply says so.",
+                          "keep-out volumes (no part from outside the declaring instance may enter one), interference "
+                          "(two different parts sharing volume; touching is fine), declared checks and DOF. Clearance, "
+                          "containment and floating bodies come later; the reply says so.",
            .reply = "{ design_dof, joint_dof, bodies: number of bodies, parts: bodies in material layers, problems: "
                     "array of { severity, code, message, members?, hint?, guide? }, not_checked: what this "
                     "report does not cover }.",
@@ -496,11 +496,12 @@ void registerConstraintFunctions(Registry& r) {
                    m["bodies"] = int(built.bodies.size());
                    m["parts"] = parts;
                    for (auto& p : geom::checkKeepOuts(comp, built)) problems.push_back(toVariant(p));
+                   for (auto& p : geom::checkInterference(comp, built)) problems.push_back(toVariant(p));
                } catch (const Rejection&) {
                }
                m["problems"] = problems;
-               m["not_checked"] = "interference between parts, clearance, containment and floating bodies (later "
-                                  "milestones)";
+               m["not_checked"] = "clearance, containment and floating bodies (later milestones); interference "
+                                  "only at the current position (poses arrive with joints)";
                return reply(ctx, m);
            }});
 }

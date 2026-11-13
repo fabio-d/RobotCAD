@@ -683,6 +683,71 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
     return out;
 }
 
+std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built) {
+    // [CD-1] Two different material bodies must not share volume. Touching is
+    // fine (the common part has no volume); construction layers and reference
+    // instances never count.
+    std::vector<Problem> out;
+    struct Item {
+        const Body* body;
+        Bnd_Box box;
+    };
+    std::vector<Item> items;
+    for (auto& b : built.bodies) {
+        if (b.construction || b.reference || !b.shape || b.through) continue;
+        Item it{&b, {}};
+        BRepBndLib::Add(*b.shape, it.box, false);
+        items.push_back(it);
+    }
+    auto num = [](double v) {
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%.4g", std::fabs(v) < 1e-6 ? 0.0 : v);
+        return std::string(buf);
+    };
+    for (size_t i = 0; i < items.size(); ++i)
+        for (size_t j = i + 1; j < items.size(); ++j) {
+            if (items[i].box.IsOut(items[j].box)) continue;
+            const Body& a = *items[i].body;
+            const Body& b = *items[j].body;
+            try {
+                BRepAlgoAPI_Common common(*a.shape, *b.shape);
+                common.SetFuzzyValue(kFuzzy);
+                common.Build();
+                if (!common.IsDone()) continue;
+                double vol = 0;
+                gp_Pnt centre;
+                GProp_GProps total;
+                for (auto& sd : solidsOf(common.Shape())) {
+                    GProp_GProps g;
+                    BRepGProp::VolumeProperties(sd, g);
+                    total.Add(g);
+                    vol += g.Mass();
+                }
+                if (vol <= std::pow(kMinFeatureSize, 3)) continue;
+                centre = total.CentreOfMass();
+                Bnd_Box box;
+                BRepBndLib::AddOptimal(common.Shape(), box, false, false);
+                double x0, y0, z0, x1, y1, z1;
+                box.Get(x0, y0, z0, x1, y1, z1);
+                Problem p;
+                p.code = "interference";
+                p.component = component;
+                p.message = "parts `" + bodyKey(a) + "` and `" + bodyKey(b) + "` overlap: " + num(vol) +
+                            " mm3 in common, centred at (" + num(centre.X()) + ", " + num(centre.Y()) + ", " +
+                            num(centre.Z()) + "), spanning " + num(x1 - x0) + " x " + num(y1 - y0) + " x " +
+                            num(z1 - z0) + " mm";
+                p.hint = "move one of them; if they are meant to be one part, give them one layer (or merge the "
+                         "instance layers with declare_layer {merge}); if one should make room for the other, cut it "
+                         "with a modifier";
+                p.guide = "checks";
+                p.members = {bodyKey(a), bodyKey(b)};
+                out.push_back(p);
+            } catch (const Standard_Failure&) {
+            }
+        }
+    return out;
+}
+
 namespace {
 // [BLD-C1] Identity of a Component's build: a 128-bit hash of everything the build reads.
 struct BuildKey {
