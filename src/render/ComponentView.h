@@ -48,6 +48,8 @@ struct ViewRequest {
     std::vector<RulerSpec> rulers;
     std::string section;                      // a plane anchor; empty for none
     std::string title;
+    // [RV-7] More poses of the same Component, drawn ghosted over the first.
+    std::vector<eval::ComponentSystem*> ghostPoses;
 };
 
 struct ViewResult {

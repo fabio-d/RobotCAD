@@ -137,6 +137,19 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             bodies.push_back(hb);
         }
     }
+    std::deque<geom::BuildResult> ghostBuilds;
+    for (size_t g = 0; g < req.ghostPoses.size(); ++g) {
+        ghostBuilds.push_back(geom::build(project, *req.ghostPoses[g]));
+        for (auto& b : ghostBuilds.back().bodies) {
+            if (b.construction || b.reference) continue;
+            ViewBody vb;
+            vb.key = bodyKey(b) + "@pose" + std::to_string(g + 2);
+            vb.mesh = &b.mesh;
+            vb.colour = QColor(QString::fromStdString(b.colour));
+            vb.style.transparency = 0.7;
+            bodies.push_back(vb);
+        }
+    }
     auto& ae = cs.anchors();
     std::vector<ViewAnchor> anchors;
     for (auto& name : req.anchors) {

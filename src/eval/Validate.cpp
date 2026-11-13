@@ -1,4 +1,6 @@
 #include "eval/Validate.h"
+#include "eval/Mechanism.h"
+#include "eval/Poses.h"
 
 #include "expr/Ast.h"
 #include "eval/Anchors.h"
@@ -675,6 +677,22 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             }
         }
         for (auto& p : evaluateChecks(cs)) out.push_back(p);
+        // [JNT-6, LNK-5] Joints relate two different links, in open chains.
+        {
+            auto mech = analyzeMechanism(cs);
+            for (auto& p : mech.problems) withComponent(p);
+            // [POSE-2, POSE-6] Every pose resolves and stays in range; an articulated Component has `home`.
+            for (auto& ps : comp->poses) {
+                std::vector<Problem> pp;
+                poseValues(project, *comp, ps.name, pp);
+                for (auto& p : pp) withComponent(p);
+            }
+            if (!comp->joints.empty() && !comp->pose("home"))
+                withComponent(Problem{Severity::Warning, "missing_home",
+                                      q(qn) + " has joints but no pose `home`; geometry is evaluated with its joints at 0 "
+                                              "(or the nearest range end) [POSE-2]",
+                                      {}, "define_pose(\"" + qn + "\", \"home\", {...}, \"...\")", "joints"});
+        }
         // Anchors and sketch planes evaluate [ANC-*, SK-1].
         {
             AnchorEvaluator ae(cs);

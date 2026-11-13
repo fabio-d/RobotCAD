@@ -36,6 +36,9 @@ struct ParamValues {
 ParamValues bindParameters(const Component& c, const std::map<std::string, std::string>& overrides = {},
                            const ParamValues* bound = nullptr);
 
+// Value of a constant expression ("90deg", "-(1rad - 90deg)"), internal units. Throws Rejection.
+double evaluateConstant(const std::string& text, const std::string& what);
+
 // Evaluates a `requires` condition; empty means true.
 bool requiresHolds(const std::string& condition, const Component& c, const ParamValues& pv);
 
@@ -56,6 +59,23 @@ struct BuiltConstraint {
     std::string branchText[2];      // human description of each branch
     std::string branchName[2];      // stable name to choose a branch up front ({branch: "..."}); empty: letters only
     std::vector<std::string> warnings;
+    // [LNK-1] Mates: the instance node each anchor rides on (instance path from the root, "" = root).
+    bool mate = false;
+    std::string rider[2];
+};
+
+// [JNT-1] A joint as built: its variables (unknowns, canonical paths) and the pins
+// that hold them at the current pose.
+struct BuiltJoint {
+    std::string name;                   // as declared
+    std::string instancePath;           // level that declares it ("" = root)
+    Joint decl;
+    std::vector<int> vars;              // unknown indices, in jointVariables() order
+    std::vector<int> pins;              // pose pin blocks, same order
+    std::string rider[2];               // nodes of anchors a and b
+    bool pinnedByParent = false;        // [JX-4]
+    ad::Var axisO[3], axisZ[3];         // a's origin and Z axis, in the declaring level's frame
+    std::string path(size_t var) const; // canonical path of a variable
 };
 
 struct DofGroup {
@@ -90,6 +110,8 @@ struct BuildOptions {
     std::map<std::string, int> forcedBranch;
     std::set<std::string> skipConstraints;            // constraint names left out
     std::map<std::string, std::string> parameterOverrides;
+    // [POSE-2] Joint values (canonical path -> internal value); unset: the `home` pose.
+    std::optional<std::map<std::string, double>> jointValues;
     // A mate being added: its moving instance's start orientation may be turned
     // so that the local solver starts on the requested branch.
     std::string alignStartFor;
@@ -99,6 +121,7 @@ struct BuildOptions {
 };
 
 class AnchorEvaluator;
+struct SymPlacement;
 
 // The placement of an instance: unknown indices of its translation (x, y, z)
 // and unit quaternion (w, x, y, z), in the parent's frame.
@@ -188,6 +211,19 @@ public:
     // Builds an extra temporary block pinning an unknown to a value (for moving).
     int addPin(int unknown, double value);
 
+    // Joints of this level and below.
+    std::vector<const BuiltJoint*> allJoints() const;
+    // Current joint values by canonical path ("head/pan_servo.shaft").
+    std::map<std::string, double> jointValues() const;
+    // Moves the pose pins to new values (canonical paths; others keep theirs). Returns false for an unknown path.
+    bool setJointValue(const std::string& path, double value);
+    // Moves to a pose in steps (no step larger than `maxStep` rad or mm), solving placements with
+    // dimensions held, so the solver follows the motion continuously.
+    solver::SolveResult moveToPose(const std::map<std::string, double>& target, double maxStepAngle = 0.35,
+                                   double maxStepLength = 20.0);
+    // Instance node of a symbolic anchor: the deepest instance whose placement it depends on.
+    std::string riderOf(const SymPlacement& p) const;
+
     std::string declaredIn(const std::string& sketch) const;
 
     struct Scope;   // name resolution in a sketch or the Component (implementation detail)
@@ -207,6 +243,7 @@ private:
                     const ParamValues& params, ResolvedValues stored, ResolvedValues fallback,
                     std::vector<std::string> chain);
     void buildInstances();
+    void addJoint(const Joint& j);
     void addMate(const Constraint& c, BuiltConstraint& bc, std::vector<int>& rows0, std::vector<int>& rows1,
                  int& nominal);
     void alignStart(const std::string& constraint, int branch);
@@ -252,6 +289,9 @@ private:
     Component comp_;
     ParamValues params_;
     std::vector<BuiltConstraint> built_;
+    std::vector<BuiltJoint> joints_;
+    std::map<std::string, double> jointValues_;   // relative to this level
+    bool pinnedByParent_ = false;
     std::map<std::string, int> index_;
     std::map<std::string, std::map<std::string, EntityVars>> entities_; // sketch -> entity -> vars
     std::map<std::string, std::pair<expr::NodePtr, std::string>> definitions_; // dim -> (rhs, scope)

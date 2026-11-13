@@ -60,6 +60,46 @@ const Exposure* Component::exposure(const std::string& kind, const std::string& 
     return nullptr;
 }
 
+const Joint* Component::joint(const std::string& n) const {
+    for (auto& j : joints)
+        if (j.name == n) return &j;
+    return nullptr;
+}
+
+const Pose* Component::pose(const std::string& n) const {
+    for (auto& p : poses)
+        if (p.name == n) return &p;
+    return nullptr;
+}
+
+const std::vector<std::string>& jointTypes() {
+    static const std::vector<std::string> t = {"revolute", "prismatic", "cylindrical", "spherical",
+                                               "universal", "planar",    "free"};
+    return t;
+}
+
+// [JNT-2] b = a * T(variables). Rotations are about a's axes, applied in the listed order.
+const std::vector<JointVariable>* jointVariables(const std::string& type) {
+    static const std::map<std::string, std::vector<JointVariable>> vars = {
+        {"revolute", {{"", true, "rotation about a's Z axis"}}},
+        {"prismatic", {{"", false, "translation along a's Z axis"}}},
+        {"cylindrical", {{"angle", true, "rotation about a's Z axis"}, {"slide", false, "translation along a's Z axis"}}},
+        {"spherical",
+         {{"yaw", true, "rotation about a's Z axis"}, {"pitch", true, "then about the turned Y axis"},
+          {"roll", true, "then about the turned X axis"}}},
+        {"universal", {{"angle_x", true, "rotation about a's X axis"}, {"angle_y", true, "then about the turned Y axis"}}},
+        {"planar",
+         {{"x", false, "translation along a's X axis"}, {"y", false, "translation along a's Y axis"},
+          {"angle", true, "rotation about a's Z axis"}}},
+        {"free",
+         {{"x", false, "translation along a's X axis"}, {"y", false, "translation along a's Y axis"},
+          {"z", false, "translation along a's Z axis"}, {"yaw", true, "rotation about a's Z axis"},
+          {"pitch", true, "then about the turned Y axis"}, {"roll", true, "then about the turned X axis"}}},
+    };
+    auto it = vars.find(type);
+    return it == vars.end() ? nullptr : &it->second;
+}
+
 std::vector<std::string> Component::kindsOf(const std::string& n) const {
     std::vector<std::string> k;
     if (parameter(n)) k.push_back("parameter");
@@ -71,6 +111,8 @@ std::vector<std::string> Component::kindsOf(const std::string& n) const {
     if (check(n)) k.push_back("check");
     if (instance(n)) k.push_back("instance");
     if (modifier(n)) k.push_back("modifier");
+    if (joint(n)) k.push_back("joint");
+    if (pose(n)) k.push_back("pose");
     for (auto& c : constraints)
         if (c.name == n) { k.push_back("constraint"); break; }
     return k;
@@ -84,6 +126,8 @@ void Component::sortMembers() {
     sortByName(sketches);
     sortByName(checks);
     sortByName(instances);
+    sortByName(joints);
+    sortByName(poses);
     for (auto& s : sketches) sortByName(s.entities);
     std::stable_sort(exposures.begin(), exposures.end(), [](auto& a, auto& b) {
         return a.kind != b.kind ? a.kind < b.kind : a.as < b.as;

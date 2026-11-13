@@ -1,6 +1,7 @@
 #include "eval/ComponentSystem.h"
 
 #include "eval/Anchors.h"
+#include "eval/Poses.h"
 #include "eval/Loops.h"
 #include "expr/Ast.h"
 
@@ -185,6 +186,11 @@ ParamValues bindParameters(const Component& c, const std::map<std::string, std::
     };
     for (auto& p : c.parameters) bind(p);
     return pv;
+}
+
+double evaluateConstant(const std::string& text, const std::string& what) {
+    static const Component empty;
+    return evalParamExpr(text, empty, ParamValues{}, what);
 }
 
 bool requiresHolds(const std::string& condition, const Component& c, const ParamValues& pv) {
@@ -621,6 +627,11 @@ ComponentSystem::ComponentSystem(const Project& project, const Component& compon
     targets_ = options.targets;
     forced_ = options.forcedBranch;
     params_ = bindParameters(comp_, options.parameterOverrides);
+    if (options.jointValues) jointValues_ = *options.jointValues;
+    else {
+        std::vector<Problem> ignored;   // reported by validation and check_design
+        jointValues_ = poseValues(project_, comp_, "home", ignored);
+    }
     build(stored_, options);
 }
 
@@ -642,6 +653,13 @@ ComponentSystem::ComponentSystem(ComponentSystem& parent, const Instance& inst, 
     for (auto& [k, b] : parent.forced_)
         if (k.compare(0, mine.size(), mine) == 0) opt.forcedBranch[k.substr(mine.size())] = b;
     forced_ = opt.forcedBranch;
+    // Joint values of this subtree: the parent's entries under "inst." and "inst/".
+    for (auto& [k, v] : parent.jointValues_) {
+        if (k.size() > inst.name.size() && k.compare(0, inst.name.size(), inst.name) == 0 &&
+            (k[inst.name.size()] == '.' || k[inst.name.size()] == '/'))
+            jointValues_[k.substr(inst.name.size() + 1)] = v;
+    }
+    pinnedByParent_ = parent.pinnedByParent_ || !inst.pose.empty();
     build(stored_, opt);
 }
 
@@ -984,6 +1002,195 @@ void ComponentSystem::build(const ResolvedValues& stored, const BuildOptions& op
         if (opt.skipConstraints.count(c.name)) continue;
         addConstraint(c, "", stored, opt);
     }
+    for (auto& j : comp_.joints) {
+        if (!present(j)) { absent_.insert("joint:" + j.name); continue; }
+        addJoint(j);
+    }
+}
+
+std::string BuiltJoint::path(size_t var) const {
+    const auto* vs = jointVariables(decl.type);
+    std::string local = !vs || (*vs)[var].suffix.empty() ? name : name + "." + (*vs)[var].suffix;
+    return instancePath.empty() ? local : instancePath + "." + local;
+}
+
+std::string ComponentSystem::riderOf(const SymPlacement& p) const {
+    std::vector<int> deps, all;
+    for (const V3* v : {&p.o, &p.x, &p.z})
+        for (int i = 0; i < 3; ++i) {
+            ad::Var c = (*v)[i];
+            if (!c.g || c.id < 0) continue;
+            deps.clear();
+            sys_.graph.dependencies(c.id, deps);
+            all.insert(all.end(), deps.begin(), deps.end());
+        }
+    std::string best = instancePath_;
+    int bestDepth = -1;
+    for (int u : all) {
+        const auto& un = sys_.unknowns[size_t(u)];
+        if (un.role != solver::UnknownRole::Placement) continue;
+        static const std::string suffix = ".placement";
+        if (un.owner.size() <= suffix.size()) continue;
+        std::string s = un.owner.substr(0, un.owner.size() - suffix.size());   // "a/b.name"
+        auto d = s.rfind('.');
+        if (d != std::string::npos) s[d] = '/';
+        int depth = int(std::count(s.begin(), s.end(), '/'));
+        if (depth > bestDepth) { bestDepth = depth; best = s; }
+    }
+    return best;
+}
+
+// [JNT-1, JNT-2] b's frame = a's frame moved by the joint variables. Nine rows of rank 6,
+// like mate_fixed; the variables are held by pose pins [MOT-2].
+void ComponentSystem::addJoint(const Joint& j) {
+    auto fail = [&](const std::string& msg, const std::string& hint = {}) {
+        auto r = reject("invalid_joint", "joint `" + j.name + "` (" + j.type + "): " + msg, hint, "joints", {j.name});
+        r.problem.component = comp_.qualifiedName;
+        return r;
+    };
+    const auto* vars = jointVariables(j.type);
+    if (!vars) {
+        std::string m = "unknown joint type `" + j.type + "`";
+        auto sug = expr::suggestNames(j.type, jointTypes());
+        if (!sug.empty()) m += "; did you mean `" + sug[0] + "`?";
+        throw fail(m);
+    }
+    auto& ae = anchors();
+    auto frame = [&](const std::string& ref) {
+        SymPlacement p;
+        try {
+            p = ae.symEvaluate(ref, "joint `" + j.name + "`");
+        } catch (Rejection& r) {
+            r.problem.component = comp_.qualifiedName;
+            r.problem.members.push_back(j.name);
+            throw;
+        }
+        if (p.type != "frame")
+            throw fail("`" + ref + "` is a " + p.type + "; a joint relates two frames",
+                       "a frame carries the joint axis as its Z axis; derive one, e.g. frame(point, axis)");
+        return p;
+    };
+    SymPlacement a = frame(j.a), b = frame(j.b);
+    BuiltJoint bj;
+    bj.name = j.name;
+    bj.instancePath = instancePath_;
+    bj.decl = j;
+    bj.pinnedByParent = pinnedByParent_;
+    bj.rider[0] = riderOf(a);
+    bj.rider[1] = riderOf(b);
+    for (int i = 0; i < 3; ++i) {
+        bj.axisO[i] = a.o[i];
+        bj.axisZ[i] = a.z[i];
+    }
+    std::vector<Var> q;
+    for (auto& v : *vars) {
+        std::string local = v.suffix.empty() ? j.name : j.name + "." + v.suffix;
+        double start = 0.0;
+        if (auto it = jointValues_.find(local); it != jointValues_.end()) start = it->second;
+        solver::Unknown u;
+        u.path = prefix_ + local;
+        u.owner = prefix_ + j.name;
+        u.role = solver::UnknownRole::Joint;
+        u.angle = v.angle;
+        u.value = start;
+        int idx = sys_.addUnknown(u);
+        index_[local] = idx;
+        bj.vars.push_back(idx);
+        q.push_back(sys_.var(idx));
+    }
+    // Compose: translations along a's axes, then rotations about the turned axes.
+    V3 o = a.o, x = a.x, y = a.y, z = a.z;
+    auto rotZ = [&](Var t) { Var c = ad::cos(t), s = ad::sin(t); V3 nx = x * c + y * s, ny = y * c - x * s; x = nx; y = ny; };
+    auto rotY = [&](Var t) { Var c = ad::cos(t), s = ad::sin(t); V3 nz = z * c + x * s, nx = x * c - z * s; z = nz; x = nx; };
+    auto rotX = [&](Var t) { Var c = ad::cos(t), s = ad::sin(t); V3 ny = y * c + z * s, nz = z * c - y * s; y = ny; z = nz; };
+    const std::string& T = j.type;
+    if (T == "revolute") rotZ(q[0]);
+    else if (T == "prismatic") o = o + z * q[0];
+    else if (T == "cylindrical") { o = o + z * q[1]; rotZ(q[0]); }
+    else if (T == "spherical") { rotZ(q[0]); rotY(q[1]); rotX(q[2]); }
+    else if (T == "universal") { rotX(q[0]); rotY(q[1]); }
+    else if (T == "planar") { o = o + a.x * q[0] + a.y * q[1]; rotZ(q[2]); }
+    else if (T == "free") { o = o + a.x * q[0] + a.y * q[1] + a.z * q[2]; rotZ(q[3]); rotY(q[4]); rotX(q[5]); }
+    solver::Block blk;
+    blk.name = j.name;
+    blk.declaredIn = declaredIn("");
+    V3 dp = b.o - o, dx = b.x - x, dy = b.y - y;
+    for (auto v : {dp.x, dp.y, dp.z, dx.x, dx.y, dx.z, dy.x, dy.y, dy.z}) blk.rows.push_back(v.id);
+    blk.nominal = 6;
+    sys_.blocks.push_back(blk);
+    for (size_t i = 0; i < bj.vars.size(); ++i) {
+        solver::Block pin;
+        pin.name = "(pose of joint " + prefix_ + (vars->at(i).suffix.empty() ? j.name : j.name + "." + vars->at(i).suffix) + ")";
+        pin.declaredIn = blk.declaredIn;
+        pin.internal = true;
+        pin.posePin = true;
+        pin.pinnedByParent = pinnedByParent_;
+        pin.rows = {(sys_.var(bj.vars[i]) - sys_.unknowns[size_t(bj.vars[i])].value).id};
+        pin.nominal = 1;
+        sys_.blocks.push_back(pin);
+        bj.pins.push_back(int(sys_.blocks.size()) - 1);
+    }
+    joints_.push_back(std::move(bj));
+}
+
+std::vector<const BuiltJoint*> ComponentSystem::allJoints() const {
+    std::vector<const BuiltJoint*> out;
+    for (auto& j : joints_) out.push_back(&j);
+    for (auto& name : childOrder_)
+        if (auto* c = child(name))
+            for (auto* j : c->allJoints()) out.push_back(j);
+    return out;
+}
+
+std::map<std::string, double> ComponentSystem::jointValues() const {
+    std::map<std::string, double> out;
+    for (auto* j : allJoints())
+        for (size_t i = 0; i < j->vars.size(); ++i) out[j->path(i)] = sys_.unknowns[size_t(j->vars[i])].value;
+    return out;
+}
+
+bool ComponentSystem::setJointValue(const std::string& path, double value) {
+    for (auto* j : allJoints())
+        for (size_t i = 0; i < j->vars.size(); ++i)
+            if (j->path(i) == path) {
+                sys_.blocks[size_t(j->pins[i])].rows = {(sys_.var(j->vars[i]) - value).id};
+                return true;
+            }
+    return false;
+}
+
+solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, double>& target, double maxStepAngle,
+                                                double maxStepLength) {
+    auto from = jointValues();
+    int steps = 1;
+    std::map<std::string, bool> isAngle;
+    for (auto* j : allJoints()) {
+        const auto* vs = jointVariables(j->decl.type);
+        for (size_t i = 0; i < j->vars.size(); ++i) isAngle[j->path(i)] = vs && (*vs)[i].angle;
+    }
+    for (auto& [k, v] : target) {
+        auto it = from.find(k);
+        if (it == from.end()) continue;
+        double d = std::fabs(v - it->second) / (isAngle[k] ? maxStepAngle : maxStepLength);
+        steps = std::max(steps, int(std::ceil(d)));
+    }
+    solver::SolveResult r;
+    r.converged = true;
+    solver::SolveOptions opt;
+    opt.freezeDimensions = true;
+    for (int s = 1; s <= steps; ++s) {
+        double f = double(s) / steps;
+        for (auto& [k, v] : target)
+            if (auto it = from.find(k); it != from.end()) setJointValue(k, it->second + (v - it->second) * f);
+        // The joint unknowns jump to their pins; placements follow from there.
+        for (auto* j : allJoints())
+            for (size_t i = 0; i < j->vars.size(); ++i)
+                if (auto it = target.find(j->path(i)); it != target.end() && from.count(j->path(i)))
+                    sys_.unknowns[size_t(j->vars[i])].value = from[j->path(i)] + (it->second - from[j->path(i)]) * f;
+        r = sys_.solve(sys_.allBlocks(), opt);
+        if (!r.converged) return r;
+    }
+    return r;
 }
 
 Var ComponentSystem::definitionVar(const std::string& name) const {
@@ -1670,6 +1877,14 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         bc.branchName[1] = oppositeName;
     };
     const std::string a0 = c.refs.size() > 0 ? "`" + c.refs[0] + "`" : "", a1 = c.refs.size() > 1 ? "`" + c.refs[1] + "`" : "";
+    // [LNK-1] What each side rides on, for computing links.
+    bc.mate = true;
+    for (size_t i = 0; i < 2 && i < c.refs.size(); ++i) {
+        try {
+            bc.rider[i] = riderOf(ae.symEvaluate(c.refs[i], "mate `" + c.name + "`"));
+        } catch (const Rejection&) {
+        }
+    }
 
     if (T == "mate_fixed" || T == "mate_offset_frame") {
         if (c.refs.size() != 2) throw fail("takes two frames");
@@ -1968,8 +2183,10 @@ ResolvedValues ComponentSystem::resolvedValues() const {
     ResolvedValues rv;
     // [INS-6] A child's value is stored here only when it differs from what the
     // child's own stored values (or defaults) give.
-    for (auto& u : sys_.unknowns)
+    for (auto& u : sys_.unknowns) {
+        if (u.role == solver::UnknownRole::Joint) continue;   // runtime state, never stored [JNT-10]
         if (!u.inherited || u.value != u.fallback) rv.values[u.path] = u.value;
+    }
     return rv;
 }
 
@@ -1988,6 +2205,17 @@ DofReport ComponentSystem::dofReport() const {
     int n = int(sys_.unknowns.size());
     int rank = sys_.rankAt(x, blocks);
     rep.designDof = n - rank;
+    // [MOT-4] Joint DOF: what the pose pins hold (pins of instances pinned to a pose stay: rigid there).
+    {
+        std::vector<int> free;
+        bool anyPin = false;
+        for (int b : blocks) {
+            const auto& bl = sys_.blocks[size_t(b)];
+            if (bl.posePin && !bl.pinnedByParent) { anyPin = true; continue; }
+            free.push_back(b);
+        }
+        if (anyPin) rep.jointDof = (n - sys_.rankAt(x, free)) - rep.designDof;
+    }
     int generic = sys_.genericRank(x, blocks);
     if (generic != rank) {
         rep.unreliable = true;
@@ -2013,6 +2241,7 @@ DofReport ComponentSystem::dofReport() const {
         case solver::UnknownRole::Geometry: return 1;
         case solver::UnknownRole::Placement: return 2;
         case solver::UnknownRole::Aux: return 3;
+        case solver::UnknownRole::Joint: return 4;
         }
         return 4;
     };

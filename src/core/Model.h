@@ -130,6 +130,41 @@ struct Instance : MemberBase {
     std::string component;                         // qualified name of the instantiated Component
     std::map<std::string, std::string> bindings;   // parameter -> expression over this Component's parameters
     bool reference = false;                        // [INS-4] shown and measurable, never part of the product
+    std::string pose;                              // [JX-4] pinned to this pose of the child: rigid here
+};
+
+// [JNT-1] A joint: a relation between the links that carry anchors a and b
+// (two frames). b's frame is a's frame moved by the joint variables. It creates
+// no geometry. Values are runtime state, never stored [JNT-10].
+struct JointRange {
+    bool bounded = true;
+    double lo = 0.0, hi = 0.0;       // internal units (rad, mm)
+};
+struct Joint : MemberBase {
+    std::string type = "revolute";   // revolute | prismatic | cylindrical | spherical | universal | planar | free
+    std::string a, b;                // frame anchors
+    bool motor = false;              // [JNT-5] a flag only
+    std::map<std::string, JointRange> ranges;   // by variable ("" for one-variable joints)
+};
+
+// The variables of a joint type, in order: suffix ("" for the joint's own name) and kind.
+struct JointVariable {
+    std::string suffix;              // "", or "x", "angle", ... (path "<joint>.<suffix>")
+    bool angle = true;
+    std::string meaning;             // for docs and reports
+};
+const std::vector<JointVariable>* jointVariables(const std::string& type);   // nullptr: unknown type
+const std::vector<std::string>& jointTypes();
+
+// [POSE-1] A named set of joint values. An entry sets a joint (by own name,
+// exposed name or "instance.exposed_joint"), or names a pose of a child instance [POSE-5].
+struct PoseEntry {
+    std::string joint;               // joint reference, or empty
+    double value = 0.0;              // internal units
+    std::string instance, pose;      // a child instance and one of its poses
+};
+struct Pose : MemberBase {
+    std::vector<PoseEntry> entries;
 };
 
 // [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
@@ -138,6 +173,11 @@ struct Exposure {
     std::string member;                // path of the member inside this Component
     std::string as;                    // public name
     std::string requires_;
+    // Joints [JX-2, JX-3]: `remap` ("pan = shaft - 90deg") makes the exposed value
+    // +-inner + offset; an optional narrower range in exposed units (internal: rad, mm).
+    std::string remap;
+    bool narrowed = false;
+    double lo = 0.0, hi = 0.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -159,6 +199,8 @@ struct Component {
     std::vector<Constraint> constraints;   // Component-level (equations), in order
     std::vector<Check> checks;             // sorted by name
     std::vector<Exposure> exposures;       // sorted by public name
+    std::vector<Joint> joints;             // sorted by name
+    std::vector<Pose> poses;               // sorted by name
 
     bool isTemplate() const { return !parameters.empty(); }
     std::string shortName() const;
@@ -176,6 +218,8 @@ struct Component {
     const Modifier* modifier(const std::string& n) const;
     Instance* instance(const std::string& n);
     const Exposure* exposure(const std::string& kind, const std::string& as) const;
+    const Joint* joint(const std::string& n) const;
+    const Pose* pose(const std::string& n) const;
 
     // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
     std::vector<std::string> kindsOf(const std::string& n) const;

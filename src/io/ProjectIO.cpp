@@ -174,6 +174,7 @@ std::string componentToXml(const Component& c) {
         x.member(in);
         x.attr("component", in.component, true);
         if (in.reference) x.attr("reference", "true");
+        x.attr("pose", in.pose);
         x.common(in);
         for (auto& [param, value] : in.bindings) {
             x.w.writeEmptyElement("bind");
@@ -233,12 +234,53 @@ std::string componentToXml(const Component& c) {
         x.notes(ch.notes);
         x.w.writeEndElement();
     }
+    for (auto& j : c.joints) {
+        x.w.writeStartElement("joint");
+        x.member(j);
+        x.attr("type", j.type, true);
+        x.attr("a", j.a, true);
+        x.attr("b", j.b, true);
+        if (j.motor) x.attr("motor", "true");
+        x.common(j);
+        for (auto& [var, r] : j.ranges) {
+            x.w.writeEmptyElement("range");
+            x.attr("variable", var);
+            if (r.bounded) {
+                x.attr("lo", expr::formatNumber(r.lo), true);
+                x.attr("hi", expr::formatNumber(r.hi), true);
+            } else x.attr("unbounded", "true");
+        }
+        x.notes(j.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& p : c.poses) {
+        x.w.writeStartElement("pose");
+        x.member(p);
+        x.common(p);
+        for (auto& e : p.entries) {
+            x.w.writeEmptyElement("set");
+            if (!e.instance.empty()) {
+                x.attr("instance", e.instance, true);
+                x.attr("pose", e.pose, true);
+            } else {
+                x.attr("joint", e.joint, true);
+                x.attr("value", expr::formatNumber(e.value), true);
+            }
+        }
+        x.notes(p.notes);
+        x.w.writeEndElement();
+    }
     for (auto& e : c.exposures) {
         x.w.writeStartElement("expose");
         x.attr("kind", e.kind, true);
         x.attr("member", e.member, true);
         x.attr("as", e.as, true);
         x.attr("requires", e.requires_);
+        x.attr("remap", e.remap);
+        if (e.narrowed) {
+            x.attr("lo", expr::formatNumber(e.lo), true);
+            x.attr("hi", expr::formatNumber(e.hi), true);
+        }
         x.w.writeEndElement();
     }
     x.w.writeEndElement();
@@ -521,10 +563,11 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.sketches.push_back(sk);
         } else if (el == "instance") {
             Instance in;
-            x.attrs({"name", "component"}, {"reference", "requires", "doc"});
+            x.attrs({"name", "component"}, {"reference", "requires", "doc", "pose"});
             x.readMemberCommon(in);
             in.component = x.get("component");
             in.reference = isTrue(x.get("reference"));
+            in.pose = x.get("pose");
             if (!isValidQualifiedName(in.component))
                 x.problem("instance `" + in.name + "`: `" + in.component + "` is not a valid qualified name");
             while (x.nextChild()) {
@@ -579,13 +622,70 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             ch.expression = x.get("expression");
             x.readNotes(ch.notes, "check");
             c.checks.push_back(ch);
+        } else if (el == "joint") {
+            Joint j;
+            x.attrs({"name", "type", "a", "b"}, {"motor", "requires", "doc"});
+            x.readMemberCommon(j);
+            j.type = x.get("type");
+            j.a = x.get("a");
+            j.b = x.get("b");
+            j.motor = isTrue(x.get("motor"));
+            if (!jointVariables(j.type)) x.problem("joint `" + j.name + "` has unknown type `" + j.type + "`");
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("range")) {
+                    x.attrs({}, {"variable", "lo", "hi", "unbounded"});
+                    JointRange r;
+                    r.bounded = !isTrue(x.get("unbounded"));
+                    if (r.bounded) {
+                        auto lo = x.numbers(x.get("lo")), hi = x.numbers(x.get("hi"));
+                        if (lo.size() != 1 || hi.size() != 1) x.problem("joint `" + j.name + "`: a range needs lo and hi");
+                        else { r.lo = lo[0]; r.hi = hi[0]; }
+                    }
+                    j.ranges[x.get("variable")] = r;
+                    x.r.skipCurrentElement();
+                } else if (x.r.name() == QLatin1String("note")) j.notes.push_back(x.text());
+                else x.unknownElement("joint");
+            }
+            c.joints.push_back(j);
+        } else if (el == "pose") {
+            Pose p;
+            x.attrs({"name"}, {"requires", "doc"});
+            x.readMemberCommon(p);
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("set")) {
+                    x.attrs({}, {"joint", "value", "instance", "pose"});
+                    PoseEntry e;
+                    e.joint = x.get("joint");
+                    e.instance = x.get("instance");
+                    e.pose = x.get("pose");
+                    if (!e.joint.empty()) {
+                        auto v = x.numbers(x.get("value"));
+                        if (v.size() != 1) x.problem("pose `" + p.name + "`: joint `" + e.joint + "` needs one value");
+                        else e.value = v[0];
+                    } else if (e.instance.empty() || e.pose.empty())
+                        x.problem("pose `" + p.name + "`: each <set> names a joint and a value, or an instance and a pose");
+                    p.entries.push_back(e);
+                    x.r.skipCurrentElement();
+                } else if (x.r.name() == QLatin1String("note")) p.notes.push_back(x.text());
+                else x.unknownElement("pose");
+            }
+            c.poses.push_back(p);
         } else if (el == "expose") {
             Exposure e;
-            x.attrs({"kind", "member", "as"}, {"requires"});
+            x.attrs({"kind", "member", "as"}, {"requires", "remap", "lo", "hi"});
             e.kind = x.get("kind");
             e.member = x.get("member");
             e.as = x.get("as");
             e.requires_ = x.get("requires");
+            e.remap = x.get("remap");
+            if (!x.get("lo").empty()) {
+                auto lo = x.numbers(x.get("lo")), hi = x.numbers(x.get("hi"));
+                if (lo.size() == 1 && hi.size() == 1) {
+                    e.narrowed = true;
+                    e.lo = lo[0];
+                    e.hi = hi[0];
+                }
+            }
             x.r.skipCurrentElement();
             c.exposures.push_back(e);
         } else {

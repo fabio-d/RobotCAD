@@ -1,6 +1,7 @@
 // Composition: instances, bindings, moving instances, exposing through levels,
 // the instance tree; and measuring: measure, get_bounding_box, render_view.
 #include "api/Common.h"
+#include "api/Motion.h"
 #include "eval/Anchors.h"
 #include "eval/Validate.h"
 #include "expr/Ast.h"
@@ -219,7 +220,7 @@ void registerInstanceFunctions(Registry& r) {
            .args = {{"component", "string", "the Component that will contain the instance", false},
                     {"name", "string", "instance name: what this part is here (\"left_wheel\", \"cyl\")", false},
                     {"of", "string", "qualified name of the Component to instantiate", false},
-                    {"options", "{ doc: string, bind?: { [parameter]: number | string | boolean }, reference?: boolean, requires?: string }",
+                    {"options", "{ doc: string, bind?: { [parameter]: number | string | boolean }, reference?: boolean, requires?: string, pose?: string }",
                      "doc (required): what the instance is for; bind: parameter values, as expressions over this "
                      "Component's parameters; reference: shown and measurable but not part of the product", false}},
            .returns = "{ ok: true, design_dof_added: 6, exposes: { dimensions, anchors, layers } }",
@@ -265,6 +266,16 @@ void registerInstanceFunctions(Registry& r) {
                requireDoc(ctx, in.doc, "an instance");
                in.reference = boolField(opts, "reference");
                in.requires_ = field(opts, "requires").value_or("");
+               // [JX-4] Pinned to one of the child's poses: rigid here.
+               in.pose = field(opts, "pose").value_or("");
+               if (!in.pose.empty() && !child.pose(in.pose)) {
+                   std::vector<std::string> names;
+                   for (auto& p : child.poses) names.push_back(p.name);
+                   std::string m = "add_instance: " + q(of) + " has no pose " + q(in.pose);
+                   auto sug = expr::suggestNames(in.pose, names);
+                   if (!sug.empty()) m += "; did you mean " + q(sug[0]) + "?";
+                   throw reject("unknown_pose", m, {}, "joints");
+               }
                QJSValue bind = opts.property("bind");
                if (bind.isObject()) {
                    QJSValueIterator it(bind);
@@ -492,7 +503,7 @@ void registerInstanceFunctions(Registry& r) {
                     {"a", "string | { instance?: string, layer?: string, body?: string }",
                      "an anchor (\"cyl.top_frame\", \"tip_point\") or bodies", false},
                     {"b", "string | { instance?: string, layer?: string, body?: string }", "the same", false},
-                    {"options", "{ pose?: string }", "poses arrive with joints (milestone 5)", true}},
+                    {"options", "{ pose?: string | object }", "a pose name or joint values ({pan: 30}); default home [ME-2]", true}},
            .returns = "{ distance?, signed_distance?, angle_deg?, min_distance?, transform?: { translation, rotation, axis, angle_deg } }",
            .summary = "Measure between anchors and bodies (numbers, not pictures)",
            .description = "Verification is numeric [PRI-5]. Between two points: the distance. Point and plane: the "
@@ -507,17 +518,16 @@ void registerInstanceFunctions(Registry& r) {
                           "There is no mass, volume or centre of mass [ME-4].",
            .reply = "distances in mm, angles in degrees; transform: translation [x,y,z] mm and rotation (3 rows) of b "
                     "in a's frame, and the same rotation as axis + angle_deg.",
-           .errors = {"unknown anchor (did you mean)", "no body matches", "pose given (not before milestone 5)"},
+           .errors = {"unknown anchor (did you mean)", "no body matches", "unknown pose or joint"},
            .guides = {"views", "anchors"},
            .setup = "declare_anchor(\"Main\", \"top_frame\", \"frame\", \"translate(origin, 0mm, 0mm, 20mm)\", \"Top centre, Z up\");",
            .example = "return measure(\"Main\", \"origin\", \"top_frame\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
                QJSValue opts = argObject(ctx, a, 3, "options");
-               if (field(opts, "pose"))
-                   throw reject("not_implemented", "measure: poses arrive with joints in milestone 5", {}, "views");
                if (a.size() < 3) throw badArgument(ctx, "measure needs two operands");
-               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));   // [ME-2]
+               eval::ComponentSystem& cs = *csp;
                std::optional<geom::BuildResult> built;
                Operand A = operand(ctx, cs, built, a[1], "a"), B = operand(ctx, cs, built, a[2], "b");
                QVariantMap m;
@@ -595,9 +605,9 @@ void registerInstanceFunctions(Registry& r) {
            .category = "views",
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
-                    {"options", "{ instance?: string, layer?: string, include_construction?: boolean, pose?: string }",
+                    {"options", "{ instance?: string, layer?: string, include_construction?: boolean, pose?: string | object }",
                      "limit to an instance (path) and/or a layer (own, or \"instance/layer\"); construction and reference "
-                     "bodies count only when their layer is named or include_construction is true; poses arrive in milestone 5", true}},
+                     "bodies count only when their layer is named or include_construction is true; pose: a pose name or joint values (default home)", true}},
            .returns = "{ min: number[3], max: number[3], size: number[3] }",
            .summary = "Axis-aligned bounding box in the Component's frame",
            .description = "The tight box around the selected bodies, in mm, in the Component's frame [ME-3]. By default "
@@ -615,7 +625,7 @@ void registerInstanceFunctions(Registry& r) {
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
                QJSValue opts = argObject(ctx, a, 1, "options");
-               if (field(opts, "pose")) throw reject("not_implemented", "get_bounding_box: poses arrive with joints in milestone 5", {}, "views");
+
                std::string inst = field(opts, "instance").value_or(""), layer = field(opts, "layer").value_or("");
                // "instance/layer" in `layer`, as render_view's items write it.
                if (auto sl = layer.rfind('/'); sl != std::string::npos && inst.empty()) {
@@ -623,7 +633,8 @@ void registerInstanceFunctions(Registry& r) {
                    layer = layer.substr(sl + 1);
                }
                bool construction = boolField(opts, "include_construction");
-               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));   // [ME-3]
+               eval::ComponentSystem& cs = *csp;
                geom::BuildOptions bo;
                bo.tessellate = false;
                auto built = geom::build(ctx.project, cs, bo);
@@ -659,7 +670,8 @@ void registerInstanceFunctions(Registry& r) {
                      "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
-                     "highlight?: { query: string, colour: string, label?: string }[], section?: string }",
+                     "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
+                     "poses?: (string | object)[] }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
                      "orientation, e.g. bottom keeps X to the right); several give one tiled image", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
@@ -676,7 +688,8 @@ void registerInstanceFunctions(Registry& r) {
                           "foreshortening is never misread and no number is hidden by geometry [RV-6]. `highlight` shows query "
                           "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
                           "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
-                          "which query and lists the labels it found [QRY-6]. A query used by a fillet or chamfer is shown as found at "
+                          "which query and lists the labels it found [QRY-6]. `pose` draws a named pose or joint values; `poses` draws several, "
+                          "the first normally and the others ghosted over it [RV-7]. A query used by a fillet or chamfer is shown as found at "
                           "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
@@ -684,7 +697,7 @@ void registerInstanceFunctions(Registry& r) {
                     "camera, in order), highlights?: per highlight its label, query, colour, kind, expected, found and "
                     "the labels it matched, at_step? (the fillet or chamfer whose input it shows) }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
-                      "size above the cap", "pose given (not before milestone 5)", "no OpenGL (no display)",
+                      "size above the cap", "unknown pose or joint", "no OpenGL (no display)",
                       "ruler without a colour, or with one too close to another ruler's or to an axis colour"},
            .guides = {"views"},
            .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
@@ -698,8 +711,6 @@ void registerInstanceFunctions(Registry& r) {
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
                QJSValue o = argObject(ctx, a, 1, "options");
-               if (field(o, "pose") || !o.property("poses").isUndefined())
-                   throw reject("not_implemented", "render_view: poses arrive with joints in milestone 5", {}, "views");
                render::ViewRequest req;
                req.width = int(numberField(o, "width").value_or(640));
                req.height = int(numberField(o, "height").value_or(480));
@@ -798,7 +809,21 @@ void registerInstanceFunctions(Registry& r) {
                }
                req.section = field(o, "section").value_or("");
                req.title = comp;
-               eval::ComponentSystem cs(ctx.project, ctx.component(comp), ctx.project.resolvedFor(comp));
+               // [RV-7] A pose, or several: the first drawn normally, the others ghosted.
+               QJSValue poses = o.isUndefined() ? QJSValue() : o.property("poses");
+               std::vector<std::unique_ptr<eval::ComponentSystem>> ghosts;
+               QJSValue first = o.isUndefined() ? QJSValue() : o.property("pose");
+               if (!poses.isUndefined()) {
+                   if (!isArrayLike(poses) || poses.property("length").toInt() < 1)
+                       throw badArgument(ctx, "poses is a list of poses (names or {joint: value} objects)");
+                   first = poses.property(0);
+                   for (int i = 1; i < poses.property("length").toInt(); ++i) {
+                       ghosts.push_back(systemAtPose(ctx, comp, poses.property(quint32(i))));
+                       req.ghostPoses.push_back(ghosts.back().get());
+                   }
+               }
+               auto csp = systemAtPose(ctx, comp, first);
+               eval::ComponentSystem& cs = *csp;
                auto res = render::renderComponent(ctx.project, cs, req);
                script::Image img;
                img.handle = "image:" + std::to_string(ctx.nextImage++);

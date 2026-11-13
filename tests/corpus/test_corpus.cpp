@@ -578,6 +578,60 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
     }
 
+    // Milestone 5 reference model: DESIGN_DOC 16.4.
+    void panTiltHead() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "pan_tilt.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // [GM-*] Three links, two joints, in the design document's form.
+        QVERIFY2(txt(r).contains("L0 (fixed to origin): base/plate pan_servo/body/case") &&
+                     txt(r).contains("L1: pan_bracket/bracket pan_servo/horn/horn tilt_servo/body/case") &&
+                     txt(r).contains("L2: cradle/cradle cradle/field_of_view tilt_servo/horn/horn") &&
+                     txt(r).contains("pan_servo.shaft (as pan) revolute, motor, L0-L1, axis +Z"),
+                 r.text.c_str());
+        QVERIFY2(txt(r).contains("pantilt::PanTiltHead: design DOF 0, joint DOF 2"), r.text.c_str());
+        const char* H = "\"pantilt::PanTiltHead\"";
+        r = run(ses, "query", QString("var m = get_mechanism(%1); return [m.links.length, m.joints.length, m.mechanism_dof, m.drivers.join(\",\")].join(\" \");").arg(H));
+        QCOMPARE(txt(r), QString("3 2 2 pan_servo.shaft,tilt_servo.shaft"));
+        // [JX-2] The remap: tilt 0 is shaft 90; list_poses reports by exposed name.
+        r = run(ses, "query", QString("return JSON.stringify(list_poses(%1).map(p => [p.name, p.values]));").arg(H));
+        QCOMPARE(txt(r), QString("[[\"home\",{\"pan\":0,\"tilt\":0}],[\"look_left_up\",{\"pan\":60,\"tilt\":40}]]"));
+        // [CM-2] Grid: the field of view is blocked when the camera tilts down; clear above.
+        r = run(ses, "query", QString("var m = check_motion(%1, {grid: {pan: 5, tilt: 8}}); return JSON.stringify(m.effective_ranges);").arg(H));
+        QCOMPARE(txt(r), QString("{\"pan\":[-90,90],\"tilt\":[-20,60]}"));
+        // Path: per segment, order matters.
+        r = run(ses, "query", QString("return JSON.stringify(check_motion(%1, {path: [\"home\", \"look_left_up\", {tilt: -80}], steps: 4}).segments.map(s => s.clear));").arg(H));
+        QCOMPARE(txt(r), QString("[true,false]"));
+        // [IK-*] Back from a measured point to the joint values, least travel first.
+        r = run(ses, "query", QString("var t = measure(%1, \"origin\", \"frame_at(cradle.lens_point, origin)\", {pose: \"look_left_up\"}).transform.translation;\n"
+                                      "var s = solve_pose(%1, {goals: [\"cradle.lens_point = (\" + t.map(v => v + \"mm\").join(\", \") + \")\"], free: [\"pan\", \"tilt\"]});\n"
+                                      "return JSON.stringify([s.reached, s.values, s.near_singular]);").arg(H));
+        QCOMPARE(txt(r), QString("[true,{\"pan\":60,\"tilt\":40},false]"));
+        // [POSE-6] Out of range; [JX-3] no widening; [JNT-6] a joint inside one link.
+        r = run(ses, "edit", QString("define_pose(%1, \"too_far\", {tilt: 70}, \"Beyond the range\");").arg(H));
+        QVERIFY2(r.isError && txt(r).contains("outside its range"), r.text.c_str());
+        r = run(ses, "edit", QString("expose_joint(%1, \"pan_servo.shaft\", {as: \"pan_wide\", remap: \"pan_wide = shaft - 90deg\", range: [-100, 90]});").arg(H));
+        QVERIFY2(r.isError && txt(r).contains("only narrow"), r.text.c_str());
+        r = run(ses, "edit", QString("add_joint(%1, \"bad\", \"revolute\", \"base.bottom_frame\", \"pan_servo.mount_frame\", {range: [0, 10], doc: \"Base to servo body\"});").arg(H));
+        QVERIFY2(r.isError && txt(r).contains("already rigidly connected"), r.text.c_str());
+        // [JNT-10] Joints and poses are saved; joint values are not stored as resolved values.
+        auto files = io::projectFiles(*ses.revisions().current().project);
+        std::string servo = files["pantilt/Servo.component.xml"];
+        QVERIFY2(servo.find("<joint name=\"shaft\" type=\"revolute\"") != std::string::npos && servo.find("<pose name=\"home\"") != std::string::npos,
+                 servo.c_str());
+        QVERIFY(files["pantilt/PanTiltHead.component.xml"].find("remap=\"tilt = -(shaft - 90deg)\"") != std::string::npos);
+        for (auto& [f, text] : files)
+            if (f.find(".resolved.xml") != std::string::npos) QVERIFY2(text.find("shaft") == std::string::npos, f.c_str());
+        // Round trip of the articulated Components.
+        for (auto f : {"pantilt/Servo.component.xml", "pantilt/PanTiltHead.component.xml"}) {
+            std::vector<Problem> problems;
+            auto c = io::componentFromXml(files[f], f, problems);
+            QVERIFY2(c && problems.empty(), f);
+            c->qualifiedName = std::string(f).find("Servo") != std::string::npos ? "pantilt::Servo" : "pantilt::PanTiltHead";
+            QCOMPARE(QString::fromStdString(io::componentToXml(*c)), QString::fromStdString(files[f]));
+        }
+    }
+
     void buildOrder() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "build_order.edit.js");

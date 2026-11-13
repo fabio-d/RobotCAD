@@ -1,5 +1,6 @@
 // Constraint builders, add_constraint, checks, the DOF report and check_design.
 #include "api/Common.h"
+#include "api/Motion.h"
 #include "eval/Validate.h"
 #include "expr/Ast.h"
 #include "geom/Build.h"
@@ -438,7 +439,7 @@ void registerConstraintFunctions(Registry& r) {
            .returns = "{ design_dof: number, joint_dof: number, free?: string[], unreliable?: string, text: string }",
            .summary = "Design DOF and joint DOF, by primitive path",
            .description = "Reports the remaining freedom [DIAG-1..4]: design DOF (must reach zero for a finished "
-                          "design) and joint DOF (deliberate motion; joints arrive in milestone 5) separately. Free "
+                          "design) and joint DOF (deliberate motion left by joints) separately. Free "
                           "design DOF are named by primitive path, coupled freedom as a group (\"1 free DOF among "
                           "`a`, `b`\"). Counts come from a numeric rank and are estimates: near special "
                           "configurations (tangent, collinear, zero-size) the reply says \"count unreliable here\" "
@@ -482,14 +483,16 @@ void registerConstraintFunctions(Registry& r) {
     r.add({.name = "check_design",
            .category = "checks",
            .readOnly = true,
-           .args = {{"component", "string", "qualified name", false}},
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ pose?: string | object }", "check at a pose (default home) [CD-1]", true}},
            .returns = "{ design_dof, joint_dof, bodies, parts, problems: Problem[], not_checked: string }",
            .summary = "Aggregate soundness report (compile plus lint)",
            .description = "Solves, builds and checks a Component and lists every problem with severity, members, "
                           "measured values and a hint [CD-*]. It covers: solving, redundancy, references, body validity "
                           "(valid, positive volume), layer merges and modifiers (misses, slivers, gaps, line contact), "
                           "keep-out volumes (no part from outside the declaring instance may enter one), interference "
-                          "(two different parts sharing volume; touching is fine), declared checks and DOF. Clearance, "
+                          "(two different parts sharing volume; touching is fine), declared checks, joints, poses and DOF, at "
+                          "`home` or the pose given. Clearance, "
                           "containment and floating bodies come later; the reply says so.",
            .reply = "{ design_dof, joint_dof, bodies: number of bodies, parts: bodies in material layers, problems: "
                     "array of { severity, code, message, members?, hint?, guide? }, not_checked: what this "
@@ -501,10 +504,17 @@ void registerConstraintFunctions(Registry& r) {
                std::string comp = argString(ctx, a, 0, "component");
                const Component& c = ctx.component(comp);
                QVariantList problems;
+               {
+                   QJSValue o = argObject(ctx, a, 1, "options");
+                   if (!o.isUndefined()) targetPose(ctx, comp, o.property("pose"));   // rejects an unknown pose or joint
+               }
                for (auto& p : eval::validateComponent(ctx.project, comp)) problems.push_back(toVariant(p));
                QVariantMap m;
                try {
-                   eval::ComponentSystem cs(ctx.project, c, ctx.project.resolvedFor(comp));
+                   QJSValue opts = argObject(ctx, a, 1, "options");
+                   auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));
+                   eval::ComponentSystem& cs = *csp;
+                   (void)c;
                    auto d = cs.dofReport();
                    m["design_dof"] = d.designDof;
                    m["joint_dof"] = d.jointDof;

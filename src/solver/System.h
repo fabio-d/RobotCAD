@@ -14,7 +14,7 @@
 
 namespace rc::solver {
 
-enum class UnknownRole { Dimension, Geometry, Placement, Aux };
+enum class UnknownRole { Dimension, Geometry, Placement, Aux, Joint };
 
 struct Unknown {
     std::string path;      // e.g. "radius", "section.outline.centre.x", "section.c3.t1"
@@ -39,6 +39,10 @@ struct Block {
     std::vector<std::pair<int, int>> merges; // plain equalities a = b, represented as one unknown [DIM-4]
     bool temporary = false;      // pins used for "moving" an element; never reported as constraints
     bool internal = false;       // bookkeeping rows (unit quaternions); never named in reports
+    // [MOT-2] Holds a joint variable at the current pose. With these, the design DOF are
+    // counted as before; without them, what is left over is the joint DOF.
+    bool posePin = false;
+    bool pinnedByParent = false; // [JX-4] the instance is pinned to a pose: rigid, not a joint DOF
 };
 
 struct SolveOptions {

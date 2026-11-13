@@ -20,6 +20,7 @@ Registry::Registry() {
     registerMathFunctions(*this);
     registerInstanceFunctions(*this);
     registerLabelFunctions(*this);
+    registerMotionFunctions(*this);
     std::stable_sort(functions_.begin(), functions_.end(),
                      [](auto& a, auto& b) { return a.category != b.category ? a.category < b.category : a.name < b.name; });
 }
