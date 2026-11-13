@@ -15,6 +15,9 @@
 #include "script/ViewerState.h"
 
 #include <QJSValueIterator>
+#include <atomic>
+#include <QThread>
+#include <QtConcurrent/QtConcurrentRun>
 #include <cmath>
 #include <set>
 
@@ -1232,20 +1235,69 @@ void registerMotionFunctions(Registry& r) {
                int unsolved = 0;
                geom::BuildOptions bo;
                bo.tessellate = false;
-               for (size_t k = 0; k < samples.size(); ++k) {
+               // [PERF-9] The samples in fixed chunks of kChunk, each on a pool thread with its own system
+               // that starts at home and moves through its samples in order. The chunking does not depend
+               // on the machine, so the results are the same with any number of threads (ROBOTCAD_THREADS=1
+               // runs the chunks one after another); they are merged below in sample order.
+               struct SampleResult {
+                   bool solved = false;
+                   std::vector<Problem> found;
+               };
+               std::vector<SampleResult> results(samples.size());
+               {
+                   constexpr size_t kChunk = 16;
+                   std::atomic<bool> stop{false};
+                   const Project& project = ctx.project;
+                   auto runChunk = [&, home](size_t first) {
+                       auto fresh = [&] {
+                           auto s = std::make_unique<eval::ComponentSystem>(project, c, project.resolvedFor(comp));
+                           auto r0 = s->solve();
+                           if (r0.converged) s->moveToPose(home);
+                           return s;
+                       };
+                       auto sys = fresh();
+                       const size_t last = std::min(samples.size(), first + kChunk);
+                       for (size_t k = first; k < last && !stop.load(); ++k) {
+                           auto r = sys->moveToPose(samples[k].target);
+                           if (!r.converged) {
+                               sys = fresh();   // start over from home for the next sample
+                               continue;
+                           }
+                           results[k].solved = true;
+                           auto built = geom::build(project, *sys, bo);
+                           results[k].found = geom::checkInterference(comp, built);
+                           for (auto& p : geom::checkKeepOuts(comp, built)) results[k].found.push_back(p);
+                       }
+                   };
+                   static const int threads = [] {
+                       const char* e = std::getenv("ROBOTCAD_THREADS");
+                       return e ? std::max(1, std::atoi(e)) : 0;
+                   }();
+                   std::vector<QFuture<void>> running;
+                   for (size_t first = 0; first < samples.size(); first += kChunk) {
+                       if (threads == 1) {
+                           checkStopped(ctx);
+                           runChunk(first);
+                       } else {
+                           running.push_back(QtConcurrent::run([&runChunk, first] { runChunk(first); }));
+                       }
+                   }
+                   for (auto& f : running) {
+                       while (!f.isFinished()) {
+                           if (ctx.engine && ctx.engine->isInterrupted()) stop = true;
+                           QThread::msleep(5);
+                       }
+                   }
                    checkStopped(ctx);
+               }
+               for (size_t k = 0; k < samples.size(); ++k) {
                    auto& sm = samples[k];
-                   auto r = cs->moveToPose(sm.target);
-                   if (!r.converged) {
+                   if (!results[k].solved) {
                        ++unsolved;
                        sampleClear[k] = 0;
-                       // Start over from home for the next sample.
-                       cs = systemAtPose(ctx, comp, QJSValue());
                        continue;
                    }
-                   auto built = geom::build(ctx.project, *cs, bo);
-                   std::vector<Problem> found = geom::checkInterference(comp, built);
-                   for (auto& p : geom::checkKeepOuts(comp, built)) found.push_back(p);
+                   const std::vector<Problem>& found = results[k].found;
                    for (auto& p : found) {
                        sampleClear[k] = 0;
                        auto key = pairKey(p);
