@@ -463,6 +463,16 @@ void MainWindow::refreshOutline() {
                             li->setFont(1, f);
                         }
                     }
+                    // Its exposed anchors (drawn for direct instances, where mates use them), each hideable.
+                    if (depth == 0)
+                        for (auto& e : cc->exposures) {
+                            if (e.kind != "anchor") continue;
+                            const Anchor* an = cc->anchor(e.member);
+                            auto* ai = item(it, e.as, q("anchor" + (an ? ", " + an->type : std::string()) +
+                                                         (e.member != e.as ? " (" + e.member + ")" : std::string())),
+                                            an ? an->doc : std::string(), "instance:" + path + "/anchor:" + e.as);
+                            (void)ai;
+                        }
                     if (depth < 8) addInstances(it, *cc, path, depth + 1);
                 }
             };
