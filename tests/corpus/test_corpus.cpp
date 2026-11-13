@@ -882,6 +882,23 @@ private slots:
         script::setBlueprints({});
     }
 
+
+    // [MOT-5] Large levers: a pose step that cannot converge is split, so far poses are reached
+    // without intermediate poses (the traced wheel loader's lift failed past 6 degrees).
+    void longLevers() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "long_boom.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        for (int deg : {7, 30, 60, -75}) {
+            r = run(ses, "query", QString("return get_bounding_box(\"crane::Crane\", {pose: {luff: %1}}).size[2];").arg(deg));
+            QVERIFY2(!r.isError, r.text.c_str());
+            // The boom's far end swings 3000 mm x sin(angle) from the pivot height (positive lowers it).
+            double h = 3000.0 * std::sin(deg * M_PI / 180);
+            double z = txt(r).toDouble(), expect = (2050.0 + std::max(0.0, -h)) - std::min(0.0, 1950.0 - std::max(0.0, h));
+            QVERIFY2(z > expect - 120 && z < expect + 120, qPrintable(QString("%1 deg: %2 vs %3").arg(deg).arg(z).arg(expect)));
+        }
+    }
+
     void buildOrder() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "build_order.edit.js");

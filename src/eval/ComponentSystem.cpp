@@ -1197,8 +1197,12 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
         auto role = sys_.unknowns[i].role;
         held.frozen[i] = role == solver::UnknownRole::Geometry || role == solver::UnknownRole::Aux;
     }
-    for (int s = 1; s <= steps; ++s) {
-        double f = double(s) / steps;
+    // [MOT-5] Steps that cannot converge are split in half and retried (to 1/256 of a step): a
+    // large mechanism turned by a few degrees moves its far parts by a lot, and one Newton solve
+    // from the old placements may not reach it (a straight-line guess for a rotation misses by
+    // lever x angle^2 / 2). The split steps are the intermediate poses a caller would otherwise
+    // have to make by hand.
+    auto attempt = [&](double f) {
         for (auto& [k, v] : target)
             if (auto it = from.find(k); it != from.end()) setJointValue(k, it->second + (v - it->second) * f);
         // The joint unknowns jump to their pins; placements follow from there.
@@ -1207,18 +1211,35 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
                 if (auto it = target.find(j->path(i)); it != target.end() && from.count(j->path(i)))
                     sys_.unknowns[size_t(j->vars[i])].value = from[j->path(i)] + (it->second - from[j->path(i)]) * f;
         // Intermediate steps only need to stay near the path; the last one is solved fully.
-        const double tolerance = s < steps ? 1e-6 : opt.tolerance;
+        const double tolerance = f < 1.0 ? 1e-6 : opt.tolerance;
         const auto start = sys_.values();
         held.tolerance = tolerance;
-        r = sys_.solve(sys_.allBlocks(), held);
-        if (!r.converged) {
+        solver::SolveResult rr = sys_.solve(sys_.allBlocks(), held);
+        if (!rr.converged) {
             solver::profile::add(solver::profile::PoseGeometryFreed);
             sys_.setValues(start);
             solver::SolveOptions free = opt;
             free.tolerance = tolerance;
-            r = sys_.solve(sys_.allBlocks(), free);
+            rr = sys_.solve(sys_.allBlocks(), free);
         }
-        if (!r.converged) return r;
+        if (!rr.converged) sys_.setValues(start);
+        return rr;
+    };
+    const double step = 1.0 / steps, smallest = step / 256;
+    double done = 0.0, size = step;
+    while (done < 1.0) {
+        double f = std::min(1.0, done + size);
+        if (1.0 - f < 1e-12) f = 1.0;
+        const auto before = sys_.values();
+        r = attempt(f);
+        if (r.converged) {
+            done = f;
+            size = std::min(step, size * 2);   // back to full steps after a hard stretch
+            continue;
+        }
+        if (size <= smallest) return r;
+        sys_.setValues(before);
+        size /= 2;
     }
     return r;
 }

@@ -270,7 +270,7 @@ std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, co
         throw reject("no_solution",
                      ctx.currentFunction + ": the mechanism of " + q(comp) + " could not be brought to this pose (residual " +
                          expr::formatNumber(residual) + ")",
-                     "check the joint values; a far pose may need intermediate poses", "joints");
+                     "check the joint values and ranges; the move is already made in small steps, so the pose may be unreachable or the mechanism near a singular position", "joints");
     return cs;
 }
 
