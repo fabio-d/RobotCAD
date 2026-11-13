@@ -174,13 +174,13 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* file = menuBar()->addMenu("&File");
     auto* saveAct = file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
     saveAct->setToolTip("Write the current revision to disk (outside git mode)");
-    file->addSeparator();
-    file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
-    auto* view = menuBar()->addMenu("&View");
-    view->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), monitor_, [this] {
+    file->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), monitor_, [this] {
         monitor_->show();
         monitor_->raise();
     });
+    file->addSeparator();
+    file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
+    auto* view = menuBar()->addMenu("&View");
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
     view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
@@ -193,7 +193,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* tb = addToolBar("Main");
     tb->setObjectName("main_toolbar");
     tb->addAction(saveAct);
-    tb->addAction("Monitor", this, [this] { monitor_->show(); monitor_->raise(); });
 
     statusMcp_ = new QLabel;
     statusRevision_ = new QLabel;
