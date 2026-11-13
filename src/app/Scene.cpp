@@ -87,12 +87,21 @@ void addLevel(eval::ComponentSystem& cs, const std::string& path, Scene& scene, 
 
 } // namespace
 
-Scene buildScene(const Project& project, const std::string& qn, std::vector<Problem>& problems) {
+Scene buildScene(const Project& project, const std::string& qn, std::vector<Problem>& problems,
+                 const std::map<std::string, double>* pose) {
     Scene scene;
     const Component* comp = project.component(qn);
     if (!comp) return scene;
     try {
         eval::ComponentSystem cs(project, *comp, project.resolvedFor(qn));
+        if (pose && !pose->empty()) {
+            // [UI-M2] The user's pose: placements follow the joints from home.
+            auto r = cs.solve();
+            if (r.converged) r = cs.moveToPose(*pose);
+            if (!r.converged)
+                problems.push_back(Problem{Severity::Warning, "pose_unreachable",
+                                           "the view could not move the mechanism to the slider values", {}, {}, "joints"});
+        }
         auto built = geom::build(project, cs);
         for (auto& p : built.problems) problems.push_back(p);
         for (auto& b : built.bodies) {

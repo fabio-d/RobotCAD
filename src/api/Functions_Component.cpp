@@ -1,6 +1,7 @@
 // Component functions: create, copy, delete, text, parameters, dimensions,
 // layers, anchors, exposure, removal, outline, resolved values.
 #include "api/Common.h"
+#include "eval/Poses.h"
 #include "api/References.h"
 #include "eval/Anchors.h"
 #include "eval/Validate.h"
@@ -810,7 +811,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "exposure",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "\"dimension\" | \"anchor\" | \"layer\"", "kind of exposure", false},
+                    {"kind", "\"dimension\" | \"anchor\" | \"layer\" | \"joint\"", "kind of exposure", false},
                     {"public_name", "string", "the name it is exposed as", false}},
            .returns = "{ ok: true }",
            .summary = "Remove an exposure",
@@ -836,7 +837,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint or check", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint or pose", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused while anything refers to it)",
@@ -884,6 +885,18 @@ void registerComponentFunctions(Registry& r) {
                else if (kind == "feature") done = eraseNamed(c.features);
                else if (kind == "check") done = eraseNamed(c.checks);
                else if (kind == "modifier") done = eraseNamed(c.modifiers);
+               else if (kind == "joint") {
+                   done = eraseNamed(c.joints);
+                   // Poses and exposures that name it go with it.
+                   for (auto& p : c.poses)
+                       p.entries.erase(std::remove_if(p.entries.begin(), p.entries.end(),
+                                                      [&](auto& e) { return e.joint == name || e.joint.rfind(name + ".", 0) == 0; }),
+                                       p.entries.end());
+                   c.exposures.erase(std::remove_if(c.exposures.begin(), c.exposures.end(),
+                                                    [&](auto& e) { return e.kind == "joint" && (e.member == name || e.member.rfind(name + ".", 0) == 0); }),
+                                     c.exposures.end());
+               }
+               else if (kind == "pose") done = eraseNamed(c.poses);
                else if (kind == "instance") {
                    done = eraseNamed(c.instances);
                    // Its stored placement and values go with it.
@@ -918,7 +931,8 @@ void registerComponentFunctions(Registry& r) {
                     "layer), modifiers[] (name, op, operand, targets, doc; in order), instances[] (name, component, doc, "
                     "reference?, bind?, exposes: { dimensions, anchors, "
                     "layers }, members? with show_hidden), constraints[] (equations and mates), checks[] (name, "
-                    "expression, doc), exposures[] (kind, member, as) }.",
+                    "expression, doc), exposures[] (kind, member, as, remap?), joints[] (name, type, a, b, motor?, "
+                    "ranges in deg or mm, doc), poses[] (name, values, doc) }.",
            .errors = {"unknown Component"},
            .guides = {"glossary"},
            .example = "return get_outline(\"Main\");",
@@ -1045,10 +1059,51 @@ void registerComponentFunctions(Registry& r) {
                    m["expression"] = QString::fromStdString(ch.expression);
                    checks.push_back(m);
                }
-               for (auto& e : c.exposures)
-                   exps.push_back(QVariantMap{{"kind", QString::fromStdString(e.kind)},
-                                              {"member", QString::fromStdString(e.member)},
-                                              {"as", QString::fromStdString(e.as)}});
+               for (auto& e : c.exposures) {
+                   QVariantMap em{{"kind", QString::fromStdString(e.kind)},
+                                  {"member", QString::fromStdString(e.member)},
+                                  {"as", QString::fromStdString(e.as)}};
+                   if (!e.remap.empty()) em["remap"] = QString::fromStdString(e.remap);
+                   exps.push_back(em);
+               }
+               // [JNT-*, POSE-*] Joints with their ranges, poses with their entries.
+               QVariantList joints, poses;
+               for (auto& j : c.joints) {
+                   auto m = memberMap(j);
+                   m["type"] = QString::fromStdString(j.type);
+                   m["a"] = QString::fromStdString(j.a);
+                   m["b"] = QString::fromStdString(j.b);
+                   if (j.motor) m["motor"] = true;
+                   QVariantMap ranges;
+                   const auto* vars = jointVariables(j.type);
+                   for (auto& [var, r] : j.ranges) {
+                       bool angle = true;
+                       if (vars)
+                           for (auto& v : *vars)
+                               if (v.suffix == var) angle = v.angle;
+                       double f = angle ? 180.0 / M_PI : 1.0;
+                       QString key = QString::fromStdString(var.empty() ? j.name : j.name + "." + var);
+                       if (r.bounded) ranges[key] = QVariantList{r.lo * f, r.hi * f};
+                       else ranges[key] = "unbounded";
+                   }
+                   m["ranges"] = ranges;
+                   joints.push_back(m);
+               }
+               for (auto& p : c.poses) {
+                   auto m = memberMap(p);
+                   QVariantMap vals;
+                   for (auto& e : p.entries) {
+                       if (!e.instance.empty()) { vals[QString::fromStdString(e.instance)] = QString::fromStdString(e.pose); continue; }
+                       std::string why;
+                       auto ref = eval::resolveJoint(ctx.project, c, e.joint, false, &why);
+                       double f = ref && !ref->angle ? 1.0 : 180.0 / M_PI;
+                       vals[QString::fromStdString(e.joint)] = std::round(e.value * f * 1e6) / 1e6;
+                   }
+                   m["values"] = vals;
+                   poses.push_back(m);
+               }
+               out["joints"] = joints;
+               out["poses"] = poses;
                out["parameters"] = params;
                out["dimensions"] = dims;
                out["anchors"] = anchors;
@@ -1083,6 +1138,7 @@ void registerComponentFunctions(Registry& r) {
                eval::ComponentSystem cs(ctx.project, c, ctx.project.resolvedFor(comp));
                QVariantMap values;
                for (auto& u : cs.system().unknowns) {
+                   if (u.role == solver::UnknownRole::Joint) continue;   // runtime state: list_poses, get_mechanism
                    double v = u.role == solver::UnknownRole::Aux ? u.value : toUnit(u.value, displayUnitFor(cs, u));
                    values[QString::fromStdString(u.path)] = v;
                }

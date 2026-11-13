@@ -4,9 +4,11 @@ What this version does not do, so you can tell the user.
 - Available: parameters, dimensions, sketches with constraints (rectangles included), extrude, revolve (about any
   axis anchor), path sweep, fillet and chamfer, layers, materials, layer merges, modifiers (cut, intersect) with the
   through extent, keep-outs, analytic anchors, face and edge labels, query anchors, checks, instances, exposure,
-  mates, 3D views (with query highlights), measurements, interference checks, branch retry, revisions and save.
-  Not yet: joints and poses (5), envelopes (6), libraries, import and mirroring (7), loops (8), git, export and
-  drawings (9).
+  mates, joints and poses (open chains), get_mechanism, solve_pose, check_motion, 3D views (with query highlights
+  and poses), measurements, interference checks, branch retry, revisions and save.
+  Not yet: envelopes, snapshots and at_pose checks (6), libraries, import and mirroring (7), closed loops, goal-defined
+  poses, couplings and motion tables (8), git, export and drawings (9).
+- Mechanisms are open chains: a joint inside one link, or one that closes a loop, is rejected. Poses are by value.
 - A sweep labels all faces made by one profile curve alike, whichever path curve they follow (count them with
   {count: N}).
 - Query anchors cannot place things (mates, sketch planes): use analytic anchors.
@@ -15,6 +17,7 @@ What this version does not do, so you can tell the user.
   a part is not reported yet.
 - Clearance and containment are not checked yet (interference and keep-outs are, at the current position).
 - A parent's system includes every instance below it, so very large assemblies solve slowly (builds are cached).
-- Contact between bodies is not modelled; shapes do not depend on poses (later milestones will repeat this).
+- Contact between bodies is not modelled; shapes do not depend on poses. check_motion checks sampled poses only;
+  a collision between samples is not excluded.
 - Nothing physical is computed: no mass, volume, centre of mass, strength or stability.
 - The solver is numeric: "no solution found" is not proof; DOF counts are estimates near special configurations.

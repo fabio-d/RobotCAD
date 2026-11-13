@@ -8,6 +8,7 @@
 #include "expr/Ast.h"
 #include "expr/Semantics.h"
 #include "geom/Build.h"
+#include "script/ViewerState.h"
 
 #include <QJSValueIterator>
 #include <cmath>
@@ -846,6 +847,35 @@ void registerMotionFunctions(Registry& r) {
                                   {"candidates", cands},
                                   {"limits_hit", bestLimits},
                                   {"near_singular", near}});
+           }});
+
+    r.add({.name = "get_viewer_state",
+           .category = "motion",
+           .readOnly = true,
+           .args = {},
+           .returns = "{ component, pose?, values?, xray }",
+           .summary = "What the user's window shows: the open Component and the joint values they set [Q-6]",
+           .description = "The user poses a mechanism with the sliders and pose buttons of the Motion panel. That is "
+                          "view state: nothing is saved. When they ask to keep it (\"save this as `open`\"), read the "
+                          "values here and define the pose yourself [POSE-7, US-5].",
+           .reply = "{ component: the Component in the current tab (\"\" if none), pose?: the named pose last applied "
+                    "(absent once a slider moved), values?: every joint value in degrees or mm, by exposed name where "
+                    "there is one (absent when at home), xray: X-ray mode on }.",
+           .errors = {},
+           .guides = {"joints"},
+           .example = "return get_viewer_state();",
+           .impl = [](script::CallContext& ctx, const Args&) {
+               auto s = script::viewerState();
+               QVariantMap m{{"component", QString::fromStdString(s.component)}, {"xray", s.xray}};
+               if (!s.pose.empty()) m["pose"] = QString::fromStdString(s.pose);
+               if (!s.jointValues.empty())
+                   if (const Component* c = ctx.project.component(s.component)) {
+                       std::vector<Problem> ignored;
+                       auto all = eval::poseValues(ctx.project, *c, "home", ignored);
+                       for (auto& [k, v] : s.jointValues) all[k] = v;
+                       m["values"] = jointValueMap(ctx.project, *c, all);
+                   }
+               return reply(ctx, m);
            }});
 
     r.add({.name = "check_motion",

@@ -1,6 +1,8 @@
 #include "app/MainWindow.h"
 
 #include "app/Scene.h"
+#include "eval/Poses.h"
+#include "script/ViewerState.h"
 #include "eval/Validate.h"
 #include "expr/Units.h"
 #include "io/ProjectIO.h"
@@ -9,7 +11,11 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QFutureWatcher>
+#include <QFormLayout>
 #include <QHBoxLayout>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSlider>
 #include <QHeaderView>
 #include <QMenu>
 #include <QMenuBar>
@@ -49,7 +55,8 @@ const KindInfo kKinds[] = {
     {"query", "Query anchors", false},         {"parameter", "Parameters", false},
     {"dimension", "Dimensions", false},        {"feature", "Features", false},
     {"modifier", "Modifiers", false},          {"constraint", "Constraints and mates", false},
-    {"check", "Checks", false}};
+    {"check", "Checks", false},                {"joint", "Joints", true},
+    {"pose", "Poses", false}};
 
 
 QIcon letterIcon(const QString& letter, const QColor& colour) {
@@ -163,6 +170,23 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     tabifyDockWidget(pd, id);   // Problems and Inspector share the bottom area as tabs
     pd->raise();
 
+    // Motion: named poses and one slider per joint variable. View state only [UI-M4].
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    motion_ = new QWidget;
+    scroll->setWidget(motion_);
+    auto* md = new QDockWidget("Motion");
+    md->setObjectName("motion");
+    md->setWidget(scroll);
+    addDockWidget(Qt::RightDockWidgetArea, md);
+    poseTimer_ = new QTimer(this);
+    poseTimer_->setSingleShot(true);
+    poseTimer_->setInterval(60);
+    connect(poseTimer_, &QTimer::timeout, this, [this] {
+        if (Tab* t = currentTab()) refreshTab(*t, true);
+        publishViewerState();
+    });
+
     monitor_ = new MonitorWindow(session_, this);
     connect(monitor_, &MonitorWindow::openRevision, this, [this](int rev) {
         auto* t = currentTab();
@@ -195,6 +219,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(xray, &QAction::toggled, this, [this](bool on) {
         xray_ = on;
         for (auto& t : tabList_) t->view->setXRay(on);
+        publishViewerState();
     });
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("Read me first", this, &MainWindow::showReadMeFirst);
@@ -315,12 +340,20 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera) {
         t.view->setScene({}, keepCamera);
         return;
     }
-    Scene scene = buildScene(*project, t.component, tabProblems_);
+    Scene scene = buildScene(*project, t.component, tabProblems_, &t.pose);
     t.view->setScene(std::move(scene), keepCamera);
 }
 
 void MainWindow::onRevisionChanged() {
     refreshTree();
+    for (auto& t : tabList_) {   // a pose that no longer resolves falls back to home
+        auto project = projectFor(*t);
+        if (!t->poseName.empty() && project->component(t->component) && !project->component(t->component)->pose(t->poseName) &&
+            t->poseName != "home") {
+            t->pose.clear();
+            t->poseName.clear();
+        }
+    }
     for (auto& t : tabList_)
         if (!t->pinnedRevision) refreshTab(*t, true);
     onTabChanged();
@@ -332,6 +365,110 @@ void MainWindow::onTabChanged() {
     refreshProblems();
     refreshInspector();
     refreshSource();
+    refreshMotion();
+    publishViewerState();
+}
+
+void MainWindow::publishViewerState() {
+    script::ViewerState s;
+    if (Tab* t = currentTab()) {
+        s.component = t->component;
+        s.pose = t->poseName;
+        s.jointValues = t->pose;
+    }
+    s.xray = xray_;
+    script::setViewerState(s);
+}
+
+// [UI-M2, UI-M3] Pose buttons and joint sliders for the Component in the current tab.
+void MainWindow::refreshMotion() {
+    if (auto* old = motion_->layout()) {
+        while (auto* item = old->takeAt(0)) {
+            if (auto* w = item->widget()) w->deleteLater();
+            delete item;
+        }
+        delete old;
+    }
+    auto* form = new QFormLayout(motion_);
+    Tab* t = currentTab();
+    if (!t) return;
+    auto project = projectFor(*t);
+    const Component* c = project->component(t->component);
+    if (!c) return;
+    auto joints = eval::allJoints(*project, *c);
+    if (joints.empty()) {
+        form->addRow(new QLabel("No joints: nothing moves."));
+        return;
+    }
+    std::vector<Problem> ignored;
+    auto home = eval::poseValues(*project, *c, "home", ignored);
+    auto current = home;
+    for (auto& [k, v] : t->pose) current[k] = v;
+    // Pose buttons: home first, then the named poses.
+    auto* buttons = new QWidget;
+    auto* bl = new QHBoxLayout(buttons);
+    bl->setContentsMargins(0, 0, 0, 0);
+    std::vector<std::string> names{"home"};
+    for (auto& p : c->poses)
+        if (p.name != "home") names.push_back(p.name);
+    for (auto& n : names) {
+        auto* b = new QPushButton(q(n));
+        if (auto* p = c->pose(n)) b->setToolTip(q(p->doc));
+        connect(b, &QPushButton::clicked, this, [this, n] {
+            Tab* t = currentTab();
+            if (!t) return;
+            auto project = projectFor(*t);
+            const Component* c = project->component(t->component);
+            if (!c) return;
+            std::vector<Problem> problems;
+            t->pose = eval::poseValues(*project, *c, n, problems);
+            t->poseName = n;
+            refreshTab(*t, true);
+            refreshMotion();
+            publishViewerState();
+        });
+        bl->addWidget(b);
+    }
+    bl->addStretch();
+    form->addRow(buttons);
+    // Exposed names where there are any.
+    std::map<std::string, std::string> alias;
+    for (auto& e : c->exposures)
+        if (e.kind == "joint")
+            if (auto r = eval::resolveJoint(*project, *c, e.as, false, nullptr)) alias[r->path()] = e.as;
+    for (auto& inner : joints) {
+        const std::string path = inner.path();
+        // Shown in the exposed terms where the joint is exposed (remap and narrowed range).
+        eval::JointRef j = inner;
+        if (alias.count(path))
+            if (auto r = eval::resolveJoint(*project, *c, alias[path], false, nullptr)) j = *r;
+        const double scale = j.scale, offset = j.offset;
+        auto outerOf = [scale, offset](double v) { return (v - offset) / scale; };
+        double lo = j.bounded ? j.lo : (j.angle ? -M_PI : -100.0), hi = j.bounded ? j.hi : (j.angle ? M_PI : 100.0);
+        const double f = j.angle ? 180.0 / M_PI : 1.0;   // shown in degrees or mm, tenths on the slider
+        auto* s = new QSlider(Qt::Horizontal);
+        s->setRange(int(std::lround(lo * f * 10)), int(std::lround(hi * f * 10)));
+        s->setValue(int(std::lround(outerOf(current[path]) * f * 10)));
+        auto* value = new QLabel(QString::number(outerOf(current[path]) * f, 'f', 1) + (j.angle ? " deg" : " mm"));
+        value->setMinimumWidth(70);
+        auto* row = new QWidget;
+        auto* rl = new QHBoxLayout(row);
+        rl->setContentsMargins(0, 0, 0, 0);
+        rl->addWidget(s, 1);
+        rl->addWidget(value);
+        std::string label = alias.count(path) ? alias[path] + " (" + path + ")" : path;
+        auto* name = new QLabel(q(label));
+        if (j.joint) name->setToolTip(q(j.joint->doc));
+        form->addRow(name, row);
+        connect(s, &QSlider::valueChanged, this, [this, path, f, value, scale, offset, angle = j.angle](int v) {
+            Tab* t = currentTab();
+            if (!t) return;
+            t->pose[path] = scale * (v / 10.0 / f) + offset;
+            t->poseName.clear();
+            value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));
+            poseTimer_->start();
+        });
+    }
 }
 
 void MainWindow::showSource() {
@@ -449,7 +586,7 @@ QIcon MainWindow::kindIcon(const std::string& kind) {
         static const std::map<std::string, std::pair<const char*, const char*>> letters = {
             {"query", {"Q", "#A04090"}},     {"parameter", {"P", "#8050C0"}}, {"dimension", {"D", "#2E8B57"}},
             {"feature", {"F", "#B8860B"}},   {"modifier", {"M", "#B04040"}},  {"constraint", {"=", "#606060"}},
-            {"check", {"✓", "#207070"}}};
+            {"check", {"✓", "#207070"}},     {"joint", {"J", "#C05010"}},     {"pose", {"⚑", "#4060A0"}}};
         auto it = letters.find(kind);
         if (it != letters.end()) return letterIcon(it->second.first, QColor(it->second.second));
     }
@@ -580,6 +717,12 @@ void MainWindow::refreshOutline() {
                 for (auto& k : comp.constraints) item(parent, "constraint", k.name, constraintText(k), k.doc, "", top);
             if (shown("check"))
                 for (auto& ch : comp.checks) item(parent, "check", ch.name, q(ch.expression), ch.doc, "", top);
+            if (shown("joint"))
+                for (auto& j : comp.joints)
+                    item(parent, "joint", j.name, q(j.type + (j.motor ? ", motor" : "") + ": " + j.a + " to " + j.b) + exposed("joint", j.name),
+                         j.doc, "", top);
+            if (shown("pose"))
+                for (auto& p : comp.poses) item(parent, "pose", p.name, q("pose"), p.doc, "", top);
         };
 
     // The single root: the Component itself.
@@ -755,7 +898,7 @@ void MainWindow::refreshInspector() {
         dofLabel_->setText(q("<b>" + t->component + "</b><br>" + d.text("")).toHtmlEscaped().replace("&lt;b&gt;", "<b>")
                                .replace("&lt;/b&gt;", "</b>").replace("&lt;br&gt;", "<br>").replace("\n", "<br>"));
         for (auto& u : cs.system().unknowns) {
-            if (u.role == solver::UnknownRole::Aux) continue;
+            if (u.role == solver::UnknownRole::Aux || u.role == solver::UnknownRole::Joint) continue;
             std::string unit = u.angle ? "deg" : "mm";
             double v = u.angle ? u.value * 180 / 3.14159265358979323846 : u.value;
             if (auto dim = c->dimension(u.path)) {

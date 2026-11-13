@@ -15,6 +15,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QToolButton>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <map>
@@ -48,6 +49,8 @@ private:
         QWidget* page = nullptr;
         std::map<std::string, bool> checks;   // outline check states by row id (view state only)
         std::set<std::string> expanded;       // expanded outline rows
+        std::map<std::string, double> pose;   // [UI-M2] joint values (canonical paths); empty = home
+        std::string poseName;                 // the named pose last applied
     };
     static QIcon kindIcon(const std::string& kind);
     bool eventFilter(QObject* obj, QEvent* e) override;
@@ -58,6 +61,8 @@ private:
     void refreshOutline();
     void refreshProblems();
     void refreshInspector();
+    void refreshMotion();
+    void publishViewerState();
     void refreshStatus();
     void applyVisibility();
     void showReadMeFirst();
@@ -73,6 +78,8 @@ private:
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* problems_ = nullptr;
     QTableWidget* inspector_ = nullptr;
+    QWidget* motion_ = nullptr;             // [UI-M2, UI-M3] pose buttons and joint sliders
+    QTimer* poseTimer_ = nullptr;           // rebuilds the view shortly after a slider moves
     QLabel* dofLabel_ = nullptr;
     QLabel* statusMcp_ = nullptr;
     QLabel* statusRevision_ = nullptr;

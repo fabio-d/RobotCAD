@@ -57,7 +57,13 @@ Numbers are right only for a long uniform series whose position is its index: ge
 - Feature: an operation that makes geometry (extrude now; revolve, fillet, chamfer, sweep, import later).
 - Layer: material layer (has a material) or construction layer (role operand or keep_out). Geometry in one layer fuses.
 - Material: an element with a name and a colour, nothing else.
-- Modifier, operand, envelope, snapshot: later milestones.
+- Modifier, operand (milestone 3); envelope, snapshot: later milestones.
+
+## Motion
+- Joint: deliberate motion between two links (revolute, prismatic, ...); one variable per DOF, each with a range.
+- Link: everything mated together; computed (get_mechanism). Fixed link: the one holding the Component's origin.
+- Pose: named joint values; `home` is required and is where geometry is evaluated. Joint DOF: freedom left by joints.
+- Exposed joint: a child's joint made public, optionally renamed and remapped (`tilt = -(shaft - 90deg)`).
 - Face, edge, vertex; label: the provenance name of a face or edge (milestone 4).
 
 ## References

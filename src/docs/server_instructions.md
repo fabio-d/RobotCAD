@@ -10,6 +10,7 @@ VOCABULARY. This program's terms are specific and easy to confuse. Learn them fi
 - Dimension: a value with a unit that the solver determines.
 - Expose: make a member usable by the parent. Export: write a file. Never mix them.
 - Mate: a constraint that removes freedom between instances (rigid attachment).
+- Pose: a named set of joint values; every articulated Component needs `home`.
 - Joint: a relation that deliberately LEAVES motion between two links. A mate is not a joint.
 - Link: a set of bodies that move together. Links are computed; see get_mechanism.
 - Envelope: the volume a moving thing passes through. "Sweep" means something else (a path-sweep feature).
@@ -71,10 +72,12 @@ written only by commits (commit tools arrive in a later milestone).
 LIMITS (this version). Available: Components with parameters, dimensions, sketches,
 constraints, extrude, revolve, path sweep, fillet and chamfer, layers (with merges and
 keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
-(get_guide("labels")), checks, instances, exposure, mates, 3D views (render_view) and
-measurements. Not yet: joints and poses, envelopes, import, export, git;
-their functions do not exist yet (get_guide("known_gaps")). Contact between bodies is not simulated. A
-solver that does not converge has not proven that no solution exists.
+(get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
+chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
+(render_view) and measurements. Not yet: closed loops, envelopes and snapshots, import,
+export, git; their functions do not exist yet (get_guide("known_gaps")). Contact between
+bodies is not simulated. A solver that does not converge has not proven that no solution
+exists.
 
 MORE. list_api lists functions. describe_api explains one (signature, reply fields,
 errors, example). get_guide(topic) explains a concept; get_guide() lists topics.
