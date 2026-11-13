@@ -1,4 +1,7 @@
 #include "render/ComponentView.h"
+#include "script/Blueprints.h"
+
+#include <algorithm>
 
 #include "eval/Anchors.h"
 #include "geom/Build.h"
@@ -177,6 +180,27 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             throw reject("invalid_view", "render_view: the section " + q(req.section) + " must be a plane", {}, "views");
         vo.section = SectionPlane{pl.origin, pl.z};
     }
+    std::vector<std::string> drawn;
+    if (req.blueprints)
+        for (auto& b : script::blueprints(cs.component().qualifiedName)) {
+            BlueprintDraw d;
+            double r[3], u[3], k[3];
+            if (!script::blueprintAxes(b.view, r, u, k)) continue;
+            d.id = b.id;
+            d.image = script::blueprintImage(b.image);
+            if (d.image.isNull()) continue;
+            d.right = Eigen::Vector3d(r[0], r[1], r[2]);
+            d.up = Eigen::Vector3d(u[0], u[1], u[2]);
+            d.centreRight = b.centre[0];
+            d.centreUp = b.centre[1];
+            d.width = b.width;
+            d.height = b.width * d.image.height() / std::max(1, d.image.width());
+            d.opacity = req.blueprintOpacity.value_or(b.opacity);
+            vo.blueprints.push_back(d);
+        }
+    vo.sceneOpacity = req.sceneOpacity;
+    vo.blueprintsOver = req.blueprintsOver;
+    vo.blueprintsDrawn = &drawn;
     std::vector<QImage> images;
     auto cams = req.cameras;
     if (cams.empty()) cams.push_back(CameraSpec{"iso"});
@@ -207,6 +231,9 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         res.rulers.push_back(rs);
     }
     res.image = tile(images);
+    for (auto& id : drawn)
+        if (std::find(res.blueprintsDrawn.begin(), res.blueprintsDrawn.end(), id) == res.blueprintsDrawn.end())
+            res.blueprintsDrawn.push_back(id);
     return res;
 }
 

@@ -99,6 +99,17 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
     for (auto& r : rulers) { grow(r.a); grow(r.b); }
     for (auto& o : opt.overlays)
         for (auto& m : o.marks) grow(m);
+    // [BP-4] Blueprints this camera shows: orthographic and looking the same way. They count for framing.
+    std::vector<const BlueprintDraw*> bps;
+    if (!pr.cam.perspective)
+        for (auto& b : opt.blueprints)
+            if (!b.image.isNull() && b.right.dot(pr.right) > 0.9999 && b.up.dot(pr.up) > 0.9999) {
+                bps.push_back(&b);
+                for (double sx : {-0.5, 0.5})
+                    for (double sy : {-0.5, 0.5})
+                        grow(b.right * (b.centreRight + sx * b.width) + b.up * (b.centreUp + sy * b.height));
+                if (opt.blueprintsDrawn) opt.blueprintsDrawn->push_back(b.id);
+            }
     if (lo.x() > hi.x()) { lo.setConstant(-10); hi.setConstant(10); }
     double size = std::max((hi - lo).norm(), 1.0);
 
@@ -155,6 +166,46 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         throw reject("no_opengl", "render_view: " + error,
                      "3D views are drawn with OpenGL and need a display; run RobotCAD in a desktop session", "views");
     QImage img = *surface;
+    if (!bps.empty()) {
+        // Under (default): the drawing first, then the scene with its background keyed out, at
+        // sceneOpacity. Over: the drawing on top of the scene at its opacity.
+        const QColor bg = SurfaceRequest{}.background;
+        QImage out(img.size(), QImage::Format_ARGB32_Premultiplied);
+        out.fill(bg);
+        QPainter c(&out);
+        c.setRenderHint(QPainter::SmoothPixmapTransform);
+        auto drawBlueprints = [&] {
+            for (auto* b : bps) {
+                double x0, y0, x1, y1, d;
+                Eigen::Vector3d tl = b->right * (b->centreRight - b->width / 2) + b->up * (b->centreUp + b->height / 2);
+                Eigen::Vector3d br = b->right * (b->centreRight + b->width / 2) + b->up * (b->centreUp - b->height / 2);
+                pr.project(tl, x0, y0, d);
+                pr.project(br, x1, y1, d);
+                c.setOpacity(std::clamp(b->opacity, 0.0, 1.0));
+                c.drawImage(QRectF(QPointF(x0, y0), QPointF(x1, y1)), b->image);
+            }
+            c.setOpacity(1.0);
+        };
+        if (opt.blueprintsOver) {
+            c.drawImage(0, 0, img);
+            drawBlueprints();
+        } else {
+            drawBlueprints();
+            QImage keyed = img.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < keyed.height(); ++y) {
+                QRgb* row = reinterpret_cast<QRgb*>(keyed.scanLine(y));
+                for (int x = 0; x < keyed.width(); ++x)
+                    if (std::abs(qRed(row[x]) - bg.red()) <= 3 && std::abs(qGreen(row[x]) - bg.green()) <= 3 &&
+                        std::abs(qBlue(row[x]) - bg.blue()) <= 3)
+                        row[x] = 0;
+            }
+            c.setOpacity(std::clamp(opt.sceneOpacity, 0.0, 1.0));
+            c.drawImage(0, 0, keyed);
+            c.setOpacity(1.0);
+        }
+        c.end();
+        img = out.convertToFormat(img.format());
+    }
 
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing);

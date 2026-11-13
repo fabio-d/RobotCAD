@@ -2,6 +2,7 @@
 // the instance tree; and measuring: measure, get_bounding_box, render_view.
 #include "eval/Poses.h"
 #include "api/Common.h"
+#include "script/Blueprints.h"
 #include "api/Motion.h"
 #include "eval/Anchors.h"
 #include "eval/Validate.h"
@@ -656,6 +657,61 @@ void registerInstanceFunctions(Registry& r) {
                return reply(ctx, {{"min", vec(lo)}, {"max", vec(hi)}, {"size", vec(hi - lo)}});
            }});
 
+    r.add({.name = "list_blueprints",
+           .category = "views",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false}},
+           .returns = "{ id, view, image, pixels: [w, h], width_mm, height_mm, centre: [right, up], axes: { right, up }, "
+                      "corners: { top_left: [x, y, z], bottom_right: [x, y, z] }, mm_per_pixel, opacity }[]",
+           .summary = "EXPERIMENTAL: the reference drawings the user placed behind a Component",
+           .description = "Blueprints are images (technical drawings) the user places in the window behind a Component, "
+                          "in one standard view (front, back, left, right, top, bottom), to be traced [BP-1]. They are view "
+                          "state, not design: you cannot add or change them, and they are not saved. Each is listed with "
+                          "its placement: the view's right and up axes, the image's centre along them, its size in mm and "
+                          "mm per pixel, and its corners in the Component's frame (on the plane through the origin). "
+                          "render_view draws them behind the Component in that orthographic view (option `blueprints`), so "
+                          "you can compare your geometry with the drawing; the drawing's scale is only as good as the "
+                          "user's placement: check it against a dimension printed on the drawing.",
+           .reply = "One entry per blueprint of this Component (none: an empty list).",
+           .errors = {"unknown Component"},
+           .guides = {"views"},
+           .example = "return list_blueprints(\"Main\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               ctx.component(comp);
+               auto axisName = [](const double* d) {
+                   const char* n[] = {"X", "Y", "Z"};
+                   for (int i = 0; i < 3; ++i)
+                       if (std::fabs(d[i]) > 0.5) return QString(d[i] > 0 ? "+" : "-") + n[i];
+                   return QString("?");
+               };
+               QVariantList out;
+               for (auto& b : script::blueprints(comp)) {
+                   double r[3], u[3], k[3];
+                   if (!script::blueprintAxes(b.view, r, u, k)) continue;
+                   QImage im = script::blueprintImage(b.image);
+                   int pw = std::max(1, im.width()), ph = std::max(1, im.height());
+                   double h = b.width * ph / pw;
+                   auto corner = [&](double sr, double su) {
+                       QVariantList c;
+                       for (int i = 0; i < 3; ++i) c.push_back(r[i] * (b.centre[0] + sr * b.width / 2) + u[i] * (b.centre[1] + su * h / 2));
+                       return c;
+                   };
+                   out.push_back(QVariantMap{{"id", QString::fromStdString(b.id)},
+                                             {"view", QString::fromStdString(b.view)},
+                                             {"image", QString::fromStdString(b.image)},
+                                             {"pixels", QVariantList{im.width(), im.height()}},
+                                             {"width_mm", b.width},
+                                             {"height_mm", h},
+                                             {"centre", QVariantList{b.centre[0], b.centre[1]}},
+                                             {"axes", QVariantMap{{"right", axisName(r)}, {"up", axisName(u)}}},
+                                             {"corners", QVariantMap{{"top_left", corner(-1, 1)}, {"bottom_right", corner(1, -1)}}},
+                                             {"mm_per_pixel", b.width / pw},
+                                             {"opacity", b.opacity}});
+               }
+               return ctx.toJS(QVariant(out));
+           }});
+
     r.add({.name = "render_view",
            .category = "views",
            .readOnly = true,
@@ -666,7 +722,7 @@ void registerInstanceFunctions(Registry& r) {
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
                      "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
-                     "poses?: (string | object)[] }",
+                     "poses?: (string | object)[], blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean } }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
                      "orientation, e.g. bottom keeps X to the right); several give one tiled image", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
@@ -684,7 +740,10 @@ void registerInstanceFunctions(Registry& r) {
                           "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
                           "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
                           "which query and lists the labels it found [QRY-6]. `pose` draws a named pose or joint values; `poses` draws several, "
-                          "the first normally and the others ghosted over it [RV-7]. A query used by a fillet or chamfer is shown as found at "
+                          "the first normally and the others ghosted over it [RV-7]. EXPERIMENTAL: blueprints (reference drawings the user placed, "
+                          "see list_blueprints) appear behind the Component in the orthographic standard view they belong to; `blueprints` "
+                          "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
+                          "drawing through the model) and over: true to draw them on top of the scene [BP-4]. A query used by a fillet or chamfer is shown as found at "
                           "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
@@ -804,6 +863,15 @@ void registerInstanceFunctions(Registry& r) {
                }
                req.section = field(o, "section").value_or("");
                req.title = comp;
+               // [BP-4] Blueprints: on by default; false, or how to blend them.
+               if (QJSValue bp = o.isUndefined() ? QJSValue() : o.property("blueprints"); !bp.isUndefined()) {
+                   if (bp.isBool()) req.blueprints = bp.toBool();
+                   else if (bp.isObject()) {
+                       if (auto v = numberField(bp, "opacity")) req.blueprintOpacity = std::clamp(*v, 0.0, 1.0);
+                       if (auto v = numberField(bp, "scene_opacity")) req.sceneOpacity = std::clamp(*v, 0.0, 1.0);
+                       req.blueprintsOver = boolField(bp, "over");
+                   } else throw badArgument(ctx, "blueprints is true, false or { opacity?, scene_opacity?, over? }");
+               }
                // [RV-7] A pose, or several: the first drawn normally, the others ghosted.
                QJSValue poses = o.isUndefined() ? QJSValue() : o.property("poses");
                std::vector<std::unique_ptr<eval::ComponentSystem>> ghosts;
@@ -871,6 +939,11 @@ void registerInstanceFunctions(Registry& r) {
                ctx.rendered.push_back(img);
                QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};
                if (!hlTable.isEmpty()) m["highlights"] = hlTable;
+               if (!res.blueprintsDrawn.empty()) {
+                   QVariantList ids;
+                   for (auto& id : res.blueprintsDrawn) ids.push_back(QString::fromStdString(id));
+                   m["blueprints"] = ids;
+               }
                if (!res.problems.empty()) {
                    QVariantList probs;
                    for (auto& p : res.problems) probs.push_back(QString::fromStdString(p.message));

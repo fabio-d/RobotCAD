@@ -5,6 +5,7 @@
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
 #include "script/Session.h"
+#include "script/Blueprints.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -831,6 +832,54 @@ private slots:
         QVERIFY2(!r.isError && txt(r).contains("warning: `Loose` is not fully constrained (6 design DOF)") &&
                      txt(r).contains("not placed"),
                  r.text.c_str());
+    }
+
+
+    // [BP-*] EXPERIMENTAL blueprints: listed with their placement; drawn behind the Component in the
+    // orthographic standard view they belong to; options turn them off or blend them.
+    void blueprints() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QTemporaryDir dir;
+        QImage red(200, 100, QImage::Format_ARGB32);
+        red.fill(QColor(220, 0, 0));
+        QString png = dir.filePath("drawing.png");
+        QVERIFY(red.save(png));
+        script::Blueprint b;
+        b.id = "bp1";
+        b.component = "shapes::Cylinder";
+        b.image = png.toStdString();
+        b.view = "front";
+        b.width = 400;
+        b.centre[1] = 10;
+        b.opacity = 1;
+        script::setBlueprints({b});
+        r = run(ses, "query", "return JSON.stringify(list_blueprints(\"shapes::Cylinder\"));");
+        QVERIFY2(txt(r).contains("\"height_mm\":200") && txt(r).contains("\"axes\":{\"right\":\"+X\",\"up\":\"+Z\"}") &&
+                     txt(r).contains("\"top_left\":[-200,0,110]") && txt(r).contains("\"mm_per_pixel\":2"),
+                 r.text.c_str());
+        auto pixelAt = [&](const char* opts, double fx, double fy, QString* reply) {
+            auto rr = run(ses, "query", QString("var v = render_view(\"shapes::Cylinder\", %1); attach(v, \"x\"); return JSON.stringify(v);").arg(opts));
+            *reply = txt(rr);
+            if (rr.images.empty()) return QColor();
+            QImage im = QImage::fromData(rr.images[0].png);
+            return im.pixelColor(int(fx * im.width()), int(fy * im.height()));
+        };
+        QString rep;
+        QColor c = pixelAt("{view: \"front\"}", 0.2, 0.5, &rep);
+        QVERIFY2(rep.contains("\"blueprints\":[\"bp1\"]") && c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
+        // Not in other views; off on request; the scene translucent over it.
+        c = pixelAt("{view: \"top\"}", 0.2, 0.5, &rep);
+        QVERIFY2(!rep.contains("blueprints") && c.red() > 200 && c.green() > 200, qPrintable(rep + " " + c.name()));
+        c = pixelAt("{view: \"front\", blueprints: false}", 0.2, 0.5, &rep);
+        QVERIFY2(!rep.contains("blueprints") && c.green() > 200, qPrintable(c.name()));
+        QColor body = pixelAt("{view: \"front\"}", 0.5, 0.5, &rep);   // the cylinder, over the drawing
+        QColor ghost = pixelAt("{view: \"front\", blueprints: {scene_opacity: 0.3}}", 0.5, 0.5, &rep);
+        QVERIFY2(ghost.green() < body.green() - 50, qPrintable(body.name() + " " + ghost.name()));
+        QColor faint = pixelAt("{view: \"front\", blueprints: {opacity: 0.2}}", 0.2, 0.5, &rep);
+        QVERIFY2(faint.green() > 150, qPrintable(faint.name()));
+        script::setBlueprints({});
     }
 
     void buildOrder() {

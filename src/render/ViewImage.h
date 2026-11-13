@@ -73,12 +73,26 @@ struct Overlay {
     std::vector<Eigen::Vector3d> marks;
 };
 
+// [BP-4] EXPERIMENTAL. A blueprint image on the plane of one standard view, in that view's
+// right/up coordinates (mm). Drawn only by an orthographic camera looking the same way.
+struct BlueprintDraw {
+    std::string id;
+    QImage image;
+    Eigen::Vector3d right, up;
+    double centreRight = 0, centreUp = 0, width = 100, height = 100;   // mm
+    double opacity = 0.6;
+};
+
 struct ViewOptions {
     int width = 640, height = 480;
     std::vector<Overlay> overlays;
     std::string title;
     std::optional<SectionPlane> section;
     bool scaleBar = true;
+    std::vector<BlueprintDraw> blueprints;
+    double sceneOpacity = 1.0;         // the scene over the blueprints (1 opaque)
+    bool blueprintsOver = false;       // the blueprints over the scene instead of under it
+    std::vector<std::string>* blueprintsDrawn = nullptr;   // ids of the blueprints this camera drew
 };
 
 // Renders one camera. Rulers get their projected and true distances.

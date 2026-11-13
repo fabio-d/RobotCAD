@@ -2,11 +2,13 @@
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
 #include "app/Scene.h"
+#include "script/Blueprints.h"
 #include "script/Session.h"
 #include "app/View3D.h"
 #include "geom/Build.h"
 
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <QPainter>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -264,6 +266,43 @@ private slots:
         v.setSelected("instance:cradle/cradle");
         QTest::qWait(200);
         QVERIFY(v.grabFramebuffer().save(dir + "/entered.png"));
+        // [BP-2] A blueprint behind the front view (ortho), its top left marked; and render_view's.
+        QImage drawing(400, 300, QImage::Format_ARGB32);
+        drawing.fill(Qt::white);
+        {
+            QPainter p(&drawing);
+            p.setPen(QPen(Qt::black, 4));
+            p.drawRect(2, 2, 396, 296);
+            p.setFont(QFont("Sans", 28));
+            p.drawText(QRect(10, 10, 300, 50), Qt::AlignLeft, "TOP LEFT");
+            p.drawLine(200, 0, 200, 300);
+            p.drawLine(0, 150, 400, 150);
+        }
+        QString png = dir + "/drawing.png";
+        QVERIFY(drawing.save(png));
+        script::Blueprint bp;
+        bp.id = "bp1";
+        bp.component = "pantilt::PanTiltHead";
+        bp.image = png.toStdString();
+        bp.view = "front";
+        bp.width = 160;
+        bp.centre[1] = 40;
+        script::setBlueprints({bp});
+        v.setContext("");
+        v.setBlueprints(script::blueprints("pantilt::PanTiltHead"));
+        v.setOrtho(true);
+        v.setStandardView("front");
+        v.fitAll();
+        QTest::qWait(200);
+        QCOMPARE(v.visibleBlueprints().size(), size_t(1));
+        QVERIFY(v.grabFramebuffer().save(dir + "/blueprint_view.png"));
+        auto rv = ses.call("query", {{"script", "var v = render_view(\"pantilt::PanTiltHead\", {view: \"front\", blueprints: {scene_opacity: 0.6}}); attach(v, \"bp\"); return v;"}});
+        QVERIFY2(!rv.images.empty(), rv.text.c_str());
+        QFile out(dir + "/blueprint_render.png");
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write(rv.images[0].png);
+        out.close();
+        script::setBlueprints({});
         // The material preview.
         MaterialPanel panel;
         panel.resize(320, 420);

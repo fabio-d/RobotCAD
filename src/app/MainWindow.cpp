@@ -6,6 +6,7 @@
 #include "api/Export.h"
 #include "eval/Poses.h"
 #include "script/ViewerState.h"
+#include "script/Blueprints.h"
 #include "eval/Validate.h"
 #include "expr/Units.h"
 #include "io/ProjectIO.h"
@@ -13,6 +14,10 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QFileDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFileInfo>
 #include <QApplication>
 #include <QDockWidget>
 #include <QFutureWatcher>
@@ -242,6 +247,26 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         viewGroup->addAction(a);
         viewActions_[n] = a;
     }
+    // [BP-1] EXPERIMENTAL: blueprints, reference drawings behind the Component.
+    auto* bpMenu = view->addMenu("&Blueprints (experimental)");
+    connect(bpMenu, &QMenu::aboutToShow, this, [this, bpMenu] {
+        bpMenu->clear();
+        Tab* t = currentTab();
+        auto* add = bpMenu->addAction("&Add blueprint image...", this, &MainWindow::addBlueprint);
+        add->setEnabled(t != nullptr);
+        if (!t) return;
+        auto list = script::blueprints(t->component);
+        if (!list.empty()) bpMenu->addSeparator();
+        for (auto& b : list) {
+            std::string id = b.id;
+            bpMenu->addAction(QString("Remove %1 (%2, %3)").arg(q(b.id), q(b.view), QFileInfo(q(b.image)).fileName()), this, [this, id] {
+                auto all = script::blueprints();
+                all.erase(std::remove_if(all.begin(), all.end(), [&](auto& x) { return x.id == id; }), all.end());
+                script::setBlueprints(all);
+                applyBlueprints();
+            });
+        }
+    });
     view->addSeparator();
     orthoAction_ = view->addAction("&Orthographic", QKeySequence("5"));
     orthoAction_->setCheckable(true);
@@ -477,6 +502,7 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     });
     tab->view->setMode(mode_);
     tab->view->setOrtho(ortho_);
+    tab->view->setBlueprints(script::blueprints(tab->component));
     connect(tab->view, &View3D::viewChanged, this, &MainWindow::refreshViewButtons);
     connect(tab->view, &View3D::selected, this, [this](const QString& id) { selectInOutline(id.toStdString()); });
     connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
@@ -1241,6 +1267,77 @@ void MainWindow::refreshViewButtons() {
     Tab* t = currentTab();
     QString name = t ? t->view->viewName() : QString();
     for (auto& [n, a] : viewActions_) a->setChecked(n == name);
+}
+
+void MainWindow::applyBlueprints() {
+    for (auto& t : tabList_) t->view->setBlueprints(script::blueprints(t->component));
+}
+
+// [BP-1] An image placed behind the current Component in one standard view: its centre along the
+// view's right and up axes and its width, in mm. The view switches to it, orthographic.
+void MainWindow::addBlueprint() {
+    Tab* t = currentTab();
+    if (!t) return;
+    QString file = QFileDialog::getOpenFileName(this, "Blueprint image", QDir::homePath(), "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+    if (file.isEmpty()) return;
+    QImage im = script::blueprintImage(file.toStdString());
+    if (im.isNull()) {
+        QMessageBox::warning(this, "Blueprint", "The image cannot be read: " + file);
+        return;
+    }
+    QDialog d(this);
+    d.setWindowTitle("Place the blueprint");
+    auto* f = new QFormLayout(&d);
+    auto* viewBox = new QComboBox;
+    viewBox->addItems({"front", "back", "left", "right", "top", "bottom"});
+    QString cur = t->view->viewName();
+    if (viewBox->findText(cur) >= 0) viewBox->setCurrentText(cur);
+    auto spin = [](double lo, double hi, double v, const QString& suffix) {
+        auto* s = new QDoubleSpinBox;
+        s->setRange(lo, hi);
+        s->setDecimals(3);
+        s->setValue(v);
+        s->setSuffix(suffix);
+        return s;
+    };
+    auto* width = spin(0.001, 1e6, 100, " mm");
+    auto* cx = spin(-1e6, 1e6, 0, " mm");
+    auto* cy = spin(-1e6, 1e6, 0, " mm");
+    auto* opacity = spin(0.05, 1, 0.6, "");
+    opacity->setSingleStep(0.05);
+    f->addRow(new QLabel(QString("%1 (%2 x %3 pixels). The image lies on the view's plane through the origin; "
+                                 "its centre is placed along the view's right and up axes.")
+                             .arg(QFileInfo(file).fileName()).arg(im.width()).arg(im.height())));
+    f->addRow("View", viewBox);
+    f->addRow("Width in the world", width);
+    f->addRow("Centre, right", cx);
+    f->addRow("Centre, up", cy);
+    f->addRow("Opacity", opacity);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    f->addRow(buttons);
+    if (d.exec() != QDialog::Accepted) return;
+    auto all = script::blueprints();
+    int n = 1;
+    for (auto& b : all) n = std::max(n, QString::fromStdString(b.id).mid(2).toInt() + 1);
+    script::Blueprint b;
+    b.id = "bp" + std::to_string(n);
+    b.component = t->component;
+    b.image = file.toStdString();
+    b.view = viewBox->currentText().toStdString();
+    b.centre[0] = cx->value();
+    b.centre[1] = cy->value();
+    b.width = width->value();
+    b.opacity = opacity->value();
+    all.push_back(b);
+    script::setBlueprints(all);
+    applyBlueprints();
+    orthoAction_->setChecked(true);   // blueprints show only in orthographic views, looking at their side
+    t->view->setStandardView(q(b.view));
+    t->view->fitAll();
+    statusBar()->showMessage(QString("Blueprint %1 added behind %2 in the %3 view (orthographic)")
+                                 .arg(q(b.id), q(t->component), q(b.view)), 8000);
 }
 
 void MainWindow::showMonitor() {

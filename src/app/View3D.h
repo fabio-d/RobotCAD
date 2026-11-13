@@ -4,17 +4,20 @@
 #pragma once
 
 #include "geom/Build.h"
+#include "script/Blueprints.h"
 
 #include <QMatrix4x4>
 #include <QOpenGLBuffer>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
+#include <QOpenGLTexture>
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLWidget>
 #include <QQuaternion>
 #include <QVector3D>
 #include <memory>
+#include <map>
 #include <set>
 
 namespace rc::app {
@@ -89,6 +92,10 @@ public:
     void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
     QString viewName() const { return viewName_; }   // "" after orbiting
     void setOrtho(bool on);
+    // [BP-2] EXPERIMENTAL: reference images, drawn behind everything when the view is
+    // orthographic and looks straight at their side.
+    void setBlueprints(std::vector<script::Blueprint> list);
+    std::vector<std::string> visibleBlueprints() const;
     bool ortho() const { return ortho_; }
     QVector3D cameraRight() const;
     QVector3D cameraUp() const;
@@ -186,6 +193,12 @@ private:
     QQuaternion rot_;   // camera orientation (set to the iso view on construction)
     QVector3D pivot_;
     bool ortho_ = false;
+    std::vector<script::Blueprint> blueprints_;
+    std::map<std::string, std::unique_ptr<QOpenGLTexture>> textures_;   // by image path
+    QOpenGLShaderProgram textured_;
+    std::unique_ptr<QOpenGLVertexArrayObject> bpVao_;
+    QOpenGLBuffer bpVbo_{QOpenGLBuffer::VertexBuffer};
+    void drawBlueprints(const QMatrix4x4& mvp);
     QString viewName_ = "iso";
     QPoint lastPos_;
     std::string hoverId_;

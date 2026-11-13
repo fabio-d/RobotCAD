@@ -2,6 +2,8 @@
 // render_view and for candidate previews [RV-*, AMB-3].
 #pragma once
 
+#include <optional>
+
 #include "core/Problem.h"
 #include "eval/ComponentSystem.h"
 #include "render/ViewImage.h"
@@ -50,6 +52,11 @@ struct ViewRequest {
     std::string title;
     // [RV-7] More poses of the same Component, drawn ghosted over the first.
     std::vector<eval::ComponentSystem*> ghostPoses;
+    // [BP-4] EXPERIMENTAL: blueprints behind the matching orthographic views.
+    bool blueprints = true;
+    std::optional<double> blueprintOpacity;   // overrides each blueprint's own
+    double sceneOpacity = 1.0;
+    bool blueprintsOver = false;
 };
 
 struct ViewResult {
@@ -58,6 +65,7 @@ struct ViewResult {
     std::vector<std::vector<Ruler>> rulers;
     std::vector<Problem> problems;
     std::vector<HighlightInfo> highlights;
+    std::vector<std::string> blueprintsDrawn;   // ids, once each
 };
 
 // Throws Rejection for unknown anchors, items or views.

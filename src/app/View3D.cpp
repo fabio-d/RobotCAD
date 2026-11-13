@@ -69,6 +69,20 @@ void main() {
     else fragColour = vec4(a);
 })";
 
+const char* kTexturedVs = R"(#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 uv;
+uniform mat4 mvp;
+out vec2 vUv;
+void main() { vUv = uv; gl_Position = mvp * vec4(position, 1.0); })";
+
+const char* kTexturedFs = R"(#version 330 core
+in vec2 vUv;
+uniform sampler2D image;
+uniform float opacity;
+out vec4 fragColour;
+void main() { vec4 c = texture(image, vUv); fragColour = vec4(c.rgb, c.a * opacity); })";
+
 const char* kQuadVs = R"(#version 330 core
 out vec2 uv;
 void main() {
@@ -118,6 +132,8 @@ View3D::View3D(QWidget* parent) : QOpenGLWidget(parent) {
 View3D::~View3D() {
     makeCurrent();
     freeGpu();
+    textures_.clear();
+    bpVbo_.destroy();
     accum_.reset();
     reveal_.reset();
     doneCurrent();
@@ -168,6 +184,16 @@ void View3D::fitAll() {
     for (auto& c : scene_.curves)
         for (auto& p : c.points) add(p);
     for (auto& a : scene_.anchors) add(a.origin);
+    for (auto& b : blueprints_) {   // a drawing to trace counts, even before anything is built
+        double r[3], u[3], k[3];
+        QImage im = script::blueprintImage(b.image);
+        if (!script::blueprintAxes(b.view, r, u, k) || im.isNull()) continue;
+        QVector3D R{float(r[0]), float(r[1]), float(r[2])}, U{float(u[0]), float(u[1]), float(u[2])};
+        float w = float(b.width), h = w * float(im.height()) / float(std::max(1, im.width()));
+        QVector3D c = R * float(b.centre[0]) + U * float(b.centre[1]);
+        for (float sr : {-0.5f, 0.5f})
+            for (float su : {-0.5f, 0.5f}) add(c + R * (sr * w) + U * (su * h));
+    }
     if (!any) {
         target_ = {0, 0, 0};
         distance_ = 100;
@@ -210,6 +236,71 @@ void View3D::setViewAngles(float yaw, float pitch) {
     viewName_ = yaw == -45 && pitch == 30 ? "iso" : "";
     emit viewChanged();
     update();
+}
+
+void View3D::setBlueprints(std::vector<script::Blueprint> list) {
+    blueprints_ = std::move(list);
+    update();
+}
+
+std::vector<std::string> View3D::visibleBlueprints() const {
+    std::vector<std::string> out;
+    if (!ortho_) return out;
+    for (auto& b : blueprints_) {
+        double r[3], u[3], k[3];
+        if (!script::blueprintAxes(b.view, r, u, k)) continue;
+        if (QVector3D::dotProduct(cameraBack(), QVector3D(float(k[0]), float(k[1]), float(k[2]))) > 0.9999f &&
+            QVector3D::dotProduct(cameraUp(), QVector3D(float(u[0]), float(u[1]), float(u[2]))) > 0.9999f)
+            out.push_back(b.id);
+    }
+    return out;
+}
+
+// [BP-2] Behind everything (no depth), in the view's plane through the origin.
+void View3D::drawBlueprints(const QMatrix4x4& mvp) {
+    auto visible = visibleBlueprints();
+    if (visible.empty() || !textured_.isLinked()) return;
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    textured_.bind();
+    textured_.setUniformValue("mvp", mvp);
+    textured_.setUniformValue("image", 0);
+    for (auto& b : blueprints_) {
+        if (std::find(visible.begin(), visible.end(), b.id) == visible.end()) continue;
+        auto& tex = textures_[b.image];
+        if (!tex) {
+            QImage im = script::blueprintImage(b.image);
+            if (im.isNull()) continue;
+            tex = std::make_unique<QOpenGLTexture>(im);   // row 0 = the image's top
+            tex->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
+            tex->setMagnificationFilter(QOpenGLTexture::Linear);
+            tex->setWrapMode(QOpenGLTexture::ClampToEdge);
+        }
+        double r[3], u[3], k[3];
+        script::blueprintAxes(b.view, r, u, k);
+        QVector3D R{float(r[0]), float(r[1]), float(r[2])}, U{float(u[0]), float(u[1]), float(u[2])};
+        float w = float(b.width), h = w * float(tex->height()) / float(std::max(1, tex->width()));
+        QVector3D c = R * float(b.centre[0]) + U * float(b.centre[1]);
+        auto P = [&](float sr, float su) { return c + R * (sr * w / 2) + U * (su * h / 2); };
+        QVector3D tl = P(-1, 1), tr = P(1, 1), bl = P(-1, -1), br = P(1, -1);
+        float data[] = {bl.x(), bl.y(), bl.z(), 0, 1, br.x(), br.y(), br.z(), 1, 1,
+                        tl.x(), tl.y(), tl.z(), 0, 0, tr.x(), tr.y(), tr.z(), 1, 0};
+        bpVao_->bind();
+        bpVbo_.bind();
+        bpVbo_.allocate(data, sizeof data);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+        textured_.setUniformValue("opacity", float(b.opacity));
+        tex->bind(0);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        tex->release(0);
+        bpVao_->release();
+    }
+    textured_.release();
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
 }
 
 void View3D::setOrtho(bool on) {
@@ -256,6 +347,12 @@ void View3D::initializeGL() {
                 oit_.addShaderFromSourceCode(QOpenGLShader::Fragment, kOitFs) && oit_.link() &&
                 composite_.addShaderFromSourceCode(QOpenGLShader::Vertex, kQuadVs) &&
                 composite_.addShaderFromSourceCode(QOpenGLShader::Fragment, kCompositeFs) && composite_.link();
+    textured_.addShaderFromSourceCode(QOpenGLShader::Vertex, kTexturedVs);
+    textured_.addShaderFromSourceCode(QOpenGLShader::Fragment, kTexturedFs);
+    textured_.link();
+    bpVao_ = std::make_unique<QOpenGLVertexArrayObject>();
+    bpVao_->create();
+    bpVbo_.create();
     quadVao_ = std::make_unique<QOpenGLVertexArrayObject>();
     quadVao_->create();
     lineVao_ = std::make_unique<QOpenGLVertexArrayObject>();
@@ -453,6 +550,7 @@ void View3D::paintGL() {
     glDisable(GL_SCISSOR_TEST);
     blendOver();
     QMatrix4x4 view = viewMatrix(), mvp = projMatrix() * view;
+    drawBlueprints(mvp);
     auto covers = [](const std::string& sel, const std::string& id) {
         return !sel.empty() && (id == sel || (id.size() > sel.size() && id.compare(0, sel.size(), sel) == 0 &&
                                               (id[sel.size()] == '/' || id[sel.size()] == '#')));

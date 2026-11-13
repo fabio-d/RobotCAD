@@ -46,3 +46,10 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
   never all drawn in the image: use list_labels for the full list.
 - Reference instances and construction layers are ghosted.
 - The image reaches you only through `attach(view, "label")`.
+- EXPERIMENTAL, blueprints: the user can place an image (a technical drawing) behind a Component in one standard
+  view, to be traced. list_blueprints gives each one's view, size in mm, mm per pixel and corners in the Component's
+  frame. render_view draws them behind the Component in that view (orthographic standard views only):
+  `{view: "front", blueprints: {scene_opacity: 0.4}}` shows the drawing through your geometry to compare edges,
+  `{opacity: 0.3}` fades the drawing, `{over: true}` draws it on top, `blueprints: false` leaves it out. The reply's
+  `blueprints` lists the ids drawn. Read sizes from the drawing's own dimensions where it has them; the placement is
+  the user's and may be off by a little.
