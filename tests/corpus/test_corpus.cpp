@@ -529,6 +529,31 @@ private slots:
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("the loops through `a_disc` and `b_disc` overlap"), r.text.c_str());
     }
+
+    // DESIGN_DOC 17.4 step 2: the snap-fit enclosure (fillets, many features, labels, referential integrity).
+    void snapFitEnclosure() {
+        script::Session ses(Project::newProject(""), {});
+        for (const char* f : {"enclosure_base.edit.js", "enclosure_lid.edit.js", "enclosure_assembly.edit.js"}) {
+            auto r = runFile(ses, "edit", f);
+            QVERIFY2(!r.isError, (std::string(f) + ": " + r.text).c_str());
+            QVERIFY2(txt(r).contains("\"design_dof\": 0") && txt(r).contains("\"problems\": [\n    ]"), (std::string(f) + ": " + r.text).c_str());
+        }
+        auto r = run(ses, "query", "return list_anchors(\"enclosure::Enclosure\").filter(a => a.type == \"faces\").map(a => a.name + \":\" + a.found).join(\",\");");
+        QCOMPARE(txt(r), QString("base_pilot_walls:4,lid_hole_walls:4"));
+        // [REF-5, REF-6] Removing a clearance hole from the lid breaks the assembly, which is named.
+        r = run(ses, "edit", "remove_member(\"enclosure::Lid\", \"feature\", \"clearance_holes\");\n"
+                             "add_feature(\"enclosure::Lid\", extrude(\"clearance_holes\", {sketch: \"clearance_sketch\", "
+                             "profile: [\"hole_front_left\", \"hole_front_right\", \"hole_back_right\"], extent: \"through\", symmetric: true, layer: \"clearance\"}));");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("this edit breaks enclosure::Enclosure") && txt(r).contains("`lid_hole_walls` expects exactly 4 faces but finds 3"),
+                 r.text.c_str());
+        // [CD-1] A hook taller than its window collides with the base's wall.
+        r = run(ses, "edit", "remove_member(\"enclosure::Lid\", \"constraint\", \"fix_hook_height\");\n"
+                             "add_constraint(\"enclosure::Lid\", equation(\"hook_height = 3.4mm\"), {name: \"fix_hook_height\"});");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "return check_design(\"enclosure::Enclosure\").problems.filter(p => p.code == \"interference\").map(p => p.members.join(\" x \")).join(\"; \");");
+        QCOMPARE(txt(r), QString("base/shell x lid/plate"));
+    }
 };
 
 QTEST_MAIN(TestCorpus)

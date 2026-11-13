@@ -611,7 +611,10 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
             }
             // The operand, with through operands sized from these targets.
             Bnd_Box tbox;
-            for (size_t i : targets) BRepBndLib::AddOptimal(*res.bodies[i].shape, tbox, false, false);
+            for (size_t i : targets) {   // the targets' stored boxes
+                tbox.Update(res.bodies[i].bboxMin[0], res.bodies[i].bboxMin[1], res.bodies[i].bboxMin[2]);
+                tbox.Update(res.bodies[i].bboxMax[0], res.bodies[i].bboxMax[1], res.bodies[i].bboxMax[2]);
+            }
             BRep_Builder bb;
             TopoDS_Compound tool;
             bb.MakeCompound(tool);
@@ -695,8 +698,17 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                     for (auto& s2 : solids) {
                         std::string w2;
                         ++index;
-                        // [KRN-4] A sliver thinner than the minimum feature size is not a part.
-                        if (bboxMinExtent(s2) < kMinFeatureSize) {
+                        // [KRN-4] A sliver thinner than the minimum feature size is not a part. The
+                        // box is computed once here and kept on the body (tight boxes are slow).
+                        Bnd_Box sb;
+                        BRepBndLib::AddOptimal(s2, sb, false, false);
+                        double ext = 0;
+                        double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
+                        if (!sb.IsVoid()) {
+                            sb.Get(bx0, by0, bz0, bx1, by1, bz1);
+                            ext = std::min({bx1 - bx0, by1 - by0, bz1 - bz0});
+                        }
+                        if (ext < kMinFeatureSize) {
                             problem("sliver", opName + " leaves a sliver thinner than " + expr::formatNumber(kMinFeatureSize) + " mm",
                                     "make the cut coincide exactly with the face (a constraint), or keep clearly away from it [KRN-4]");
                             continue;
@@ -708,7 +720,12 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res)
                         Body nb = tb;
                         nb.name = solids.size() > 1 ? tb.layer + "#" + std::to_string(index) : tb.layer;
                         nb.features.push_back(m.name);
-                        setShape(nb, s2, outLabels ? restrictLabels(*outLabels, s2) : nullptr);
+                        nb.shape = std::make_shared<TopoDS_Shape>(s2);
+                        nb.labels = outLabels ? restrictLabels(*outLabels, s2) : nullptr;
+                        nb.through.reset();
+                        nb.mesh = Mesh{};
+                        nb.bboxMin[0] = bx0; nb.bboxMin[1] = by0; nb.bboxMin[2] = bz0;
+                        nb.bboxMax[0] = bx1; nb.bboxMax[1] = by1; nb.bboxMax[2] = bz1;
                         produced.push_back(std::move(nb));
                     }
                 } catch (const Standard_Failure& e) {
@@ -1631,14 +1648,17 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 if (b.shape) {
                     b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
                     if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
-                    Bnd_Box box;
-                    BRepBndLib::AddOptimal(*b.shape, box, false, false);
-                    if (!box.IsVoid()) {
-                        double x0, y0, z0, x1, y1, z1;
-                        box.Get(x0, y0, z0, x1, y1, z1);
-                        b.bboxMin[0] = x0; b.bboxMin[1] = y0; b.bboxMin[2] = z0;
-                        b.bboxMax[0] = x1; b.bboxMax[1] = y1; b.bboxMax[2] = z1;
+                    // The child's box, transformed: exact for axis-aligned placements, a little loose
+                    // otherwise; recomputing a tight box over curved faces is slow.
+                    Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
+                    for (int c = 0; c < 8; ++c) {
+                        Eigen::Vector3d p((c & 1) ? b.bboxMax[0] : b.bboxMin[0], (c & 2) ? b.bboxMax[1] : b.bboxMin[1],
+                                          (c & 4) ? b.bboxMax[2] : b.bboxMin[2]);
+                        p = R * p + t;
+                        lo = lo.cwiseMin(p);
+                        hi = hi.cwiseMax(p);
                     }
+                    for (int k = 0; k < 3; ++k) { b.bboxMin[k] = lo[k]; b.bboxMax[k] = hi[k]; }
                 }
             } catch (const Standard_Failure& e) {
                 fail(kernelProblem(qn, "placing instance " + q(name), e.GetMessageString() ? e.GetMessageString() : "kernel exception", false, {name}));
@@ -1664,10 +1684,15 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
 
     // At the top of the build, a through operand nothing used is sized from all the
     // other bodies, so that it can be shown.
-    if (!cs.parent()) {
+    const bool unsized = std::any_of(res.bodies.begin(), res.bodies.end(), [](const Body& b) { return b.through && !b.shape; });
+    if (!cs.parent() && unsized) {
+        // The bodies' stored boxes: recomputing tight boxes over curved faces is slow.
         Bnd_Box all;
         for (auto& b : res.bodies)
-            if (b.shape && !b.through) BRepBndLib::AddOptimal(*b.shape, all, false, false);
+            if (b.shape && !b.through) {
+                all.Update(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2]);
+                all.Update(b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]);
+            }
         for (auto& b : res.bodies)
             if (b.through && !b.shape && !all.IsVoid()) {
                 if (auto s = sizeThrough(*b.through, all)) setShape(b, s->shape, s->labels);
