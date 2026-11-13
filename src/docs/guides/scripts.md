@@ -10,7 +10,7 @@ Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
 - A proposal (several solutions) aborts the script; rerun with the choice written in (guide "ambiguity").
 - Scripts are deterministic and stateless: no clock, randomness, files, network or input; nothing survives between
   calls. The answer to "how do I do X again" is the documentation.
-- Time limit 60 s and a memory limit; a script that exceeds them is stopped and nothing changes.
+- Time limit 600 s (10 minutes) and a memory limit; a script that exceeds them is stopped and nothing changes.
 - Images are returned only when attached: attach(render_sketch(...), "label"). At most 8 per call.
 - Return summaries, not whole reports; replies over 60000 characters are cut.
 
