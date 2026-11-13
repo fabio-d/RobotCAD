@@ -1188,6 +1188,15 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
     r.converged = true;
     solver::SolveOptions opt;
     opt.freezeDimensions = true;
+    // [PERF-6, MOT-5] Posing moves placements and joints: sketch geometry (in each Component's own
+    // frame) and curve parameters keep their values too. A step that cannot converge so (a sketch
+    // tied to a moving part) is retried with them free.
+    solver::SolveOptions held = opt;
+    held.frozen.assign(sys_.unknowns.size(), 0);
+    for (size_t i = 0; i < sys_.unknowns.size(); ++i) {
+        auto role = sys_.unknowns[i].role;
+        held.frozen[i] = role == solver::UnknownRole::Geometry || role == solver::UnknownRole::Aux;
+    }
     for (int s = 1; s <= steps; ++s) {
         double f = double(s) / steps;
         for (auto& [k, v] : target)
@@ -1197,7 +1206,18 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
             for (size_t i = 0; i < j->vars.size(); ++i)
                 if (auto it = target.find(j->path(i)); it != target.end() && from.count(j->path(i)))
                     sys_.unknowns[size_t(j->vars[i])].value = from[j->path(i)] + (it->second - from[j->path(i)]) * f;
-        r = sys_.solve(sys_.allBlocks(), opt);
+        // Intermediate steps only need to stay near the path; the last one is solved fully.
+        const double tolerance = s < steps ? 1e-6 : opt.tolerance;
+        const auto start = sys_.values();
+        held.tolerance = tolerance;
+        r = sys_.solve(sys_.allBlocks(), held);
+        if (!r.converged) {
+            solver::profile::add(solver::profile::PoseGeometryFreed);
+            sys_.setValues(start);
+            solver::SolveOptions free = opt;
+            free.tolerance = tolerance;
+            r = sys_.solve(sys_.allBlocks(), free);
+        }
         if (!r.converged) return r;
     }
     return r;

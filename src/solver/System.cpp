@@ -52,16 +52,17 @@ void System::evaluate(const std::vector<double>& x, const std::vector<int>& bloc
     std::optional<profile::Scope> ps;
     if (J) ps.emplace(profile::JacobianAssemblies);
     if (J) J->setZero(Eigen::Index(m), Eigen::Index(unknowns.size()));
-    std::vector<double> vals, scratch, row(unknowns.size());
+    std::vector<double> vals, scratch;
+    std::vector<std::pair<int, double>> terms;
     graph.evaluate(x, vals);
     Eigen::Index i = 0;
     for (int b : blockIds) {
         for (int node : blocks[size_t(b)].rows) {
             r[i] = vals[size_t(node)];
             if (J) {
-                std::fill(row.begin(), row.end(), 0.0);
-                graph.gradient(node, vals, scratch, row);
-                for (size_t j = 0; j < row.size(); ++j) (*J)(i, Eigen::Index(j)) = row[j];
+                // [PERF-7] Only the nodes this row depends on; same sums in the same order.
+                graph.gradientTerms(node, vals, scratch, terms);
+                for (auto [j, d] : terms) (*J)(i, Eigen::Index(j)) += d;
             }
             ++i;
         }
@@ -806,6 +807,68 @@ Eigen::VectorXd minNormStepReduced(const Eigen::MatrixXd& A, const Eigen::Vector
 }
 } // namespace
 
+namespace {
+// [PERF-7] The minimum-norm least-squares step from a sparse matrix: pieces found from its nonzeros,
+// each solved as in minNormStepReduced (same tolerance rule), without ever forming the dense matrix.
+Eigen::VectorXd minNormStepSparse(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& r) {
+    const Eigen::Index m = A.rows(), n = A.cols();
+    bool finite = r.allFinite();
+    for (Eigen::Index k = 0; k < A.nonZeros() && finite; ++k) finite = std::isfinite(A.valuePtr()[k]);
+    if (rankMode() == RankMode::Dense || !finite) return minNormStep(Eigen::MatrixXd(A), r);
+    Eigen::VectorXd y = Eigen::VectorXd::Zero(n);
+    {
+        profile::Scope ps(profile::StepSparse);
+        std::vector<Eigen::Index> parent(size_t(m + n));
+        std::iota(parent.begin(), parent.end(), Eigen::Index(0));
+        auto find = [&](Eigen::Index a) {
+            while (parent[size_t(a)] != a) a = parent[size_t(a)] = parent[size_t(parent[size_t(a)])];
+            return a;
+        };
+        double maxPivot = 0;
+        for (Eigen::Index j = 0; j < n; ++j) {
+            maxPivot = std::max(maxPivot, A.col(j).norm());
+            for (Eigen::SparseMatrix<double>::InnerIterator it(A, j); it; ++it) {
+                Eigen::Index a = find(it.row()), b = find(m + j);
+                if (a != b) parent[size_t(std::max(a, b))] = std::min(a, b);
+            }
+        }
+        std::map<Eigen::Index, size_t> index;
+        std::vector<Piece> pieces;
+        std::vector<char> rowUsed(size_t(m), 0);
+        for (Eigen::Index j = 0; j < n; ++j) {
+            if (A.col(j).nonZeros() == 0) continue;   // stays 0
+            auto [it, fresh] = index.emplace(find(m + j), pieces.size());
+            if (fresh) pieces.emplace_back();
+            pieces[it->second].cols.push_back(j);
+            for (Eigen::SparseMatrix<double>::InnerIterator e(A, j); e; ++e) rowUsed[size_t(e.row())] = 1;
+        }
+        for (Eigen::Index i = 0; i < m; ++i)
+            if (rowUsed[size_t(i)]) pieces[index.at(find(i))].rows.push_back(i);
+        std::vector<Eigen::Index> local(size_t(m), -1);
+        for (const auto& p : pieces) {
+            for (size_t k = 0; k < p.rows.size(); ++k) local[size_t(p.rows[k])] = Eigen::Index(k);
+            Eigen::MatrixXd B = Eigen::MatrixXd::Zero(Eigen::Index(p.rows.size()), Eigen::Index(p.cols.size()));
+            for (size_t c = 0; c < p.cols.size(); ++c)
+                for (Eigen::SparseMatrix<double>::InnerIterator e(A, p.cols[c]); e; ++e) B(local[size_t(e.row())], Eigen::Index(c)) = e.value();
+            Eigen::VectorXd rb = r(p.rows);
+            std::optional<Eigen::VectorXd> yb;
+            if (Eigen::Index(p.cols.size()) >= sparseFrom()) yb = minNormSparse(B, rb, 1e-12 * maxPivot);
+            if (!yb) yb = minNormDenseAt(B, rb, maxPivot);
+            for (size_t c = 0; c < p.cols.size(); ++c) y[p.cols[c]] = (*yb)[Eigen::Index(c)];
+        }
+    }
+    if (rankMode() == RankMode::Check) {
+        Eigen::VectorXd d = minNormDense(Eigen::MatrixXd(A), r);
+        if ((y - d).norm() > 1e-6 * std::max(1.0, d.norm())) {
+            std::fprintf(stderr, "ROBOTCAD_RANK=check: sparse-assembled step differs: dense |y| %.6g, here %.6g\n", d.norm(), y.norm());
+            std::abort();
+        }
+        return d;
+    }
+    return y;
+}
+} // namespace
+
 SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& opt) {
     SolveResult res;
     const size_t n = unknowns.size();
@@ -846,14 +909,7 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
             res.converged = true;
             break;
         }
-        Eigen::MatrixXd J = Eigen::MatrixXd::Zero(m, nc);
-        graph.evaluate(x, vals);
-        for (Eigen::Index i = 0; i < m; ++i) {
-            std::fill(row.begin(), row.end(), 0.0);
-            graph.gradient(rowNodes[size_t(i)], vals, scratch, row);
-            for (size_t j = 0; j < n; ++j)
-                if (row[j] != 0.0) J(i, colOf[j]) += row[j];
-        }
+        std::optional<profile::Scope> jacScope(std::in_place, profile::SolveJacobian);
         // Minimum-norm Gauss-Newton step: free unknowns move as little as possible,
         // which is what makes the solver land on the nearest solution [START-1].
         // Placements are scaled so that moving an instance is far cheaper than
@@ -867,8 +923,49 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
             if (opt.freezeDimensions && role == UnknownRole::Dimension) scale[c] = 0.0;
             if (!opt.frozen.empty() && opt.frozen[size_t(cols[size_t(c)])]) scale[c] = 0.0;
         }
-        Eigen::VectorXd dx = -(scale.asDiagonal() * minNormStep(J * scale.asDiagonal(), r));
+        // [PERF-7] The scaled Jacobian, assembled sparse: each row from its own cone, summed per
+        // unknown in the full sweep's order, merged columns added in ascending unknown order, then
+        // scaled; frozen (zero-scale) columns are left out (they get 0 in the step).
+        graph.evaluate(x, vals);
+        std::vector<Eigen::Triplet<double>> trip;
+        std::vector<std::pair<int, double>> terms;
+        std::vector<int> touched;
+        std::vector<double> acc(size_t(nc), 0.0);
+        std::vector<int> accCols;
+        for (Eigen::Index i = 0; i < m; ++i) {
+            graph.gradientTerms(rowNodes[size_t(i)], vals, scratch, terms);
+            touched.clear();
+            for (auto [j, d] : terms) {
+                if (row[size_t(j)] == 0.0) touched.push_back(j);
+                row[size_t(j)] += d;
+            }
+            std::sort(touched.begin(), touched.end());
+            touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+            accCols.clear();
+            for (int j : touched) {
+                if (row[size_t(j)] != 0.0) {
+                    const int c = colOf[size_t(j)];
+                    if (acc[size_t(c)] == 0.0) accCols.push_back(c);
+                    acc[size_t(c)] += row[size_t(j)];
+                }
+                row[size_t(j)] = 0.0;
+            }
+            for (auto [j, d] : terms) row[size_t(j)] = 0.0;
+            std::sort(accCols.begin(), accCols.end());
+            accCols.erase(std::unique(accCols.begin(), accCols.end()), accCols.end());
+            for (int c : accCols) {
+                const double v = acc[size_t(c)] * scale[c];
+                if (v != 0.0) trip.emplace_back(int(i), c, v);
+                acc[size_t(c)] = 0.0;
+            }
+        }
+        Eigen::SparseMatrix<double> As(m, nc);
+        As.setFromTriplets(trip.begin(), trip.end());
+        As.makeCompressed();
+        Eigen::VectorXd dx = -(scale.asDiagonal() * minNormStepSparse(As, r));
         if (!dx.allFinite()) break;
+        jacScope.reset();
+        profile::Scope lsScope(profile::SolveLineSearch);
         // Backtracking line search.
         double alpha = 1.0;
         bool improved = false;

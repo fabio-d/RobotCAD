@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <functional>
 #include "solver/AutoDiff.h"
 
 #include <bit>
@@ -146,6 +148,72 @@ void Graph::gradient(int out, const std::vector<double>& v, std::vector<double>&
         case Op::PowI: A(n.b * apply(Op::PowI, a, 0.0, n.b - 1)); break;
         }
     }
+}
+
+const std::vector<int>& Graph::cone(int out) const {
+    if (auto it = cones_.find(out); it != cones_.end()) return it->second;
+    std::vector<int> nodes;
+    if (coneMark_.size() < nodes_.size()) coneMark_.resize(nodes_.size(), 0);
+    std::vector<int> stack{out};
+    coneMark_[size_t(out)] = 1;
+    while (!stack.empty()) {
+        int i = stack.back();
+        stack.pop_back();
+        nodes.push_back(i);
+        const Node& n = nodes_[size_t(i)];
+        if (n.op == Op::Var || n.op == Op::Const) continue;
+        for (int k : {n.a, n.op == Op::PowI ? -1 : n.b})
+            if (k >= 0 && !coneMark_[size_t(k)]) {
+                coneMark_[size_t(k)] = 1;
+                stack.push_back(k);
+            }
+    }
+    for (int i : nodes) coneMark_[size_t(i)] = 0;
+    std::sort(nodes.begin(), nodes.end(), std::greater<int>());
+    return cones_.emplace(out, std::move(nodes)).first->second;
+}
+
+void Graph::gradientTerms(int out, const std::vector<double>& v, std::vector<double>& adj,
+                          std::vector<std::pair<int, double>>& terms) const {
+    terms.clear();
+    if (adj.size() < nodes_.size()) adj.resize(nodes_.size(), 0.0);
+    const auto& nodes = cone(out);
+    adj[size_t(out)] = 1.0;
+    for (int i : nodes) {
+        double g = adj[size_t(i)];
+        if (g == 0.0) continue;
+        const Node& n = nodes_[size_t(i)];
+        auto A = [&](double d) { adj[size_t(n.a)] += g * d; };
+        auto B = [&](double d) { adj[size_t(n.b)] += g * d; };
+        double a = n.a >= 0 && n.op != Op::Var ? v[size_t(n.a)] : 0.0;
+        double b = n.b >= 0 && n.op != Op::PowI ? v[size_t(n.b)] : 0.0;
+        switch (n.op) {
+        case Op::Const: break;
+        case Op::Var: terms.emplace_back(n.a, g); break;
+        case Op::Add: A(1); B(1); break;
+        case Op::Sub: A(1); B(-1); break;
+        case Op::Mul: A(b); B(a); break;
+        case Op::Div: A(1.0 / b); B(-a / (b * b)); break;
+        case Op::Neg: A(-1); break;
+        case Op::Sqrt: A(a > 0 ? 0.5 / std::sqrt(a) : 0.0); break;
+        case Op::Sin: A(std::cos(a)); break;
+        case Op::Cos: A(-std::sin(a)); break;
+        case Op::Tan: { double c = std::cos(a); A(1.0 / (c * c)); break; }
+        case Op::Asin: A(1.0 / std::sqrt(std::max(1e-300, 1 - a * a))); break;
+        case Op::Acos: A(-1.0 / std::sqrt(std::max(1e-300, 1 - a * a))); break;
+        case Op::Atan: A(1.0 / (1 + a * a)); break;
+        case Op::Atan2: {
+            double d = a * a + b * b;
+            if (d > 0) { A(b / d); B(-a / d); }
+            break;
+        }
+        case Op::Abs: A(a >= 0 ? 1.0 : -1.0); break;
+        case Op::Min: if (a <= b) A(1); else B(1); break;
+        case Op::Max: if (a >= b) A(1); else B(1); break;
+        case Op::PowI: A(n.b * apply(Op::PowI, a, 0.0, n.b - 1)); break;
+        }
+    }
+    for (int i : nodes) adj[size_t(i)] = 0.0;
 }
 
 void Graph::dependencies(int out, std::vector<int>& unknowns) const {

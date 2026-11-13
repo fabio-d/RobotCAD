@@ -1,4 +1,7 @@
 #include "app/Scene.h"
+#include "solver/Profile.h"
+
+#include <optional>
 
 #include "eval/Anchors.h"
 #include "eval/Loops.h"
@@ -111,6 +114,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         }
         if (solved) *solved = cs.system().values();
         auto built = geom::build(project, cs);
+        std::optional<solver::profile::Scope> bodiesScope(std::in_place, solver::profile::SceneBodies);
         for (auto& p : built.problems) problems.push_back(p);
         for (auto& b : built.bodies) {
             SceneBody sb;
@@ -136,6 +140,8 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             sb.mesh = std::move(b.mesh);
             scene.bodies.push_back(std::move(sb));
         }
+        bodiesScope.reset();
+        solver::profile::Scope anchorsScope(solver::profile::SceneAnchorsAndSketches);
         addLevel(cs, "", scene, problems);
     } catch (const Rejection& r) {
         problems.push_back(r.problem);
