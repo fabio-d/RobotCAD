@@ -675,7 +675,8 @@ private slots:
         QCOMPARE(txt(r), QString("3 2 2 pan_servo.shaft,tilt_servo.shaft"));
         // [JX-2] The remap: tilt 0 is shaft 90; list_poses reports by exposed name.
         r = run(ses, "query", QString("return JSON.stringify(list_poses(%1).map(p => [p.name, p.values]));").arg(H));
-        QCOMPARE(txt(r), QString("[[\"home\",{\"pan\":0,\"tilt\":0}],[\"look_left_up\",{\"pan\":60,\"tilt\":40}]]"));
+        QCOMPARE(txt(r), QString("[[\"home\",{\"pan\":0,\"tilt\":0}],[\"look_left_up\",{\"pan\":60,\"tilt\":40}],"
+                                 "[\"pan_servo.home\",{\"pan\":0,\"tilt\":0}],[\"tilt_servo.home\",{\"pan\":0,\"tilt\":0}]]"));
         // [CM-2] Grid: the field of view is blocked when the camera tilts down; clear above.
         r = run(ses, "query", QString("var m = check_motion(%1, {grid: {pan: 5, tilt: 8}}); return JSON.stringify(m.effective_ranges);").arg(H));
         QCOMPARE(txt(r), QString("{\"pan\":[-90,90],\"tilt\":[-20,60]}"));
@@ -723,7 +724,7 @@ private slots:
         QVERIFY2(!txt(r).contains("shaft"), r.text.c_str());
         // [POSE-7] The head's poses are usable in the rig as "head.pose"; a bare name points there.
         r = run(ses, "query", "return list_poses(\"Rig\").map(p => p.name + \"=\" + JSON.stringify(p.values)).join(\" \");");
-        QVERIFY2(txt(r).contains("head.look_left_up={\"head.pan\":60,\"head.tilt\":40}") && !txt(r).contains("head.home="),
+        QVERIFY2(txt(r).contains("head.look_left_up={\"head.pan\":60,\"head.tilt\":40}") && txt(r).contains("head.home="),
                  r.text.c_str());
         r = run(ses, "query", "return check_motion(\"Rig\", {path: [\"head.home\", \"head.look_left_up\"], steps: 2}).clear;");
         QVERIFY2(!r.isError, r.text.c_str());

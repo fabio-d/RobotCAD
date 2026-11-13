@@ -286,8 +286,7 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
 namespace {
 void collectPoses(const Project& project, const Component& comp, const std::string& prefix, int depth,
                   std::vector<std::string>& out) {
-    for (auto& p : comp.poses)
-        if (prefix.empty() || p.name != "home") out.push_back(prefix + p.name);   // an instance's home is the default anyway
+    for (auto& p : comp.poses) out.push_back(prefix + p.name);   // an instance's home too: the parent's home may differ
     if (depth > 16) return;
     for (auto& in : comp.instances) {
         if (!in.pose.empty()) continue;   // pinned: rigid, no poses of its own here

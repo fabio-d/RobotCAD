@@ -417,8 +417,9 @@ void MainWindow::refreshMotion() {
     chooser->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     const bool atHome = t->pose.empty() && t->poseName.empty();
     const std::string shown = atHome ? "home" : t->poseName;
-    chooser->setText(shown.empty() ? "(set by the sliders)" : q(shown));
-    chooser->setToolTip("Show the Component at one of its poses (view only; nothing is saved)");
+    chooser->setText(shown.empty() ? "(custom)" : q(shown));
+    chooser->setToolTip("Show the Component at one of its poses (view only; nothing is saved). An instance's pose "
+                        "(instance.pose) moves that instance only.");
     auto* menu = new QMenu(chooser);
     menu->setToolTipsVisible(true);
     for (auto& n : names) {
@@ -433,8 +434,25 @@ void MainWindow::refreshMotion() {
             const Component* c = project->component(t->component);
             if (!c) return;
             std::vector<Problem> problems;
-            t->pose = eval::poseValues(*project, *c, n, problems);
-            t->poseName = n;
+            auto values = eval::poseValues(*project, *c, n, problems);
+            const auto dot = n.find('.');
+            if (dot == std::string::npos) {
+                t->pose = values;
+                t->poseName = n;
+            } else {
+                // An instance's pose moves that instance only; the rest stays where it is.
+                const std::string inst = n.substr(0, dot);
+                std::vector<Problem> ignored;
+                auto current = eval::poseValues(*project, *c, "home", ignored);
+                for (auto& [k, v] : t->pose) current[k] = v;
+                for (auto& [k, v] : values)
+                    if (k.rfind(inst + "/", 0) == 0 || k.rfind(inst + ".", 0) == 0) current[k] = v;
+                // Named only when the result is exactly that pose (everything else at home).
+                bool exact = true;
+                for (auto& [k, v] : values) exact &= std::fabs(current[k] - v) < 1e-9;
+                t->pose = current;
+                t->poseName = exact ? n : std::string();
+            }
             refreshTab(*t, true);
             // Rebuilt after the menu has closed: the chooser owns this action.
             QTimer::singleShot(0, this, [this] { refreshMotion(); });
@@ -476,7 +494,7 @@ void MainWindow::refreshMotion() {
             if (!t) return;
             t->pose[path] = scale * (v / 10.0 / f) + offset;
             t->poseName.clear();
-            chooser->setText("(set by the sliders)");
+            chooser->setText("(custom)");
             for (QAction* a : chooser->menu()->actions()) a->setChecked(false);
             value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));
             poseTimer_->start();

@@ -59,7 +59,7 @@ define_pose("Main", "parked", {head: "look_left_up", gripper: {opening: 20}}, ".
 A pose may name a child instance's pose (`head: "look_left_up"`) or set its exposed joints (`gripper: {opening: 20}`).
 A Component's instances' poses are usable in it by "instance.pose": in Main, `head.look_left_up` is the head's pose
 with everything else at home (check_motion(Main, {path: ["home", "head.look_left_up"]})). Main has only what it
-defines itself plus these (an instance's `home` works too, but is not listed); list_poses(Main) lists both, and its joints by the names Main sees (`head.pan`).
+defines itself plus these (`head.home` included: Main's home may put the head elsewhere); list_poses(Main) lists both, and its joints by the names Main sees (`head.pan`).
 Joints a pose does not set keep their home values. Values outside a range are rejected. list_poses shows every pose
 with all its values. Poses are saved only by you: the user's view never saves one.
 An instance can be pinned to one of its poses with add_instance(..., {pose: "folded"}): it is then rigid there, and
