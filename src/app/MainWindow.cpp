@@ -238,6 +238,24 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     statusBar()->addPermanentWidget(statusMcp_);
 
     connect(session_, &script::Session::revisionChanged, this, &MainWindow::onRevisionChanged, Qt::QueuedConnection);
+    // [Q-8] The model shows the user a pose: open the Component, set the pose, with its note.
+    connect(session_, &script::Session::showRequested, this,
+            [this](QString comp, QString pose, QVariantMap values, QString note) {
+                openComponent(comp);
+                Tab* t = currentTab();
+                if (!t) return;
+                t->pose.clear();
+                for (auto it = values.begin(); it != values.end(); ++it) t->pose[it.key().toStdString()] = it.value().toDouble();
+                t->poseName = pose.toStdString();
+                t->poseNote = note.toStdString();
+                t->poseFromMcp = true;
+                refreshTab(*t, true);
+                refreshMotion();
+                publishViewerState();
+                if (auto* d = findChild<QDockWidget*>("motion")) d->raise();
+            },
+            Qt::QueuedConnection);
+    script::showHandlerFlag() = true;
     connect(tabs_, &QTabWidget::currentChanged, this, &MainWindow::onTabChanged);
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int i) {
         QWidget* page = tabs_->widget(i);
@@ -407,6 +425,27 @@ void MainWindow::refreshMotion() {
     auto home = eval::poseValues(*project, *c, "home", ignored);
     auto current = home;
     for (auto& [k, v] : t->pose) current[k] = v;
+    // [Q-8] What the model asked the user to look at.
+    // Checked here from the values shown, not taken from the request.
+    bool outside = false;
+    for (auto& j : joints) {
+        auto it = current.find(j.path());
+        if (it == current.end()) continue;
+        if (j.bounded && (it->second < j.lo - 1e-9 || it->second > j.hi + 1e-9)) outside = true;
+        if (auto o = eval::outerJointName(*project, *c, j.path()); o && o->second.bounded) {
+            const double v = (it->second - o->second.offset) / o->second.scale;   // in the exposed terms
+            if (v < o->second.lo - 1e-9 || v > o->second.hi + 1e-9) outside = true;
+        }
+    }
+    if (t->poseFromMcp || outside) {
+        std::string text = t->poseFromMcp ? "Pose set via MCP" : "";
+        if (t->poseFromMcp && !t->poseNote.empty()) text += ": " + t->poseNote;
+        if (outside) text += std::string(text.empty() ? "" : " ") + "(outside the joint ranges)";
+        auto* note = new QLabel(q(text));
+        note->setWordWrap(true);
+        note->setStyleSheet(outside ? "color: #B00020; font-weight: bold;" : "font-weight: bold;");
+        form->addRow(note);
+    }
     // [UI-M2] One pose chooser: home first, then the named poses; shows the pose last applied.
     std::vector<std::string> names{"home"};   // then own poses, then the instances' ("head.look_left_up")
     for (auto& n : eval::reachablePoses(*project, *c))
@@ -453,6 +492,7 @@ void MainWindow::refreshMotion() {
                 t->pose = current;
                 t->poseName = exact ? n : std::string();
             }
+            t->poseFromMcp = false;
             refreshTab(*t, true);
             // Rebuilt after the menu has closed: the chooser owns this action.
             QTimer::singleShot(0, this, [this] { refreshMotion(); });
@@ -494,6 +534,7 @@ void MainWindow::refreshMotion() {
             if (!t) return;
             t->pose[path] = scale * (v / 10.0 / f) + offset;
             t->poseName.clear();
+            t->poseFromMcp = false;
             chooser->setText("(custom)");
             for (QAction* a : chooser->menu()->actions()) a->setChecked(false);
             value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));

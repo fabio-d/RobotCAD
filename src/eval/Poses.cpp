@@ -233,7 +233,7 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
              std::map<std::string, double>& out, std::vector<Problem>& problems) {
     const Pose* p = comp.pose(poseName);
     if (!p) {
-        // [POSE-7] "instance.pose": a child's pose, the rest at home.
+        // [POSE-9] "instance.pose": a child's pose, the rest at home.
         if (auto dot = poseName.find('.'); dot != std::string::npos && depth < 16) {
             const std::string inst = poseName.substr(0, dot), rest = poseName.substr(dot + 1);
             const Instance* in = comp.instance(inst);
@@ -272,11 +272,13 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
             problems.push_back(poseProblem(comp, poseName, why));
             continue;
         }
-        if (r->bounded && (e.value < r->lo - 1e-9 || e.value > r->hi + 1e-9))
+        if (r->bounded && (e.value < r->lo - 1e-9 || e.value > r->hi + 1e-9)) {
             problems.push_back(poseProblem(comp, poseName,
                                            q(e.joint) + " = " + formatJointValue(*r, e.value) + " is outside its range [" +
                                                formatJointValue(*r, r->lo) + ", " + formatJointValue(*r, r->hi) + "]",
                                            "change the value or the range [POSE-6]"));
+            problems.back().code = "out_of_range";
+        }
         out[r->path()] = r->scale * e.value + r->offset;
     }
 }
@@ -345,16 +347,19 @@ void applyJointValues(const Project& project, const Component& comp, const std::
             problems.push_back(poseProblem(comp, "", why));
             continue;
         }
-        if (r->bounded && (v < r->lo - 1e-9 || v > r->hi + 1e-9))
+        if (r->bounded && (v < r->lo - 1e-9 || v > r->hi + 1e-9)) {
             problems.push_back(poseProblem(comp, "", q(key) + " = " + formatJointValue(*r, v) + " is outside its range [" +
                                                          formatJointValue(*r, r->lo) + ", " + formatJointValue(*r, r->hi) + "]"));
+            problems.back().code = "out_of_range";
+        }
         base[r->path()] = r->scale * v + r->offset;
     }
 }
 
 std::string formatJointValue(const JointRef& j, double internal) {
-    if (j.angle) return expr::formatNumber(internal * 180.0 / M_PI) + "deg";
-    return expr::formatNumber(internal) + "mm";
+    auto clean = [](double v) { return std::round(v * 1e9) / 1e9; };   // no conversion noise (-29.999999999999996)
+    if (j.angle) return expr::formatNumber(clean(internal * 180.0 / M_PI)) + "deg";
+    return expr::formatNumber(clean(internal)) + "mm";
 }
 
 } // namespace rc::eval

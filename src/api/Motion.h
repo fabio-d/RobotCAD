@@ -17,7 +17,9 @@ std::vector<PoseEntry> poseEntries(script::CallContext& ctx, const Component& co
 
 // Joint values (canonical path -> internal) for a `pose` argument: undefined = home,
 // a string = a named pose, an object = home with these values. Rejects bad names and ranges.
-std::map<std::string, double> targetPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose);
+// `outOfRange`: when given, values outside their ranges are allowed and reported there instead.
+std::map<std::string, double> targetPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose,
+                                         std::vector<std::string>* outOfRange = nullptr);
 
 // The Component solved at a pose (moved there from home in small steps). Rejects when the
 // mechanism cannot be brought there.

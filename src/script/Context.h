@@ -5,6 +5,7 @@
 #include "core/Problem.h"
 #include "core/Revisions.h"
 #include "eval/Validate.h"
+#include "script/ViewerState.h"
 
 #include <QByteArray>
 #include <QJSEngine>
@@ -56,6 +57,7 @@ struct CallContext {
     // [START-11] Retry candidates confirmed in the script: Component -> candidate id.
     std::map<std::string, std::string> retryChoices;
     const RevisionStack* revisions = nullptr;
+    std::optional<ShowRequest> show;        // [Q-8] the last show_pose of the script
 
     // Lookups that reject with "did you mean" [REP-5].
     const Component& component(const std::string& qn) const;

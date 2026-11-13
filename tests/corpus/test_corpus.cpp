@@ -736,6 +736,20 @@ private slots:
                              "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {pose: \"look_left_upp\", doc: \"Spare\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("did you mean `look_left_up`"), r.text.c_str());
+        // [Q-8] show_pose: combined instance poses in one call; ranges enforced unless allowed; query only.
+        r = run(ses, "query", "var s = show_pose(\"Rig\", {head: \"look_left_up\"}, {note: \"Look here\"});\n"
+                              "return JSON.stringify([s.shown, s.values]);");
+        QVERIFY2(txt(r) == "[false,{\"head.pan\":60,\"head.tilt\":40}]", r.text.c_str());
+        r = run(ses, "query", "return show_pose(\"Rig\", {\"head.tilt\": 75});");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("is outside its range"), r.text.c_str());
+        r = run(ses, "query", "return JSON.stringify(show_pose(\"Rig\", {\"head.tilt\": 75}, {allow_out_of_range: true}));");
+        QVERIFY2(!r.isError && txt(r).contains("\"head.tilt\":75") && txt(r).contains("out_of_range"), r.text.c_str());
+        r = run(ses, "edit", "show_pose(\"Rig\", \"home\");");
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("show_pose works in query scripts only"), r.text.c_str());
+        r = run(ses, "query", "attach(render_view(\"Rig\", {pose: {head: \"look_left_up\"}}), \"combined\"); return 1;");
+        QVERIFY2(!r.isError, r.text.c_str());
         // Docs and notes of a joint can be corrected.
         r = run(ses, "edit", "set_doc(\"pantilt::PanTiltHead.pan_servo\", \"Pan servo, shaft vertical, under the bracket\");\n"
                              "add_note(\"pantilt::Servo.shaft\", \"old note\");\n"

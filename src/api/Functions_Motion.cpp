@@ -156,7 +156,8 @@ std::vector<PoseEntry> poseEntries(script::CallContext& ctx, const Component& co
     return out;
 }
 
-std::map<std::string, double> targetPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose) {
+std::map<std::string, double> targetPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose,
+                                         std::vector<std::string>* outOfRange) {
     const Component& c = ctx.component(comp);
     std::vector<Problem> problems;
     std::map<std::string, double> values;
@@ -177,8 +178,16 @@ std::map<std::string, double> targetPose(script::CallContext& ctx, const std::st
     }
     for (auto& p : problems)
         if (p.severity == Severity::Error) {
+            std::string msg = p.message;
+            const std::string given = "pose `__given`: ";   // the values passed in, not a pose of the design
+            if (msg.rfind(given, 0) == 0) msg = msg.substr(given.size());
+            if (outOfRange && p.code == "out_of_range") {
+                outOfRange->push_back(msg);
+                continue;
+            }
             Problem x = p;
-            x.message = ctx.currentFunction + ": " + x.message;
+            x.message = ctx.currentFunction + ": " + msg;
+            x.members.clear();
             throw Rejection{x};
         }
     return values;
@@ -444,7 +453,7 @@ void registerMotionFunctions(Registry& r) {
                           "(including joints it leaves at `home`), in degrees or mm, by the name this Component uses "
                           "for each joint. Its own poses come first, then those of its instances, named "
                           "\"instance.pose\" (\"head.look_left_up\"): usable wherever a pose name is taken, the rest "
-                          "of the Component at home [POSE-7].",
+                          "of the Component at home [POSE-9].",
            .reply = "array of { name, doc, values: { joint: value }, instance?: the instance whose pose it is, "
                     "defined_in?: its Component, problems?: string[] }.",
            .errors = {"unknown Component"},
@@ -455,7 +464,7 @@ void registerMotionFunctions(Registry& r) {
                const Component& c = ctx.component(comp);
                QVariantList out;
                for (auto& name : eval::reachablePoses(ctx.project, c)) {
-                   // Own poses, then the instances' as "instance.pose" [POSE-7].
+                   // Own poses, then the instances' as "instance.pose" [POSE-9].
                    const Component* owner = &c;
                    std::string last = name, inst;
                    for (size_t dot; (dot = last.find('.')) != std::string::npos;) {
@@ -855,6 +864,69 @@ void registerMotionFunctions(Registry& r) {
                                   {"candidates", cands},
                                   {"limits_hit", bestLimits},
                                   {"near_singular", near}});
+           }});
+
+    r.add({.name = "show_pose",
+           .category = "motion",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false},
+                    {"pose", "string | object", "a pose name (\"head.look_left_up\" for an instance's), or an object "
+                                                "combining instances' poses and joint values ({head: \"look_left_up\", "
+                                                "gripper: {opening: 20}, hinge: 30}), the rest at home", false},
+                    {"options", "{ note?: string, allow_out_of_range?: boolean }",
+                     "note: one line shown with the pose, telling the user what to look at; allow_out_of_range: show "
+                     "values outside the joints' ranges (what would happen if the range were wider)", true}},
+           .returns = "{ shown: boolean, component, values, out_of_range?: string[] }",
+           .summary = "Show the user a Component at a pose in their window: \"look at this now\" [Q-8]",
+           .description = "Opens the Component in the user's window (or switches to its tab) and sets its pose there, "
+                          "marked there as set via MCP, with the note. Use it to point the user at a problem: the pose "
+                          "where check_motion found a collision, a solve_pose result, a pose you want them to judge. It "
+                          "changes only the view: nothing is saved, and the user can move on with the Motion panel. "
+                          "With allow_out_of_range the values may lie outside the ranges, to show what a wider range "
+                          "would hit; the reply lists them. Query scripts only (it is not part of the design). One "
+                          "call shows one complete pose: to pose several instances, combine them in one object; a "
+                          "later call in the same script replaces an earlier one. Takes effect when the script ends "
+                          "successfully. render_view takes the same pose forms. Without a window (tests, headless) "
+                          "nothing is shown and `shown` is false.",
+           .reply = "{ shown: a window will show it, component, values: every joint in degrees or mm by the names this "
+                    "Component uses, out_of_range?: the values outside their ranges }.",
+           .errors = {"unknown Component, pose or joint", "a value out of range (without allow_out_of_range)"},
+           .guides = {"joints"},
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+                    "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
+                    "expose_anchor(\"Arm\", \"pivot_frame\");\n"
+                    "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The arm\"});\n"
+                    "declare_anchor(\"Main\", \"hinge_frame\", \"frame\", \"origin\", \"Hinge, Z is the axis\");\n"
+                    "add_joint(\"Main\", \"hinge\", \"revolute\", \"hinge_frame\", \"arm.pivot_frame\", {range: [-90, 90], doc: \"Swing from +X\"});\n"
+                    "define_pose(\"Main\", \"home\", {hinge: 0}, \"Arm along +X\");",
+           .example = "return show_pose(\"Main\", {hinge: 120}, {note: \"Past 90 degrees the arm would hit the base\", allow_out_of_range: true});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               if (ctx.editMode)
+                   throw reject("query_only", "show_pose works in query scripts only: it changes the user's view, not the design",
+                                "finish the edit, then call show_pose in a query", "joints");
+               QJSValue pose = a.size() > 1 ? a[1] : QJSValue();
+               if (pose.isUndefined()) throw badArgument(ctx, "show_pose needs a pose: a name or joint values");
+               QJSValue opts = argObject(ctx, a, 2, "options");
+               const bool allow = boolField(opts, "allow_out_of_range");
+               std::vector<std::string> outside;
+               auto values = targetPose(ctx, comp, pose, allow ? &outside : nullptr);
+               const Component& c = ctx.component(comp);
+               script::ShowRequest s;
+               s.component = comp;
+               if (pose.isString()) s.pose = pose.toString().toStdString();
+               s.jointValues = values;
+               s.note = field(opts, "note").value_or("");
+               ctx.show = s;
+               QVariantMap m{{"shown", script::showHandlerInstalled()},
+                             {"component", QString::fromStdString(comp)},
+                             {"values", jointValueMap(ctx.project, c, values)}};
+               if (!outside.empty()) {
+                   QVariantList l;
+                   for (auto& o : outside) l.push_back(QString::fromStdString(o));
+                   m["out_of_range"] = l;
+               }
+               return reply(ctx, m);
            }});
 
     r.add({.name = "get_viewer_state",

@@ -14,6 +14,7 @@
 #include <QFuture>
 #include <QJsonObject>
 #include <QObject>
+#include <QVariantMap>
 #include <QThreadPool>
 #include <map>
 #include <mutex>
@@ -25,6 +26,7 @@ struct ToolReply {
     std::string text;
     std::vector<Image> images;
     bool isError = false;
+    std::optional<ShowRequest> show;   // [Q-8] handed to the window after the call
 };
 
 // One MCP call (or UI action) as the monitor shows it [UI-MON1, UI-MON2].
@@ -81,6 +83,8 @@ public:
 
 signals:
     void revisionChanged(int revisionId);
+    // [Q-8] Show the user a Component at these joint values (canonical path -> internal value).
+    void showRequested(QString component, QString pose, QVariantMap values, QString note);
     void monitorChanged();
 
 private:

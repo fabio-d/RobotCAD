@@ -666,6 +666,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     res.ok = true;
     res.kind = "ok";
     res.images = ctx.attached;
+    res.show = ctx.show;
     return res;
 }
 

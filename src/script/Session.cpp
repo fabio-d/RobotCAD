@@ -156,6 +156,12 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
     }
     emit monitorChanged();
     if (entry.revisionId) emit revisionChanged(entry.revisionId);
+    if (reply.show && !reply.isError) {
+        QVariantMap v;
+        for (auto& [k, x] : reply.show->jointValues) v[QString::fromStdString(k)] = x;
+        emit showRequested(QString::fromStdString(reply.show->component), QString::fromStdString(reply.show->pose), v,
+                           QString::fromStdString(reply.show->note));
+    }
     return reply;
 }
 
@@ -167,6 +173,7 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
     reply.text = r.text;
     reply.images = r.images;
     reply.isError = !r.ok;
+    if (r.ok) reply.show = r.show;
     if (r.ok && edit && r.project) {
         // [SCR-3] One successful edit is exactly one revision.
         Revision rv = revisions_.pushEdit(std::move(*r.project), "edit", entry.callId);

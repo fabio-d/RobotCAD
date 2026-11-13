@@ -35,6 +35,7 @@ struct ScriptResult {
     std::vector<std::string> changed; // Components touched by an edit
     std::vector<std::string> flags;
     int line = 0;                     // script line of the failure
+    std::optional<ShowRequest> show;  // [Q-8] for the user's window, when ok
 };
 
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,

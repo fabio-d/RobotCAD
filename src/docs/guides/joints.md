@@ -69,6 +69,13 @@ its joints are not joint DOF of the parent.
 get_mechanism, measure, render_view and check_design accept {pose: "name"} or {pose: {pan: 30}}. render_view also takes
 {poses: ["home", {pan: 60, tilt: 40}]} to overlay several poses, the later ones ghosted.
 
+## Showing the user a pose
+show_pose(C, pose, {note, allow_out_of_range}) in a query opens C in the user's window at that pose (a name such as
+"head.look_left_up", or values combining instances' poses and joints: {head: "look_left_up", hinge: 30}), marked
+"Pose set via MCP" with your note. Use it to point at a problem check_motion found, or a pose to judge. With
+allow_out_of_range it shows values beyond the ranges (what a wider range would hit). Nothing is saved. render_view
+takes the same pose forms for your own images.
+
 ## Pose solving
 solve_pose(C, {goals: ["arm.tip_point = target_point"], free: ["shoulder", "elbow"]}) finds joint values that bring
 point anchors together (or a point to "(x, y, z)" in C's frame). It stores nothing: define a pose from the result.

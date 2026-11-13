@@ -3,6 +3,7 @@
 // window writes it (GUI thread); scripts read it (worker threads).
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -16,6 +17,15 @@ struct ViewerState {
     bool xray = false;
 };
 
+// [Q-8] A script's request to show the user a Component at a pose ("look at this now"). Handed to
+// the window when the script has succeeded (and an edit has been committed).
+struct ShowRequest {
+    std::string component;
+    std::string pose;                           // the pose name, or "" for values
+    std::map<std::string, double> jointValues;  // canonical path -> internal value (complete)
+    std::string note;                           // why: shown to the user
+};
+
 inline std::mutex& viewerStateMutex() {
     static std::mutex m;
     return m;
@@ -24,6 +34,13 @@ inline ViewerState& viewerStateStorage() {
     static ViewerState s;
     return s;
 }
+// Set by the window when it can show poses [Q-8].
+inline std::atomic<bool>& showHandlerFlag() {
+    static std::atomic<bool> f{false};
+    return f;
+}
+inline bool showHandlerInstalled() { return showHandlerFlag().load(); }
+
 inline void setViewerState(const ViewerState& s) {
     std::lock_guard l(viewerStateMutex());
     viewerStateStorage() = s;

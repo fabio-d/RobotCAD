@@ -53,7 +53,7 @@ void parseRemap(const std::string& remap, const std::string& as, const std::stri
 std::map<std::string, double> poseValues(const Project& project, const Component& comp, const std::string& pose,
                                          std::vector<Problem>& problems);
 
-// [POSE-7] Pose names usable in `comp`: its own, and each child instance's as "instance.pose"
+// [POSE-9] Pose names usable in `comp`: its own, and each child instance's as "instance.pose"
 // (recursively: "arm.gripper.open"). An instance pinned to a pose has no reachable poses.
 std::vector<std::string> reachablePoses(const Project& project, const Component& comp);
 bool poseExists(const Project& project, const Component& comp, const std::string& name);

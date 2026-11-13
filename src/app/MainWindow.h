@@ -51,6 +51,8 @@ private:
         std::set<std::string> expanded;       // expanded outline rows
         std::map<std::string, double> pose;   // [UI-M2] joint values (canonical paths); empty = home
         std::string poseName;                 // the named pose last applied
+        bool poseFromMcp = false;             // [Q-8] set by the model with show_pose; cleared when the user moves on
+        std::string poseNote;                 // the model's note with it
     };
     static QIcon kindIcon(const std::string& kind);
     bool eventFilter(QObject* obj, QEvent* e) override;
