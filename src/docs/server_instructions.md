@@ -53,6 +53,10 @@ outer block), verify it, then add the next feature (the cavity, then the bosses,
 the holes), verifying after each. Do not write the whole design in one script. Use `query` scripts to inspect and `edit` scripts to change. An
 edit script is one transaction: it applies completely or not at all, and becomes
 one revision. Prefer several small edits; a failure rolls back the whole script.
+Repeated items are the exception: build and check the first one in small steps
+until the recipe is settled (for six legs, one leg completely: instance, mates,
+exposure, checks), then add the remaining copies together in one script that
+repeats that recipe, and verify them all at once.
 Scripts are stateless: nothing you define survives to the next call. If a script
 stops with candidates, look at them (preview images are attached), choose one
 deliberately, say why, and rerun with the choice written in:

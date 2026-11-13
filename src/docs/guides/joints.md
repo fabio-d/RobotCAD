@@ -88,7 +88,7 @@ check_motion(C, {grid: {pan: 9, tilt: 7}}) runs the interference and keep-out te
 each problem, the region of joint values where it occurs, plus the clear range of each joint around home.
 {path: ["home", "open", "home"]} interpolates between poses and reports per segment (order matters). {random: 2000,
 seed: 1} samples every joint over the range this Component sees (a child's exposure may narrow it); the reply's
-sampled_ranges lists them. Joints are named as this Component sees them: `head.pan` for what `head` exposes. Each sample rebuilds the geometry (typically 20-100 ms) and a script has 600 s: keep to a
+sampled_ranges lists them. Joints are named as this Component sees them: `head.pan` for what `head` exposes. Each sample rebuilds the geometry (typically 20-100 ms) and a script has 120 s: keep to a
 few hundred samples per call. A keep-out (a construction layer with role keep_out, e.g. a camera's field of view,
 made as a loft from the lens point to a rectangle: guide "sketches") is checked against parts from outside the
 instance that declares it. A clear result covers the samples only: it is not a proof, and contact is not

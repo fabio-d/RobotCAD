@@ -21,7 +21,7 @@
 namespace rc::script {
 
 struct Limits {
-    int timeoutMs = 600000;
+    int timeoutMs = 120000;
     long long memoryGrowthBytes = 1536LL * 1024 * 1024;
 };
 

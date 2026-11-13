@@ -974,7 +974,7 @@ void registerMotionFunctions(Registry& r) {
                           "with `seed`) [SCR-7]. Joints not named stay at home; `exclude` keeps joints at home in "
                           "random mode [CM-3]. The reply states its limits: a clear result covers the samples only, "
                           "not the motion between them [CM-5]. Cost: each sample rebuilds the geometry, typically 20-100 ms; a script "
-                          "has 600 s, so keep to a few hundred samples per call and split larger checks.",
+                          "has 120 s, so keep to a few hundred samples per call and split larger checks.",
            .reply = "{ samples, clear: no problem at any sample, problems: [{ code, message, members, at: first pose "
                     "(joint values), count }], segments?: per path segment { from, to, clear, first_problem_at: "
                     "fraction }, regions?: per problem { message, ranges: { joint: [lo, hi] } }, effective_ranges?: "
