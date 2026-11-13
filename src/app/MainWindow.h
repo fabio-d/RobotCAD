@@ -48,6 +48,7 @@ private:
         std::set<std::string> expanded;       // expanded outline rows
     };
     static QIcon kindIcon(const std::string& kind);
+    bool eventFilter(QObject* obj, QEvent* e) override;
     Tab* currentTab();
     std::shared_ptr<const Project> projectFor(const Tab& t) const;
     void refreshTree();

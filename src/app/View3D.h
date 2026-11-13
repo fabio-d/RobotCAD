@@ -106,6 +106,8 @@ private:
     QPoint lastPos_;
     std::string hoverId_;
     QString hoverText_;
+    float orbitSign_ = 1.0f;
+    bool isHighlighted(const std::string& id) const;
 };
 
 } // namespace rc::app

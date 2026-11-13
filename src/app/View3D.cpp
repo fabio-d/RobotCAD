@@ -257,7 +257,7 @@ void View3D::paintGL() {
         for (size_t i = 0; i < scene_.bodies.size(); ++i) {
             auto& b = scene_.bodies[i];
             if (isHidden(b.id) || hiddenKinds_.count(b.kind) || b.construction != (pass == 1)) continue;
-            QColor c = highlighted_.count(b.id) || hoverId_ == b.id ? QColor("#E04040") : b.colour;
+            QColor c = isHighlighted(b.id) || hoverId_ == b.id ? QColor("#E04040") : b.colour;
             c.setAlphaF(b.construction ? 0.35f : 1.0f);
             shaded_.setUniformValue("colour", c);
             gpu_[i].vao->bind();
@@ -280,7 +280,7 @@ void View3D::paintGL() {
     }
     for (auto& c : scene_.curves) {
         if (isHidden(c.id) || hiddenKinds_.count("sketch")) continue;
-        QColor col = highlighted_.count(c.id) || hoverId_ == c.id ? QColor("#E04040")
+        QColor col = isHighlighted(c.id) || hoverId_ == c.id ? QColor("#E04040")
                      : c.construction                             ? QColor("#7090C0")
                                                                   : QColor("#2060D0");
         drawLines(c.points, col, GL_LINE_STRIP, 2.0f);
@@ -288,7 +288,7 @@ void View3D::paintGL() {
     float s = distance_ * 0.05f;
     for (auto& a : scene_.anchors) {
         if (isHidden(a.id) || hiddenKinds_.count("anchor")) continue;
-        bool hi = highlighted_.count(a.id) || hoverId_ == a.id;
+        bool hi = isHighlighted(a.id) || hoverId_ == a.id;
         if (a.type == "frame" || a.type == "plane") {
             drawLines({a.origin, a.origin + a.x * s}, hi ? QColor("#E04040") : QColor("#D03030"), GL_LINES, 2.5f);
             drawLines({a.origin, a.origin + a.y * s}, hi ? QColor("#E04040") : QColor("#30A030"), GL_LINES, 2.5f);
@@ -355,13 +355,25 @@ std::string View3D::pick(const QPoint& p, QString* text) const {
     return id;
 }
 
-void View3D::mousePressEvent(QMouseEvent* e) { lastPos_ = e->pos(); }
+void View3D::mousePressEvent(QMouseEvent* e) {
+    lastPos_ = e->pos();
+    // Like grabbing a ball: dragging its lower half sideways turns it the other way.
+    orbitSign_ = e->pos().y() > height() / 2 ? -1.0f : 1.0f;
+}
+
+bool View3D::isHighlighted(const std::string& id) const {
+    if (highlighted_.count(id)) return true;
+    // A highlighted instance or layer covers what is under it ("instance:a" -> "instance:a/b", "x" -> "x#2").
+    for (auto& h : highlighted_)
+        if (id.size() > h.size() && id.compare(0, h.size(), h) == 0 && (id[h.size()] == '/' || id[h.size()] == '#')) return true;
+    return false;
+}
 
 void View3D::mouseMoveEvent(QMouseEvent* e) {
     QPoint d = e->pos() - lastPos_;
     lastPos_ = e->pos();
     if (e->buttons() & Qt::LeftButton) {
-        yaw_ += d.x() * 0.4f;
+        yaw_ += d.x() * 0.4f * orbitSign_;
         pitch_ = std::clamp(pitch_ + d.y() * 0.4f, -89.9f, 89.9f);
         update();
     } else if (e->buttons() & (Qt::MiddleButton | Qt::RightButton)) {

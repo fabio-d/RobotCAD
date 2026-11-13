@@ -228,6 +228,21 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { openComponent(it->text()); });
     connect(outline_, &QTreeWidget::itemChanged, this, &MainWindow::onOutlineChanged);
     outline_->setContextMenuPolicy(Qt::CustomContextMenu);
+    // Hovering a row highlights what it stands for in the 3D view, as hovering in the view does.
+    outline_->setMouseTracking(true);
+    outline_->viewport()->installEventFilter(this);
+    connect(outline_, &QTreeWidget::itemEntered, this, [this](QTreeWidgetItem* it) {
+        Tab* t = currentTab();
+        if (!t) return;
+        std::set<std::string> ids;
+        std::function<void(QTreeWidgetItem*)> collect = [&](QTreeWidgetItem* x) {
+            std::string id = x->data(0, Qt::UserRole).toString().toStdString();
+            if (!id.empty() && id != "root") ids.insert(id);
+            for (int i = 0; i < x->childCount(); ++i) collect(x->child(i));   // a sketch: its entities
+        };
+        if (it->data(0, Qt::UserRole).toString() != "root") collect(it);
+        t->view->setHighlighted(ids);
+    });
     connect(outline_, &QTreeWidget::customContextMenuRequested, this, &MainWindow::onOutlineMenu);
     // Expanded rows are remembered per tab, like check states.
     auto rememberExpansion = [this](QTreeWidgetItem* it, bool open) {
@@ -453,8 +468,8 @@ void MainWindow::refreshOutline() {
         it->setToolTip(0, q(name + (doc.empty() ? "" : "\n" + doc)));
         it->setToolTip(1, it->toolTip(0));
         it->setData(0, Qt::UserRole + 1, q(kind));
-        if (!id.empty()) {
-            it->setData(0, Qt::UserRole, q(id));
+        if (!id.empty()) it->setData(0, Qt::UserRole, q(id));   // also for hover highlighting
+        if (!id.empty() && kind != "instance") {
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
             auto st = t->checks.find(id);
             bool on = st != t->checks.end() ? st->second : (topLevel || kind == "material" || kind == "instance");
@@ -627,6 +642,12 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
         });
     }
     if (!menu.isEmpty()) menu.exec(outline_->viewport()->mapToGlobal(pos));
+}
+
+bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
+    if (outline_ && obj == outline_->viewport() && e->type() == QEvent::Leave)
+        if (Tab* t = currentTab()) t->view->setHighlighted({});
+    return QMainWindow::eventFilter(obj, e);
 }
 
 void MainWindow::applyVisibility() {
