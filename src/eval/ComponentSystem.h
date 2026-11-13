@@ -9,6 +9,7 @@
 // values carry the chosen branch and no hidden constraint is stored [AMB-8].
 #pragma once
 
+#include <cstdint>
 #include "core/Model.h"
 #include "core/Problem.h"
 #include "expr/Semantics.h"
@@ -180,6 +181,9 @@ public:
     // Analysis at the current values.
     DofReport dofReport() const;
     DofReport computeDofReport() const;   // without the cache [PERF-4]
+    // [PERF-4] A hash of everything the system is: unknowns (exact values), blocks, the expression
+    // graph, and the definitions of every Component in the tree. Equal keys, equal systems.
+    std::pair<std::uint64_t, std::uint64_t> contentKey() const;
     std::vector<int> blocks() const { return sys_.allBlocks(); }
 
     // Geometry of each sketch after solving.

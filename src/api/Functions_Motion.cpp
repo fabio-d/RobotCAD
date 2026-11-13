@@ -1,6 +1,10 @@
 // Motion: joints, exposure of joints, poses, the mechanism, pose solving and
 // motion checks [JNT-*, JX-*, POSE-*, GM-*, IK-*, CM-*].
 #include "api/Motion.h"
+#include "solver/Profile.h"
+#include <cstdlib>
+#include <tuple>
+#include <mutex>
 #include "eval/Anchors.h"
 #include "eval/Mechanism.h"
 #include "eval/Poses.h"
@@ -193,12 +197,60 @@ std::map<std::string, double> targetPose(script::CallContext& ctx, const std::st
     return values;
 }
 
+namespace {
+// [PERF-8] Solved poses, shared by every script and thread: posed measures, views and checks at a
+// pose already reached skip the move. Key: the system's content key and the target. A hit sets the
+// joint pins exactly as the move's last step does, so what follows is bit-identical.
+// ROBOTCAD_POSE_CACHE=off disables it, =verify also moves and aborts on any difference.
+struct PoseCache {
+    std::mutex mutex;
+    std::map<std::tuple<std::uint64_t, std::uint64_t, std::map<std::string, double>>, std::vector<double>> solved;
+};
+PoseCache& poseCache() {
+    static PoseCache c;
+    return c;
+}
+std::string poseCacheMode() {
+    static const std::string m = [] { const char* e = std::getenv("ROBOTCAD_POSE_CACHE"); return std::string(e ? e : "on"); }();
+    return m;
+}
+} // namespace
+
 std::unique_ptr<eval::ComponentSystem> systemAtPose(script::CallContext& ctx, const std::string& comp, const QJSValue& pose) {
     const Component& c = ctx.component(comp);
     auto target = targetPose(ctx, comp, pose);
     auto cs = std::make_unique<eval::ComponentSystem>(ctx.project, c, ctx.project.resolvedFor(comp));
+    const std::string mode = poseCacheMode();
+    std::optional<std::tuple<std::uint64_t, std::uint64_t, std::map<std::string, double>>> key;
+    std::optional<std::vector<double>> hit;
+    if (mode != "off") {
+        auto ck = cs->contentKey();
+        key.emplace(ck.first, ck.second, target);
+        std::lock_guard lock(poseCache().mutex);
+        if (auto it = poseCache().solved.find(*key); it != poseCache().solved.end()) hit = it->second;
+    }
+    if (hit && mode != "verify") {
+        solver::profile::add(solver::profile::PoseCacheHits);
+        // The pins as moveToPose's last step leaves them (from + (v - from) * 1.0).
+        auto from = cs->jointValues();
+        for (auto& [k, v] : target)
+            if (auto it = from.find(k); it != from.end()) cs->setJointValue(k, it->second + (v - it->second) * 1.0);
+        cs->system().setValues(*hit);
+        return cs;
+    }
+    solver::profile::add(solver::profile::PoseCacheMisses);
     auto r = cs->solve();
     if (r.converged) r = cs->moveToPose(target);
+    if (r.converged && key) {
+        auto values = cs->system().values();
+        if (hit && *hit != values) {
+            std::fprintf(stderr, "ROBOTCAD_POSE_CACHE=verify: cached pose differs for %s\n", comp.c_str());
+            std::abort();
+        }
+        std::lock_guard lock(poseCache().mutex);
+        if (poseCache().solved.size() > 512) poseCache().solved.clear();
+        poseCache().solved[*key] = std::move(values);
+    }
     if (!r.converged)
         throw reject("no_solution",
                      ctx.currentFunction + ": the mechanism of " + q(comp) + " could not be brought to this pose (residual " +

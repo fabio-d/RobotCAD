@@ -99,5 +99,5 @@ foreach(src ${TEST_SOURCES})
   add_test(NAME ${name} COMMAND ${name})
   # Offscreen windows, but a real display for OpenGL (render_view draws with it).
   # Every build-cache hit is checked against a fresh build [BLD-C4].
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY};ROBOTCAD_BUILD_CACHE=verify;ROBOTCAD_ANALYSIS_CACHE=verify")
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY};ROBOTCAD_BUILD_CACHE=verify;ROBOTCAD_ANALYSIS_CACHE=verify;ROBOTCAD_POSE_CACHE=verify")
 endforeach()

@@ -2282,11 +2282,9 @@ std::string reportFingerprint(const DofReport& r) {
 }
 } // namespace
 
-DofReport ComponentSystem::dofReport() const {
-    const CacheMode mode = analysisCacheMode();
-    if (mode == CacheMode::Off) return computeDofReport();
+std::pair<std::uint64_t, std::uint64_t> ComponentSystem::contentKey() const {
     KeyHasher h;
-    h.str("dof-report-1");
+    h.str("system-1");
     h.str(comp_.qualifiedName);
     h.str(prefix_);
     for (auto& u : sys_.unknowns) {
@@ -2326,7 +2324,14 @@ DofReport ComponentSystem::dofReport() const {
         };
         walk(comp_);
     }
-    const AnalysisKey key{h.a, h.b};
+    return {h.a, h.b};
+}
+
+DofReport ComponentSystem::dofReport() const {
+    const CacheMode mode = analysisCacheMode();
+    if (mode == CacheMode::Off) return computeDofReport();
+    const auto ck = contentKey();
+    const AnalysisKey key{ck.first, ck.second};
     AnalysisCache& cache = analysisCache();
     {
         std::lock_guard lock(cache.mutex);
