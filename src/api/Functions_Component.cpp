@@ -490,9 +490,10 @@ void registerComponentFunctions(Registry& r) {
                     {"operand", "string", "a layer: own (\"cavity\") or an instance's exposed one (\"servo.screw_clearance\")", false},
                     {"targets", "string[]", "layers to change: own or instances' exposed ones (\"plate.body\")", false},
                     {"doc", "string", "what it is for", false},
-                    {"options", "{ requires?: string, before?: string, after?: string }",
+                    {"options", "{ requires?: string, before?: string, after?: string, replace?: boolean }",
                      "optional condition; before / after: another feature or modifier, to place this step there in "
-                     "the build order (default: at the end)", true}},
+                     "the build order (default: at the end); replace: true changes the existing modifier of that "
+                     "name in place (its op, operand, targets, doc), keeping its place in the build order", true}},
            .returns = "{ ok: true }",
            .summary = "Cut (or intersect) target layers with an operand layer",
            .description = "A modifier is a step in the build order shared with features [BLD-1, MOD-3]: it cuts what the "
@@ -503,7 +504,9 @@ void registerComponentFunctions(Registry& r) {
                           "target in a child instance changes that instance only; the same Component used elsewhere "
                           "is untouched [MOD-5]. An operand made with extent \"through\" has no length: the engine "
                           "sizes it to pass right through the targets [MOD-4]; never make operands longer \"to be "
-                          "safe\". Layers deep in a child must be exposed up to this level [MOD-8].",
+                          "safe\". Layers deep in a child must be exposed up to this level [MOD-8]. To change a modifier (add a "
+                          "target, say), call add_modifier again with the same name, the whole new definition and "
+                          "{replace: true}: it keeps its place in the build order.",
            .reply = "{ ok: true }. The cut is built when the script ends; problems (a cut that misses, a sliver, a "
                     "kernel failure) are named then.",
            .errors = {"duplicate name", "unknown or private layer", "invalid op", "missing doc"},
@@ -530,7 +533,18 @@ void registerComponentFunctions(Registry& r) {
                QJSValue opts = argObject(ctx, a, 6, "options");
                Component& c = ctx.editComponent(comp);
                requireIdentifier(ctx, name, "a modifier");
-               requireUnique(ctx, c.modifiers, name, "modifier", comp);
+               // {replace: true} [BLD-1]: the modifier of that name changes in place, keeping its step and notes.
+               const bool replace = boolField(opts, "replace");
+               int oldIndex = -1;
+               for (size_t i = 0; i < c.modifiers.size(); ++i)
+                   if (c.modifiers[i].name == name) oldIndex = int(i);
+               if (replace && oldIndex < 0)
+                   throw reject("unknown_member", "add_modifier: " + q(comp) + " has no modifier " + q(name) + " to replace",
+                                "without `replace` it is added as a new modifier", "layers");
+               if (!replace && oldIndex >= 0)
+                   throw reject("duplicate_name", "add_modifier: " + q(comp) + " already has a modifier " + q(name),
+                                "to change it in place, keeping its place in the build order: add_modifier(..., "
+                                "{replace: true})", "layers");
                requireDoc(ctx, doc, "a modifier");
                if (op != "cut" && op != "intersect") throw badArgument(ctx, "op must be \"cut\" or \"intersect\"");
                if (targets.empty()) throw badArgument(ctx, "a modifier needs at least one target layer");
@@ -546,6 +560,15 @@ void registerComponentFunctions(Registry& r) {
                m.targets = targets;
                m.doc = doc;
                m.requires_ = field(opts, "requires").value_or("");
+               if (replace) {
+                   Modifier& old = c.modifiers[size_t(oldIndex)];
+                   m.notes = old.notes;
+                   if (!field(opts, "requires")) m.requires_ = old.requires_;
+                   const bool moved = field(opts, "before") || field(opts, "after");
+                   m.step = moved ? placeStep(ctx, c, opts, name) : old.step;
+                   old = m;
+                   return reply(ctx, {{"ok", true}, {"replaced", true}});
+               }
                m.step = placeStep(ctx, c, opts);
                c.modifiers.push_back(m);
                return reply(ctx, {{"ok", true}});
@@ -882,8 +905,10 @@ void registerComponentFunctions(Registry& r) {
                           "while other members refer to it. The references are checked when the script ends, so "
                           "several members can be removed in one script in any order; anything still referring to "
                           "a removed member then is named. Removing a "
-                          "sketch removes its entities and constraints.",
-           .reply = "{ ok: true }.",
+                          "sketch removes its entities and constraints. Removing an entity removes the sketch's "
+                          "constraints on it (coincident, distance, tangent... that name it), and the reply lists them: "
+                          "re-add the ones you still need for the entities that stay.",
+           .reply = "{ ok: true }; for an entity, removed_constraints: the sketch constraints that went with it.",
            .errors = {"unknown member", "still referenced at the end of the script (the referrers are named)"},
            .guides = {"constraints", "scripts"},
            .setup = "declare_dimension(\"Main\", \"spare\", \"mm\", 1, \"Unused\");",
@@ -900,6 +925,20 @@ void registerComponentFunctions(Registry& r) {
                    sketch = name.substr(0, dot);
                    name = name.substr(dot + 1);
                }
+               // The sketch's own constraints on a removed entity go with it: they mean nothing without it.
+               std::vector<std::string> removedConstraints;
+               if (kind == "entity")
+                   if (Sketch* sk = c.sketch(sketch); sk && sk->entity(name)) {
+                       auto on = [&](const Constraint& k) {
+                           return std::any_of(k.refs.begin(), k.refs.end(), [&](const std::string& r) {
+                               return r == name || r.rfind(name + ".", 0) == 0;
+                           });
+                       };
+                       for (auto& k : sk->constraints)
+                           if (on(k)) removedConstraints.push_back(k.name);
+                       sk->constraints.erase(std::remove_if(sk->constraints.begin(), sk->constraints.end(), on),
+                                             sk->constraints.end());
+                   }
                // [SCR-4] References are checked when the script ends, so members can be removed in any order:
                // what still refers to this one then must have been removed or changed too.
                if (!referrers(c, kind, name, sketch).empty()) {
@@ -999,10 +1038,32 @@ void registerComponentFunctions(Registry& r) {
                        const char first = kinds[0][0];
                        m += "; " + q(name) + " is " + (std::string("aeio").find(first) != std::string::npos ? "an " : "a ") + kinds[0];
                        hint = "remove_member(\"" + comp + "\", \"" + kinds[0] + "\", \"" + name + "\")";
+                   } else if (kind == "constraint") {
+                       // Names that look alike (a name typed from memory, a generated name guessed wrong).
+                       std::vector<std::string> alike;
+                       auto consider = [&](const std::string& n) {
+                           const size_t k = std::min<size_t>(12, std::min(n.size(), name.size()));
+                           if (n.find(name) != std::string::npos || name.find(n) != std::string::npos ||
+                               (k >= 6 && n.compare(0, k, name, 0, k) == 0))
+                               alike.push_back(n);
+                       };
+                       for (auto& x : c.constraints) consider(x.name);
+                       for (auto& sk : c.sketches)
+                           for (auto& x : sk.constraints) consider(x.name);
+                       if (!alike.empty() && alike.size() <= 8) {
+                           hint = "constraints with similar names: ";
+                           for (size_t i = 0; i < alike.size(); ++i) hint += (i ? ", " : "") + q(alike[i]);
+                       } else
+                           hint = "get_outline lists the constraints (name, type, refs)";
                    } else {
                        hint = std::string("kind is one of: ") + known + "; get_outline lists the members";
                    }
                    throw reject("unknown_member", m, hint, "glossary");
+               }
+               if (!removedConstraints.empty()) {
+                   QVariantList l;
+                   for (auto& n : removedConstraints) l.push_back(QString::fromStdString(n));
+                   return reply(ctx, {{"ok", true}, {"removed_constraints", l}});
                }
                return reply(ctx, {{"ok", true}});
            }});

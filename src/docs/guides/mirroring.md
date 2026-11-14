@@ -69,6 +69,13 @@ right-handed parts, so mirror the mirrored part's frame back before mating, abou
 
 The servo is then exactly where it would be in a hand-made right-hand yoke, and is not mirrored.
 
+**Holes for bought parts belong to the assembly, not to the mirrored part.** Cut the servo's pocket, its screw holes
+and a pin's socket in the parent, with the bought part's own clearance layers as the operand
+(`add_modifier(L, "servo_screw_holes", "cut", "shoulder_servo.screw_clearance", ["yoke.body"], ...)`). Then the
+holes follow the bought part wherever it sits, and the mirrored part never carries holes drawn for the other side's
+handedness. Holes drawn inside the mirrored Component are mirrored with it: right only for features that are
+themselves symmetric about the bought part.
+
 ## Joints inside a mirrored instance
 The same joint value gives the mirror image of the original motion. Seen from outside, a revolute joint turns
 **clockwise** about its reported axis: get_mechanism marks such joints `mirrored` and gives the axis. The engine does

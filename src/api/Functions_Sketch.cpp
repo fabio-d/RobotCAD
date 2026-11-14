@@ -471,17 +471,23 @@ void registerSketchFunctions(Registry& r) {
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
                     {"feature", "FeatureDescription", "from extrude(), revolve(), sweep(), loft(), fillet(), chamfer() or bevel()", false},
-                    {"options", "{ doc?: string, requires?: string, before?: string, after?: string }",
+                    {"options", "{ doc?: string, requires?: string, before?: string, after?: string, replace?: boolean }",
                      "optional doc and condition; before / after: another feature or modifier, to place this step "
-                     "there in the build order (default: at the end)", true}},
+                     "there in the build order (default: at the end); replace: true changes the existing feature "
+                     "of that name in place", true}},
            .returns = "{ ok: true }",
            .summary = "Add a feature (makes geometry in a layer)",
            .description = "Adds a feature. Its result goes into the named layer [FT-6] and fuses with what that layer "
                           "holds at this step. Features and modifiers form one build order [BLD-1]: each works on the "
                           "geometry left by the steps before it (a boss added after a cavity cut stays; one added "
                           "before is cut away). The geometry is built and validated when the script ends; problems are named "
-                          "then (open profiles, missing layers or materials, kernel failures).",
-           .reply = "{ ok: true }.",
+                          "then (open profiles, missing layers or materials, kernel failures).\n\n"
+                          "To change a feature (its distance, profile, sketch, layer...), call add_feature again with the "
+                          "same name and {replace: true}: the new description replaces the old one and keeps its place "
+                          "in the build order, its doc, condition and notes (give doc / requires / before / after to "
+                          "change those too). Do not remove and re-add it: a re-added feature goes to the end of the build "
+                          "order, after cuts it used to come before.",
+           .reply = "{ ok: true }, with replaced: true when it replaced a feature.",
            .errors = {"unknown sketch or layer", "duplicate feature name", "distance with a wrong unit"},
            .guides = {"sketches", "layers"},
            .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
@@ -502,8 +508,41 @@ void registerSketchFunctions(Registry& r) {
                f.type = type;
                f.name = field(o, "name").value_or("");
                requireIdentifier(ctx, f.name, "a feature");
-               for (auto& x : c.features)
-                   if (x.name == f.name) throw reject("duplicate_name", "add_feature: " + q(comp) + " already has a feature " + q(f.name), {}, "sketches");
+               // {replace: true} [BLD-1]: the feature of that name is replaced in place; it keeps its step in
+               // the build order (unless before / after is given), its doc, condition and notes (unless given).
+               const bool replace = boolField(opts, "replace");
+               int oldIndex = -1;
+               for (size_t i = 0; i < c.features.size(); ++i)
+                   if (c.features[i].name == f.name) oldIndex = int(i);
+               if (replace && oldIndex < 0) {
+                   std::string names;
+                   for (auto& x : c.features) names += (names.empty() ? "" : ", ") + q(x.name);
+                   throw reject("unknown_member", "add_feature: " + q(comp) + " has no feature " + q(f.name) + " to replace" +
+                                    (names.empty() ? std::string() : "; its features are " + names),
+                                "without `replace` it is added as a new feature", "sketches");
+               }
+               if (!replace && oldIndex >= 0)
+                   throw reject("duplicate_name", "add_feature: " + q(comp) + " already has a feature " + q(f.name),
+                                "to change it in place, keeping its place in the build order: add_feature(C, ..., "
+                                "{replace: true})", "sketches");
+               if (replace) {
+                   const Feature& old = c.features[size_t(oldIndex)];
+                   f.doc = old.doc;
+                   f.requires_ = old.requires_;
+                   f.notes = old.notes;
+               }
+               auto commit = [&](Feature& nf) {
+                   applyCommonOptions(opts, nf);
+                   if (!replace) {
+                       nf.step = placeStep(ctx, c, opts);
+                       c.features.push_back(nf);
+                       return reply(ctx, {{"ok", true}});
+                   }
+                   const bool moved = field(opts, "before") || field(opts, "after");
+                   nf.step = moved ? placeStep(ctx, c, opts, nf.name) : c.features[size_t(oldIndex)].step;
+                   c.features[size_t(oldIndex)] = nf;
+                   return reply(ctx, {{"ok", true}, {"replaced", true}});
+               };
                f.sketch = field(o, "sketch").value_or("");
                f.layer = field(o, "layer").value_or("");
                if (!c.layer(f.layer)) throw reject("unknown_layer", "add_feature: " + q(comp) + " has no layer " + q(f.layer),
@@ -524,10 +563,7 @@ void registerSketchFunctions(Registry& r) {
                    if (v.isUndefined()) throw badArgument(ctx, type == "fillet" ? "a fillet needs a radius" : "a chamfer needs a distance");
                    if (type == "fillet") f.radius = valueText(ctx, v, "mm", "radius");
                    else f.distance = valueText(ctx, v, "mm", "distance");
-                   applyCommonOptions(opts, f);
-                   f.step = placeStep(ctx, c, opts);
-                   c.features.push_back(f);
-                   return reply(ctx, {{"ok", true}});
+                   return commit(f);
                }
                if (type == "bevel") {
                    // [FT-8] Faces from query anchors, a hinge plane; checked against the geometry when the script ends.
@@ -547,10 +583,7 @@ void registerSketchFunctions(Registry& r) {
                    QJSValue ang = o.property("angle");
                    if (ang.isUndefined()) throw badArgument(ctx, "a bevel needs an angle");
                    f.angle = valueText(ctx, ang, "deg", "angle");
-                   applyCommonOptions(opts, f);
-                   f.step = placeStep(ctx, c, opts);
-                   c.features.push_back(f);
-                   return reply(ctx, {{"ok", true}});
+                   return commit(f);
                }
                if (type == "loft") {
                    // [FT-7] Sections: sketch names, {sketch, profile}, or {point} at either end.
@@ -582,10 +615,7 @@ void registerSketchFunctions(Registry& r) {
                    if (!f.sections.front().point.empty() && !f.sections.back().point.empty() && n == 2)
                        throw badArgument(ctx, "a loft needs at least one outline section between its points");
                    f.ruled = boolField(o, "ruled");
-                   applyCommonOptions(opts, f);
-                   f.step = placeStep(ctx, c, opts);
-                   c.features.push_back(f);
-                   return reply(ctx, {{"ok", true}});
+                   return commit(f);
                }
                if (!c.sketch(f.sketch)) throw reject("unknown_sketch", "add_feature: " + q(comp) + " has no sketch " + q(f.sketch), {}, "sketches");
                if (type == "sweep") {
@@ -623,10 +653,7 @@ void registerSketchFunctions(Registry& r) {
                for (auto& p : f.profile)
                    if (!c.sketch(f.sketch)->entity(p))
                        throw reject("unknown_member", "add_feature: sketch " + q(f.sketch) + " has no entity " + q(p), {}, "sketches");
-               applyCommonOptions(opts, f);
-               f.step = placeStep(ctx, c, opts);
-               c.features.push_back(f);
-               return reply(ctx, {{"ok", true}});
+               return commit(f);
            }});
 }
 

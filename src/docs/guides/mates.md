@@ -34,6 +34,11 @@ them coincide. Mate it to a mirrored frame (`mirror(ordinary_frame, plane)`) or 
 One `mate_fixed` between two exposed frames removes all 6 DOF. Prefer it. Use the fine-grained mates when a part must
 keep some freedom, or when it is placed by features rather than by a frame.
 
+## Names
+A mate without `{name}` is named after its type and its references in full, every character that is not a letter or
+digit written as `_`: `mate_fixed("servo.bottom_frame", "seat")` is `mate_fixed_servo_bottom_frame_seat`. The reply of
+add_constraint gives it. If you will change or remove the mate later, name it yourself: `{name: "servo_on_seat"}`.
+
 ## Redundancy
 Each mate must remove exactly its count, or it is rejected [RED-2]. After `mate_coaxial` (4), a `mate_coincident` of
 two points on the axis removes only 1 of 3: "removes 1 of 3; 2 already fixed by `coaxial_...`". Use

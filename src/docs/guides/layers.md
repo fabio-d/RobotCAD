@@ -22,7 +22,9 @@ A Component is built in this order [BLD-1]:
 
 So order decides the result. A boss added before a cavity cut is cut away; added after it, it stays and fuses with the
 walls and floor. add_feature and add_modifier take {before: "name"} or {after: "name"} to place a step; by default it
-goes at the end. move_operation(C, name, {before | after}) moves an existing step without removing it.
+goes at the end. move_operation(C, name, {before | after}) moves an existing step without removing it. To change a
+step (a longer distance, another profile, one more target), call add_feature or add_modifier again with the same
+name and `{replace: true}`: it keeps its place. Removing and re-adding it would move it to the end.
 
 Example: an open box with screw bosses in its corners, fused to the walls.
 

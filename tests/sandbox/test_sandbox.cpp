@@ -13,6 +13,7 @@ using namespace rc::script;
 
 namespace {
 QJsonObject s(const char* text) { return QJsonObject{{"script", QString::fromUtf8(text)}}; }
+QJsonObject s(const std::string& text) { return s(text.c_str()); }
 
 std::map<std::string, std::string> files(Session& ses) { return io::projectFiles(*ses.revisions().current().project); }
 
@@ -219,6 +220,117 @@ private slots:
         // Removed and declared again under the same name: the references stay valid.
         r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");\n"
                                "declare_dimension(\"Main\", \"a\", \"mm\", 3, \"A again\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+    }
+
+    void stepsChangeInPlace() {
+        // add_feature / add_modifier {replace: true}: the step changes and keeps its place in the build order.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"walls\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "declare_layer(\"Main\", \"bore\", \"construction\", {role: \"operand\"}, \"Bore volume\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"bore_outline\", {radius: 5}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"walls\"}), {doc: \"The block\"});\n"
+            "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], extent: \"through\", layer: \"bore\"}));\n"
+            "add_modifier(\"Main\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The hole\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto stepOf = [&](const std::string& n) {
+            const Component* c = ses.revisions().current().project->component("Main");
+            for (auto& f : c->features) if (f.name == n) return f.step;
+            for (auto& m : c->modifiers) if (m.name == n) return m.step;
+            return -1;
+        };
+        const int blockStep = stepOf("block"), holeStep = stepOf("bore_hole");
+        // Without replace: refused, with the hint.
+        r = ses.call("edit", s("add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 20, layer: \"walls\"}));"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("replace: true"), qPrintable(txt(r)));
+        r = ses.call("edit", s("return add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 20, layer: \"walls\"}), {replace: true});"));
+        QVERIFY2(!r.isError && txt(r).contains("replaced"), qPrintable(txt(r)));
+        const Component* c = ses.revisions().current().project->component("Main");
+        QCOMPARE(stepOf("block"), blockStep);
+        QCOMPARE(QString::fromStdString(c->features[0].distance), QString("20mm"));
+        QCOMPARE(QString::fromStdString(c->features[0].doc), QString("The block"));   // kept
+        r = ses.call("query", s("return get_bounding_box(\"Main\").size[2];"));
+        QVERIFY2(txt(r).contains("20"), qPrintable(txt(r)));
+        // A modifier, the same way.
+        r = ses.call("edit", s("add_modifier(\"Main\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The hole, changed\", {replace: true});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QCOMPARE(stepOf("bore_hole"), holeStep);
+        // Nothing of that name to replace.
+        r = ses.call("edit", s("add_modifier(\"Main\", \"nothing\", \"cut\", \"bore\", [\"walls\"], \"x\", {replace: true});"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("to replace"), qPrintable(txt(r)));
+        // measure {instance} means parts; here {layer} names the construction layer explicitly.
+        r = ses.call("query", s("return measure(\"Main\", \"translate(origin, 0mm, 0mm, 5mm)\", {layer: \"bore\"});"));
+        QVERIFY2(!r.isError && txt(r).contains("\"inside\": true"), qPrintable(txt(r)));
+    }
+
+    void measureInstanceMeansParts() {
+        // A point in a hole: inside the hole's cutting volume, but not inside the part.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"Plate\", \"A plate with a hole. Origin at the hole, Z up.\");\n"
+            "declare_layer(\"Plate\", \"walls\", \"material\", \"materials::PLA\", \"Plate\");\n"
+            "declare_layer(\"Plate\", \"bore\", \"construction\", {role: \"operand\"}, \"Bore volume\");\n"
+            "create_sketch(\"Plate\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Plate\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_sketch_entity(\"Plate\", \"base\", circle(\"bore_outline\", {radius: 5}));\n"
+            "add_feature(\"Plate\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"walls\"}));\n"
+            "add_feature(\"Plate\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], distance: 10, layer: \"bore\"}));\n"
+            "add_modifier(\"Plate\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The hole\");\n"
+            "declare_anchor(\"Plate\", \"hole_frame\", \"frame\", \"origin\", \"At the hole\");\n"
+            "expose_anchor(\"Plate\", \"hole_frame\");\n"
+            "add_instance(\"Main\", \"plate\", \"Plate\", {doc: \"Plate\"});\n"
+            "add_constraint(\"Main\", mate_fixed(\"plate.hole_frame\", \"origin\"));"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        const char* pt = "translate(origin, 0mm, 0mm, 5mm)";
+        r = ses.call("query", s(std::string("return measure(\"Main\", \"") + pt + "\", {instance: \"plate\"});"));
+        QVERIFY2(!r.isError && !txt(r).contains("\"inside\": true") && txt(r).contains("\"min_distance\": 5"), qPrintable(txt(r)));
+        r = ses.call("query", s(std::string("return measure(\"Main\", \"") + pt + "\", {instance: \"plate\", include_construction: true});"));
+        QVERIFY2(!r.isError && txt(r).contains("\"inside\": true"), qPrintable(txt(r)));
+    }
+
+    void removingAnEntityRemovesItsConstraints() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_sketch(\"Main\", \"p\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"p\", circle(\"hub\", {radius: 10}));\n"
+            "add_sketch_entity(\"Main\", \"p\", line(\"edge\", {from: [-20, 12], to: [20, 12]}));\n"
+            "add_constraint(\"Main\", sketch(\"p\", coincident(\"hub.centre\", \"origin\")), {name: \"hub_at_origin\"});\n"
+            "add_constraint(\"Main\", sketch(\"p\", radius(\"hub\", 10)), {name: \"hub_size\"});\n"
+            "add_constraint(\"Main\", sketch(\"p\", horizontal(\"edge\")), {name: \"edge_level\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit", s("return remove_member(\"Main\", \"entity\", \"p.hub\");"));
+        QVERIFY2(!r.isError && txt(r).contains("hub_at_origin") && txt(r).contains("hub_size") &&
+                     !txt(r).contains("edge_level"),
+                 qPrintable(txt(r)));
+        const Sketch* sk = ses.revisions().current().project->component("Main")->sketch("p");
+        QCOMPARE(int(sk->constraints.size()), 1);
+    }
+
+    void generatedMateNamesAreWhole() {
+        // The generated name is the type and the references in full, so it can be written from them.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_component(\"Arm\", \"A part. Origin at its pivot.\");\n"
+            "declare_anchor(\"Arm\", \"a_rather_long_mounting_frame_name_on_the_arm\", \"frame\", \"origin\", \"Mount\");\n"
+            "expose_anchor(\"Arm\", \"a_rather_long_mounting_frame_name_on_the_arm\");\n"
+            "add_instance(\"Main\", \"left_upper_arm\", \"Arm\", {doc: \"Arm\"});\n"
+            "declare_anchor(\"Main\", \"the_equally_long_seat_frame_on_the_main_body\", \"frame\", \"origin\", \"Seat\");\n"
+            "return add_constraint(\"Main\", mate_fixed(\"left_upper_arm.a_rather_long_mounting_frame_name_on_the_arm\", "
+            "\"the_equally_long_seat_frame_on_the_main_body\")).name;"));
+        const QString full = "mate_fixed_left_upper_arm_a_rather_long_mounting_frame_name_on_the_arm_the_equally_long_seat_frame_on_the_main_body";
+        QVERIFY2(!r.isError && txt(r).contains(full), qPrintable(txt(r)));
+        // A wrong guess: similar names are suggested.
+        r = ses.call("edit", s("remove_member(\"Main\", \"constraint\", \"mate_fixed_left_upper_arm\");"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("similar names") && txt(r).contains(full), qPrintable(txt(r)));
+        r = ses.call("edit", s(("remove_member(\"Main\", \"constraint\", \"" + full + "\");").toStdString()));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
     }
 

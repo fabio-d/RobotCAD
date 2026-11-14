@@ -198,6 +198,11 @@ Operand operand(script::CallContext& ctx, eval::ComponentSystem& cs, std::option
                    (!inst.empty() && (b.instance == inst || b.instance.rfind(inst + "/", 0) == 0) &&
                     (layer.empty() || b.layer == layer)) ||
                    (inst.empty() && body.empty() && !layer.empty() && b.instance.empty() && b.layer == layer);
+        // An instance means its parts, like get_bounding_box: construction and reference bodies (a hole's
+        // cutting cylinder, a keep-out) only when their layer or body is named or include_construction is set.
+        if (hit && body.empty() && layer.empty() && (b.construction || b.reference) &&
+            !boolField(v, "include_construction"))
+            hit = false;
         if (hit && b.shape) {
             bb.Add(o.shape, *b.shape);
             ++n;
@@ -522,9 +527,10 @@ void registerInstanceFunctions(Registry& r) {
            .category = "views",
            .readOnly = true,
            .args = {{"component", "string", "the Component whose frame is used", false},
-                    {"a", "string | { instance?: string, layer?: string, body?: string }",
-                     "an anchor (\"cyl.top_frame\", \"tip_point\") or bodies", false},
-                    {"b", "string | { instance?: string, layer?: string, body?: string }", "the same", false},
+                    {"a", "string | { instance?: string, layer?: string, body?: string, include_construction?: boolean }",
+                     "an anchor (\"cyl.top_frame\", \"tip_point\") or bodies; {instance} alone is its parts, "
+                     "construction bodies only with include_construction", false},
+                    {"b", "string | { instance?: string, layer?: string, body?: string, include_construction?: boolean }", "the same", false},
                     {"options", "{ pose?: string | object }", "a pose name or joint values ({pan: 30}); default home [ME-2]", true}},
            .returns = "{ distance?, signed_distance?, angle_deg?, min_distance?, transform?: { translation, rotation, axis, angle_deg } }",
            .summary = "Measure between anchors and bodies (numbers, not pictures)",
@@ -533,7 +539,9 @@ void registerInstanceFunctions(Registry& r) {
                           "Two axes or planes: the angle between them and, if parallel, their distance. Two frames: "
                           "the distance between origins and the full transform of b in a's frame [ME-1]. With "
                           "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap, or "
-                          "when one is inside the other; then `inside` is true). A query anchor (declare_query) "
+                          "when one is inside the other; then `inside` is true). {instance} alone means the instance's parts, as in "
+                          "get_bounding_box: its construction bodies (a hole's cutting volume, a keep-out) count only with "
+                          "{instance, include_construction: true}, or when you name their layer or body. A query anchor (declare_query) "
                           "works too [QRY-7]: one planar face is a plane, one straight or circular edge or one "
                           "cylindrical face is an axis (a circle's axis passes through its centre), anything else is "
                           "measured like a body. "

@@ -30,7 +30,6 @@ std::string sanitize(const std::string& s) {
         else if (!out.empty() && out.back() != '_') out += '_';
     }
     while (!out.empty() && out.back() == '_') out.pop_back();
-    if (out.size() > 60) out = out.substr(0, 60);
     return out;
 }
 

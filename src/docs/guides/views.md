@@ -9,7 +9,9 @@ Operands are anchors (`"cyl.top_frame"`, `"tip_point"`, `"origin.xy"`) or bodies
 - point to point: distance. Point to plane: signed_distance (+ on the normal side). Point to axis: distance to the line.
 - axes and planes: angle_deg, and the distance when they are parallel.
 - frame to frame: distance, and `transform` (b in a's frame: translation, rotation rows, axis and angle_deg).
-- bodies: min_distance (0 when they touch or overlap), with the closest points.
+- bodies: min_distance (0 when they touch or overlap), with the closest points. `{instance}` alone is that
+  instance's parts, as in get_bounding_box: its construction bodies (a hole's cutting volume, a keep-out) count only
+  with `{instance, include_construction: true}` or when you name their layer.
 - There is no mass, volume or centre of mass.
 
 ## get_bounding_box(C, {instance?, layer?})
