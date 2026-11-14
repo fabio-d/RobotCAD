@@ -100,6 +100,7 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
             return {"Cancelled by the client before it ran; nothing was applied.", {}, true};
         }
     }
+    bool savedStateChanged = false;
     MonitorEntry entry;
     {
         std::lock_guard lock(monitorMutex_);
@@ -113,7 +114,9 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
                                                       : QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString();
     ToolReply reply;
     try {
+        const bool savedBefore = revisions_.isSaved();
         reply = dispatch(tool, args, entry);
+        savedStateChanged = savedBefore != revisions_.isSaved();
     } catch (const Rejection& r) {
         reply.text = r.problem.text();
         reply.isError = true;
@@ -151,6 +154,7 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
     emit monitorChanged();
     solver::profile::report(("after " + tool).c_str());
     if (entry.revisionId) emit revisionChanged(entry.revisionId);
+    if (savedStateChanged) emit savedChanged();   // a save makes no revision, but the window must say "saved"
     if (reply.show && !reply.isError) {
         QVariantMap v;
         for (auto& [k, x] : reply.show->jointValues) v[QString::fromStdString(k)] = x;

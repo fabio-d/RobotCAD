@@ -5,6 +5,7 @@
 
 #include <QDir>
 #include <QJsonArray>
+#include <QSignalSpy>
 #include <QtTest>
 
 using namespace rc;
@@ -434,8 +435,10 @@ private slots:
         ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));
         QVERIFY(!QFile::exists(dir.filePath("Main.component.xml")));   // nothing written until save
         QVERIFY(ses.unsaved());
+        QSignalSpy saved(&ses, &Session::savedChanged);   // the window's "unsaved" label follows it
         auto r = ses.call("save", {});
         QVERIFY2(!r.isError, r.text.c_str());
+        QCOMPARE(saved.count(), 1);
         QVERIFY(QFile::exists(dir.filePath("Main.component.xml")));
         QVERIFY(!ses.unsaved());
     }

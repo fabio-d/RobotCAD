@@ -85,6 +85,7 @@ signals:
     // [Q-8] Show the user a Component at these joint values (canonical path -> internal value).
     void showRequested(QString component, QString pose, QVariantMap values, QString note);
     void monitorChanged();
+    void savedChanged();   // the project was saved (or became unsaved) without a new revision
 
 private:
     ToolReply dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry);

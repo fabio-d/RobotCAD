@@ -376,6 +376,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     statusBar()->addPermanentWidget(statusMcp_);
 
     connect(session_, &script::Session::revisionChanged, this, &MainWindow::onRevisionChanged, Qt::QueuedConnection);
+    connect(session_, &script::Session::savedChanged, this, &MainWindow::refreshStatus, Qt::QueuedConnection);
     // [Q-8] The model shows the user a pose: open the Component, set the pose, with its note.
     connect(session_, &script::Session::showRequested, this,
             [this](QString comp, QString pose, QVariantMap values, QString note) {
