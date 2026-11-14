@@ -21,6 +21,9 @@
 namespace rc::script {
 
 struct Limits {
+    // [SCR-T1] The script's own run time; the rebuild and checks after it are not counted. The query and
+    // edit tools take time_limit (seconds) to change it for one call, up to kMaxTimeLimitS.
+    static constexpr int kMaxTimeLimitS = 900;
     int timeoutMs = 120000;
     long long memoryGrowthBytes = 1536LL * 1024 * 1024;
 };
@@ -33,6 +36,7 @@ struct ScriptResult {
     std::optional<Project> project;   // edit: the new project state when ok
     std::vector<TraceEntry> trace;
     std::vector<std::string> changed; // Components touched by an edit
+    double scriptSeconds = 0;         // the script itself (what the time limit covers)
     std::vector<std::string> flags;
     int line = 0;                     // script line of the failure
     std::optional<ShowRequest> show;  // [Q-8] for the user's window, when ok

@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <chrono>
 #include <sstream>
 
 // Resources in a static library must be registered explicitly.
@@ -184,9 +185,13 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
     return reply;
 }
 
-ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEntry& entry) {
+ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEntry& entry, std::optional<double> timeLimitS) {
     Revision start = revisions_.current();
-    ScriptResult r = runScript(source, edit, *start.project, &revisions_, limits_);
+    Limits limits = limits_;
+    if (timeLimitS) limits.timeoutMs = int(*timeLimitS * 1000);
+    const auto t0 = std::chrono::steady_clock::now();
+    ScriptResult r = runScript(source, edit, *start.project, &revisions_, limits);
+    const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     entry.trace = r.trace;
     ToolReply reply;
     reply.text = r.text;
@@ -200,13 +205,30 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
         reply.text += "\nrevision #" + std::to_string(rv.id);
         reply.text += " (unsaved)";
     }
+    if (total >= 10) {   // [SCR-T1] where a long call's time went
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "\ntime: %.0f s (script %.0f s, of a limit of %d s; rebuild and checks after it %.0f s)",
+                      total, r.scriptSeconds, limits.timeoutMs / 1000, std::max(0.0, total - r.scriptSeconds));
+        reply.text += buf;
+    }
     return reply;
 }
 
 ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry) {
     const auto& reg = api::Registry::instance();
-    if (tool == "query") return runScriptTool(scriptText(args), false, entry);
-    if (tool == "edit") return runScriptTool(scriptText(args), true, entry);
+    if (tool == "query" || tool == "edit") {
+        // [SCR-T1] An optional time limit for this call, in seconds.
+        std::optional<double> limit;
+        if (args.contains("time_limit")) {
+            const double v = args.value("time_limit").toDouble(-1);
+            if (!(v >= 1 && v <= Limits::kMaxTimeLimitS))
+                return {"time_limit is in seconds, from 1 to " + std::to_string(Limits::kMaxTimeLimitS) +
+                            " (default " + std::to_string(limits_.timeoutMs / 1000) + "). Nothing was run.",
+                        {}, true};
+            limit = v;
+        }
+        return runScriptTool(scriptText(args), tool == "edit", entry, limit);
+    }
     if (tool == "list_api") return {reg.list(args.value("filter").toString().toStdString()), {}, false};
     if (tool == "describe_api") {
         std::vector<std::string> names;
@@ -297,8 +319,10 @@ std::vector<Session::ToolInfo> Session::tools() {
         return resourceText(QString(":/docs/tools/%1.md").arg(name)).toStdString();
     };
     return {
-        {"query", desc("query"), schema({{"script", "string", "JavaScript: read-only functions only; `return` a value", true}}), true},
-        {"edit", desc("edit"), schema({{"script", "string", "JavaScript: one transaction; `return` a value", true}}), false},
+        {"query", desc("query"), schema({{"script", "string", "JavaScript: read-only functions only; `return` a value", true},
+                                         {"time_limit", "number", "optional: seconds the script may run (default 120, at most 900); the rebuild and checks after it are not counted", false}}), true},
+        {"edit", desc("edit"), schema({{"script", "string", "JavaScript: one transaction; `return` a value", true},
+                                       {"time_limit", "number", "optional: seconds the script may run (default 120, at most 900); the rebuild and checks after it are not counted", false}}), false},
         {"list_api", desc("list_api"), schema({{"filter", "string", "optional: part of a name, or a category", false}}), true},
         {"describe_api", desc("describe_api"), schema({{"names", "string|array", "a function name or an array of names", true}}), true},
         {"get_guide", desc("get_guide"), schema({{"topic", "string", "a topic; omit for the list of topics", false}}), true},

@@ -7,3 +7,5 @@ Reply: the returned value, then "---", "Applied.", one line per changed Componen
 Rules: required docs; finish a sketch before the feature that uses it; no patterns - add items individually in loops with specific names; redundant constraints are rejected, choose the one that removes exactly the missing DOF. Several small edits are better than one large one. After every edit, verify: DOF report, measurements, check_design, render.
 
 Vocabulary: Component (definition) vs part (body in a material layer); expose vs export; mate vs joint. When the user's words are wrong, use the right term in names and tell them.
+
+Optional `time_limit`: seconds the script may run, default 120, at most 900. It covers the script, not the rebuild and checks after it.

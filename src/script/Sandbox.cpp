@@ -441,6 +441,7 @@ std::string placementReport(const Project& before, const Project& after, const s
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
                        const Limits& limits) {
     ScriptResult res;
+    const auto started = std::chrono::steady_clock::now();
     QJSEngine engine;   // no extensions installed [SBX-1]
     CallContext ctx;
     ctx.engine = &engine;
@@ -473,14 +474,18 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         result = engine.evaluate("(function(){" + QString::fromStdString(source) + "\n})()", "script", 1, &exceptionTrace);
         watchdogReason = dog.reason();
     }
+    res.scriptSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     res.trace = ctx.trace;
 
     if (!watchdogReason.empty()) {
         res.kind = watchdogReason;
         res.text = watchdogReason == "timeout"
                        ? "SCRIPT ABORTED, nothing applied.\nThe script exceeded the time limit of " +
-                             std::to_string(limits.timeoutMs / 1000) + " s and was stopped. Split the work into "
-                                                                       "several smaller scripts (guide \"scripts\")."
+                             std::to_string(limits.timeoutMs / 1000) +
+                             " s and was stopped (the limit covers the script itself; the rebuild and checks "
+                             "after it are not counted). Split the work into several smaller scripts, or pass "
+                             "time_limit (seconds, up to " + std::to_string(Limits::kMaxTimeLimitS) +
+                             ") to the query or edit tool (guide \"scripts\")."
                        : "SCRIPT ABORTED, nothing applied.\nThe script used too much memory and was stopped "
                          "(guide \"scripts\").";
         return res;

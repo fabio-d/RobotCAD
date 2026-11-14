@@ -14,7 +14,10 @@ Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
   final validation.
 - Scripts are deterministic and stateless: no clock, randomness, files, network or input; nothing survives between
   calls. The answer to "how do I do X again" is the documentation.
-- Time limit 120 s and a memory limit; a script that exceeds them is stopped and nothing changes.
+- Time limit 120 s and a memory limit; a script that exceeds them is stopped and nothing changes. The limit covers
+  the script itself: the rebuild and checks that follow an edit are not counted. For a call that needs longer
+  (a heavy query on a big assembly), pass `time_limit` in seconds (up to 900) to the query or edit tool, next to
+  `script`. Calls that take 10 s or more say where the time went (script, rebuild and checks).
 - Images are returned only when attached: attach(render_sketch(...), "label"). At most 8 per call.
 - Return summaries, not whole reports; replies over 60000 characters are cut. Pick fields in the script:
   `list_anchors(C, {names: ["tip_point"]})`, `get_mechanism(C, {brief: true})`, `list_poses(C).map(p => p.name)`.

@@ -498,6 +498,23 @@ private slots:
         QVERIFY2(!txt(r).contains("\"inside\": true"), qPrintable(txt(r)));   // the bore goes through the taller block
     }
 
+    void timeLimitPerCall() {
+        // [SCR-T1] time_limit (seconds) on query and edit; out of range refused; the message says what it covers.
+        Session ses(Project::newProject(""), {});
+        QJsonObject slow{{"script", "let x = 0; for (let i = 0; i < 5e9; ++i) x += i % 7; return x;"}, {"time_limit", 1}};
+        auto r = ses.call("query", slow);
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("time limit of 1 s") && txt(r).contains("not counted") && txt(r).contains("time_limit"),
+                 qPrintable(txt(r)));
+        r = ses.call("query", QJsonObject{{"script", "return 1;"}, {"time_limit", 5000}});
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("from 1 to 900"), qPrintable(txt(r)));
+        // A call of 10 s or more says where its time went.
+        r = ses.call("query", QJsonObject{{"script", "let x = 0; for (let i = 0; i < 8e8; ++i) x += i % 7; return x;"}, {"time_limit", 60}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY2(txt(r).contains("time: ") && txt(r).contains("of a limit of 60 s"), qPrintable(txt(r)));
+    }
+
     void jointRangeCanBeChanged() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(

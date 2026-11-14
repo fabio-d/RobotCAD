@@ -18,6 +18,7 @@
 #include <QThreadPool>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <mutex>
 #include <set>
 
@@ -94,7 +95,8 @@ signals:
 
 private:
     ToolReply dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry);
-    ToolReply runScriptTool(const std::string& source, bool edit, MonitorEntry& entry);
+    ToolReply runScriptTool(const std::string& source, bool edit, MonitorEntry& entry,
+                            std::optional<double> timeLimitS = std::nullopt);
 
     RevisionStack revisions_;
     std::vector<Problem> loadProblems_;
