@@ -1002,7 +1002,7 @@ void MainWindow::refreshOutline() {
         auto* it = new QTreeWidgetItem({q(name), detail});
         it->setIcon(0, kindIcon(kind));
         it->setToolTip(0, q(name + (doc.empty() ? "" : "\n" + doc)));
-        it->setToolTip(1, it->toolTip(0));
+        it->setToolTip(1, detail);   // the Detail column is often cut: hovering shows all of it
         it->setData(0, Qt::UserRole + 1, q(kind));
         if (!id.empty()) it->setData(0, Qt::UserRole, q(id));   // also for hover highlighting
         if (!id.empty() && kind != "instance") {
@@ -1130,6 +1130,7 @@ void MainWindow::refreshOutline() {
     auto* root = new QTreeWidgetItem({q(signature(t->component, *c, true)), q(c->isTemplate() ? "template Component" : "Component")});
     root->setIcon(0, icons::component(c->isTemplate()));
     root->setToolTip(0, q(t->component + "\n" + c->doc));
+    root->setToolTip(1, root->text(1));
     root->setData(0, Qt::UserRole, "root");
     root->setData(0, Qt::UserRole + 1, "instance");
     root->setFlags(root->flags() & ~Qt::ItemIsUserCheckable);   // the Component itself is always shown
