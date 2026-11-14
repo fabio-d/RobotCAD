@@ -462,6 +462,42 @@ private slots:
         QVERIFY(!later.result().isError);
     }
 
+    void stepNodesReuseEarlierSteps() {
+        // [BLD-C8] An edit that adds a step at the end restores the earlier steps; one that changes an
+        // early step reuses nothing after it, and the result follows the change (verify mode, which the
+        // tests run in, also rebuilds every restored node from scratch and compares).
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"walls\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "declare_layer(\"Main\", \"bore\", \"construction\", {role: \"operand\"}, \"Bore volume\");\n"
+            "declare_dimension(\"Main\", \"height\", \"mm\", 10, \"Block height\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"bore_outline\", {radius: 5}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: \"height\", layer: \"walls\"}));\n"
+            "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], extent: \"through\", layer: \"bore\"}));\n"
+            "add_modifier(\"Main\", \"bore_hole\", \"cut\", \"bore\", [\"walls\"], \"The hole\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto stats = geom::buildCacheStats();
+        // A step added at the end: the three before it come from a node.
+        r = ses.call("edit", s(
+            "create_sketch(\"Main\", \"top\", \"translate(origin.xy, 0mm, 0mm, height)\");\n"
+            "add_sketch_entity(\"Main\", \"top\", circle(\"boss_outline\", {radius: 3, centre: [12, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"boss\", {sketch: \"top\", profile: [\"boss_outline\"], distance: 4, layer: \"walls\"}));"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY2(geom::buildCacheStats().stepHits > stats.stepHits, "no step node was restored for an added last step");
+        r = ses.call("query", s("return get_bounding_box(\"Main\").size[2];"));
+        QVERIFY2(txt(r).contains("14"), qPrintable(txt(r)));
+        // An early step changes (the block's height): the later steps follow it.
+        r = ses.call("edit", s("set_start_value(\"Main\", \"height\", 20);"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("return get_bounding_box(\"Main\").size[2];"));
+        QVERIFY2(txt(r).contains("24"), qPrintable(txt(r)));
+        r = ses.call("query", s("return measure(\"Main\", \"translate(origin, 0mm, 0mm, 15mm)\", {layer: \"walls\"});"));
+        QVERIFY2(!txt(r).contains("\"inside\": true"), qPrintable(txt(r)));   // the bore goes through the taller block
+    }
+
     void jointRangeCanBeChanged() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(

@@ -106,6 +106,7 @@ BuildResult build(const Project& project, eval::ComponentSystem& cs, const Build
 
 struct BuildCacheStats {
     uint64_t hits = 0, misses = 0, evictions = 0;
+    uint64_t stepHits = 0, stepStores = 0;   // [BLD-C8] step nodes restored and stored
     size_t entries = 0, bytes = 0;
 };
 BuildCacheStats buildCacheStats();

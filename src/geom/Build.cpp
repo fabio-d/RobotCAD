@@ -23,6 +23,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -173,14 +174,22 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
 
 Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLabels* labels) {
     Mesh m;
-    BRepMesh_IncrementalMesh mesher(shape, opt.linearDeflection, false, opt.angularDeflection, true);
+    // A topology copy (curves and surfaces shared), meshed: the mesh then depends only on the shape and
+    // the tolerance. The mesher keeps a triangulation already on a face when it is fine enough, and
+    // cached shapes are shared: meshing them in place made the mesh depend on what was meshed before
+    // (and wrote into shapes other threads may read).
+    BRepBuilderAPI_Copy copier(shape, false, false);
+    const TopoDS_Shape meshed = copier.Shape();
+    BRepMesh_IncrementalMesh mesher(meshed, opt.linearDeflection, false, opt.angularDeflection, true);
     int explored = 0;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopoDS_Face& face = TopoDS::Face(ex.Current());
         ++explored;   // without labels, faces are numbered as explored (the view measures by face)
         const int faceIndex = labels ? labels->faces.FindIndex(face) : explored;
+        const TopoDS_Shape copied = copier.ModifiedShape(face);
+        if (copied.IsNull() || copied.ShapeType() != TopAbs_FACE) continue;
         TopLoc_Location loc;
-        Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+        Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(TopoDS::Face(copied), loc);
         if (tri.IsNull()) continue;
         if (!tri->HasNormals()) tri->ComputeNormals();
         gp_Trsf tr = loc.Transformation();
@@ -981,6 +990,22 @@ struct BuildKey {
 };
 using KeyMemo = std::map<const eval::ComponentSystem*, BuildKey>;
 BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo);
+// [BLD-C8] Step nodes: the state after each feature or modifier, keyed by what the steps read.
+struct StepRef {
+    int step;
+    const Feature* feature;
+    const Modifier* modifier;
+};
+using SketchGeometry = std::map<std::string, std::vector<eval::EntityGeometry>>;
+std::optional<BuildKey> nodeZeroKey(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo);
+std::optional<BuildKey> stepNodeKey(const BuildKey& prev, const Project& project, eval::ComponentSystem& cs,
+                                    eval::AnchorEvaluator& anchors, const SketchGeometry& geometry, const StepRef& st);
+std::optional<BuildResult> nodeLookup(const BuildKey& key);
+void nodeStore(const BuildKey& key, const BuildResult& state, std::set<const void*>& stored, const eval::ComponentSystem& cs);
+bool& noStepNodes();   // set while verify mode rebuilds from scratch
+bool stepNodesOn();
+bool verifyMode();
+std::string fingerprint(const BuildResult& r);
 } // namespace
 
 static BuildResult buildUncached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
@@ -1004,10 +1029,15 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
 
     // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
     // different instances never fuse unless a layer of this Component merges them.
+    // Children are built without meshes: every part is meshed once, where it finally sits, at the top
+    // of the build. Meshing a child in its own frame and moving the mesh gave other triangles than
+    // meshing the placed part, so the mesh depended on the path (a cache hit or not).
+    BuildOptions childOpt = opt;
+    childOpt.tessellate = false;
     for (auto& name : cs.childNames()) {
         eval::ComponentSystem* child = cs.child(name);
         const Instance* decl = comp.instance(name);
-        BuildResult sub = buildCached(project, *child, opt, memo);
+        BuildResult sub = buildCached(project, *child, childOpt, memo);
         for (auto p : sub.problems) {
             p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
             p.component = qn;
@@ -1625,16 +1655,42 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     };
 
     // [BLD-1] Features and modifiers, in their declared order (step).
-    struct Step {
-        int step;
-        const Feature* feature;
-        const Modifier* modifier;
-    };
-    std::vector<Step> steps;
+    std::vector<StepRef> steps;
     for (auto& f : comp.features) steps.push_back({f.step, &f, nullptr});
     for (auto& m : comp.modifiers) steps.push_back({m.step, nullptr, &m});
-    std::stable_sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) { return a.step < b.step; });
-    for (const Step& st : steps) {
+    std::stable_sort(steps.begin(), steps.end(), [](const StepRef& a, const StepRef& b) { return a.step < b.step; });
+    // [BLD-C8] Restore the latest cached step node and run only the steps after it. Only builds
+    // without meshes (an edit's validation); a node is stored only while the state has no errors.
+    auto hasError = [&] {
+        return std::any_of(res.problems.begin(), res.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; });
+    };
+    const bool useNodes = !opt.tessellate && stepNodesOn() && !noStepNodes() && !hasError();
+    std::vector<std::optional<BuildKey>> nodeKeys(steps.size());
+    std::set<const void*> storedShapes;
+    size_t firstStep = 0;
+    bool restored = false;
+    if (useNodes) {
+        std::optional<BuildKey> k = nodeZeroKey(project, cs, opt, memo);
+        for (size_t i = 0; i < steps.size(); ++i) {
+            if (k) k = stepNodeKey(*k, project, cs, anchors, geometry, steps[i]);
+            nodeKeys[i] = k;
+        }
+        for (size_t i = steps.size(); i-- > 0;)
+            if (nodeKeys[i])
+                if (auto snap = nodeLookup(*nodeKeys[i])) {
+                    res = std::move(*snap);
+                    for (auto& b : res.bodies) storedShapes.insert(b.shape.get());
+                    firstStep = i + 1;
+                    restored = true;
+                    break;
+                }
+    }
+    auto storeNode = [&](size_t i) {
+        if (useNodes && nodeKeys[i] && !hasError()) nodeStore(*nodeKeys[i], res, storedShapes, cs);
+    };
+    for (size_t si = firstStep; si < steps.size(); ++si) {
+        if (si > firstStep) storeNode(si - 1);   // the state after the previous step
+        const StepRef& st = steps[si];
         if (st.modifier) {
             applyModifiers(project, cs, res, &st.modifier->name);
             continue;
@@ -2159,6 +2215,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                                false, {f.name}));
         }
     }
+    if (steps.size() > firstStep) storeNode(steps.size() - 1);
 
     // At the top of the build, a through operand nothing used is sized from all the
     // other bodies, so that it can be shown.
@@ -2187,6 +2244,22 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     if (opt.tessellate)
         for (auto& b : res.bodies)
             if (b.shape && b.mesh.empty()) b.mesh = tessellateBody(b, opt);
+    if (restored && verifyMode()) {
+        // [BLD-C4, BLD-C8] A restored node must give exactly what building every step gives.
+        noStepNodes() = true;
+        BuildResult fresh = buildUncached(project, cs, opt, memo);
+        noStepNodes() = false;
+        BuildResult restoredCopy = res;
+        if (!opt.tessellate)   // meshes nobody asked for (children cached with meshes since): harmless
+            for (auto* r2 : {&restoredCopy, &fresh})
+                for (auto& b2 : r2->bodies) b2.mesh = {};
+        const std::string a = fingerprint(restoredCopy), b = fingerprint(fresh);
+        if (a != b) {
+            std::fprintf(stderr, "step node mismatch for %s (restored after step %zu of %zu)\n--- restored\n%s--- fresh\n%s",
+                         qn.c_str(), firstStep, steps.size(), a.c_str(), b.c_str());
+            std::abort();
+        }
+    }
     return res;
 }
 
@@ -2279,7 +2352,7 @@ CacheMode cacheMode() {
     return mode;
 }
 
-constexpr size_t kMaxEntries = 256;
+constexpr size_t kMaxEntries = 2048;   // Component results and step nodes [BLD-C8]
 constexpr size_t kMaxBytes = size_t(512) << 20;
 
 struct CacheEntry {
@@ -2384,6 +2457,248 @@ std::string fingerprint(const BuildResult& r) {
         out += "\n";
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// [BLD-C8] Step nodes.
+// ---------------------------------------------------------------------------
+bool& noStepNodes() {
+    thread_local bool v = false;
+    return v;
+}
+bool stepNodesOn() { return cacheMode() != CacheMode::Off; }
+bool verifyMode() { return cacheMode() == CacheMode::Verify; }
+
+// Step nodes kept per Component and parameters: a Component has a few dozen steps; the latest
+// version's chain and some of the previous one fit.
+constexpr size_t kStepNodesPerLineage = 96;
+
+void hashPlacement(Hasher& h, const eval::Placement& p) {
+    h.str(p.type);
+    for (const Eigen::Vector3d* v : {&p.origin, &p.x, &p.y, &p.z})
+        for (int i = 0; i < 3; ++i) h.num((*v)[i]);
+    h.str(p.surface);
+    h.num(p.radius);
+    h.num(p.mirrored ? 1 : 0);
+}
+
+BuildKey lineageOf(const eval::ComponentSystem& cs, const char* tag) {
+    Hasher h;
+    h.str(tag);
+    h.str(cs.component().qualifiedName);
+    h.num(cs.parent() ? 0 : 1);
+    for (auto& [n, v] : cs.params().numbers) { h.str(n); h.num(v); }
+    for (auto& [n, v] : cs.params().enums) { h.str(n); h.str(v); }
+    for (auto& [n, set] : cs.params().sets) { h.str(n); for (auto& v : set) h.str(v); }
+    return BuildKey{h.a, h.b};
+}
+
+// Node 0: the state before the Component's own steps (children placed, layer merges applied).
+std::optional<BuildKey> nodeZeroKey(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
+    try {
+        Hasher h;
+        h.str("rc-step-node-0");
+        const Component& comp = cs.component();
+        h.key(lineageOf(cs, "lineage"));
+        h.num(opt.linearDeflection);
+        h.num(opt.overrideTolerance ? 1 : 0);
+        h.num(opt.angularDeflection);
+        h.num(opt.tessellate ? 1 : 0);
+        for (auto& [qn, m] : project.materials) { h.str(qn); h.str(m ? m->colour : std::string()); }
+        for (auto& name : cs.childNames()) {
+            eval::ComponentSystem* child = cs.child(name);
+            h.str(name);
+            if (!child) continue;
+            h.key(keyOf(project, *child, opt, memo));
+            Eigen::Matrix3d R;
+            Eigen::Vector3d t;
+            cs.childTransform(name, R, t);
+            for (int i = 0; i < 9; ++i) h.num(R.data()[i]);
+            for (int i = 0; i < 3; ++i) h.num(t[i]);
+            const Eigen::Matrix3d M = cs.mirrorMatrix(name);
+            for (int i = 0; i < 9; ++i) h.num(M.data()[i]);
+            const Instance* decl = cs.instanceDecl(name);
+            h.num(decl && decl->reference ? 1 : 0);
+        }
+        for (auto& l : comp.layers) {
+            if (l.merge.empty()) continue;
+            h.str(l.name);
+            h.str(l.kind);
+            h.str(l.material);
+            h.str(l.role);
+            h.str(l.requires_);
+            h.num(eval::requiresHolds(l.requires_, comp, cs.params()) ? 1 : 0);
+            for (auto& m : l.merge) h.str(m);
+        }
+        return BuildKey{h.a, h.b};
+    } catch (...) {
+        return std::nullopt;   // cannot be keyed: this build uses no nodes
+    }
+}
+
+// Node i: node i-1 and exactly what step i reads, as evaluated.
+std::optional<BuildKey> stepNodeKey(const BuildKey& prev, const Project& project, eval::ComponentSystem& cs,
+                                    eval::AnchorEvaluator& anchors, const SketchGeometry& geometry, const StepRef& st) {
+    try {
+        Hasher h;
+        h.str("rc-step-node");
+        h.key(prev);
+        const Component& comp = cs.component();
+        auto holds = [&](const std::string& cond) { return eval::requiresHolds(cond, comp, cs.params()); };
+        auto layerDef = [&](const std::string& n) {
+            h.str("L" + n);
+            const Layer* l = comp.layer(n);
+            if (!l) { h.str("-"); return; }
+            h.str(l->kind);
+            h.str(l->material);
+            h.str(l->role);
+            h.str(l->requires_);
+            const Material* m = project.material(l->material);
+            h.str(m ? m->colour : std::string());
+            for (auto& x : l->merge) h.str(x);
+        };
+        auto list = [&](const std::vector<std::string>& v) { h.num(double(v.size())); for (auto& x : v) h.str(x); };
+        if (st.modifier) {
+            const Modifier& m = *st.modifier;
+            h.str("M");
+            h.str(m.name);
+            h.str(m.op);
+            h.str(m.operand);
+            list(m.targets);
+            h.str(m.requires_);
+            const bool on = holds(m.requires_);
+            h.num(on ? 1 : 0);
+            if (on) {
+                // Own layers; a child's exposed layer ("inst.layer") is covered by the child's key in node 0.
+                for (const std::string* path : {&m.operand}) layerDef(*path);
+                for (auto& t : m.targets) layerDef(t);
+            }
+            return BuildKey{h.a, h.b};
+        }
+        const Feature& f = *st.feature;
+        h.str("F");
+        for (const std::string* x : {&f.type, &f.name, &f.sketch, &f.distance, &f.extent, &f.layer, &f.axis, &f.angle,
+                                     &f.taper, &f.hinge, &f.radius, &f.pathSketch, &f.requires_})
+            h.str(*x);
+        list(f.profile);
+        list(f.faces);
+        list(f.edges);
+        list(f.path);
+        h.num(f.symmetric ? 1 : 0);
+        h.num(f.reverse ? 1 : 0);
+        h.num(f.ruled ? 1 : 0);
+        h.num(double(f.sections.size()));
+        for (auto& sec : f.sections) { h.str(sec.sketch); h.str(sec.profile); h.str(sec.point); }
+        const bool on = holds(f.requires_);
+        h.num(on ? 1 : 0);
+        if (!on) return BuildKey{h.a, h.b};
+        layerDef(f.layer);
+        auto sketchIn = [&](const std::string& name) {
+            if (name.empty()) return;
+            h.str("S" + name);
+            if (auto it = geometry.find(name); it != geometry.end())
+                for (auto& e : it->second) {
+                    h.str(e.name);
+                    h.num(double(int(e.kind)));
+                    h.num(e.construction ? 1 : 0);
+                    h.num(double(e.v.size()));
+                    for (double x : e.v) h.num(x);
+                    h.num(double(e.polyline.size()));
+                    for (double x : e.polyline) h.num(x);
+                }
+            else
+                h.str("(no geometry)");
+            try {
+                hashPlacement(h, anchors.sketchPlane(name));
+            } catch (const Rejection& r) {
+                h.str("error " + r.problem.message);
+            }
+        };
+        sketchIn(f.sketch);
+        sketchIn(f.pathSketch);
+        for (auto& sec : f.sections) sketchIn(sec.sketch);
+        auto anchorIn = [&](const std::string& name) {
+            if (name.empty()) return;
+            h.str("A" + name);
+            const Anchor* a = comp.anchor(name);
+            if (a && (a->type == "faces" || a->type == "edges")) return;   // a query: matched on the state, defs below
+            try {
+                hashPlacement(h, anchors.evaluate(name, "step node"));
+            } catch (const Rejection& r) {
+                h.str("error " + r.problem.message);
+            }
+        };
+        anchorIn(f.axis);
+        anchorIn(f.hinge);
+        for (auto& sec : f.sections) anchorIn(sec.point);
+        if (f.type == "fillet" || f.type == "chamfer" || f.type == "bevel")
+            for (auto& a : comp.anchors)   // query definitions (one may name another)
+                if (a.type == "faces" || a.type == "edges") {
+                    h.str(a.name);
+                    h.str(a.type);
+                    h.str(a.definition);
+                    h.str(a.requires_);
+                }
+        auto scalar = [&](const std::string& text, expr::Dim dim) {
+            if (text.empty()) return;
+            try {
+                h.num(cs.evaluateScalar(text, dim, "step node"));
+            } catch (const Rejection& r) {
+                h.str("error " + r.problem.message);
+            }
+        };
+        scalar(f.distance, expr::kLength);
+        scalar(f.radius, expr::kLength);
+        scalar(f.angle, expr::kAngle);
+        scalar(f.taper, expr::kAngle);
+        return BuildKey{h.a, h.b};
+    } catch (...) {
+        return std::nullopt;   // this step and those after it are not cached
+    }
+}
+
+std::optional<BuildResult> nodeLookup(const BuildKey& key) {
+    Cache& c = cache();
+    std::lock_guard lock(c.mutex);
+    auto it = c.entries.find(key);
+    if (it == c.entries.end()) return std::nullopt;
+    it->second.lastUse = ++c.tick;
+    ++c.stats.stepHits;
+    return it->second.result;   // shapes shared
+}
+
+void nodeStore(const BuildKey& key, const BuildResult& state, std::set<const void*>& stored, const eval::ComponentSystem& cs) {
+    // What this node adds: the shapes not already in an earlier node of this build.
+    size_t bytes = 1024;
+    for (auto& b : state.bodies) {
+        bytes += 1024;
+        if (b.shape && stored.insert(b.shape.get()).second) bytes += shapeBytes(*b.shape);
+    }
+    const BuildKey lineage = lineageOf(cs, "step-lineage");
+    Cache& c = cache();
+    std::lock_guard lock(c.mutex);
+    if (c.entries.count(key) || bytes > kMaxBytes / 4) return;
+    c.entries[key] = CacheEntry{state, bytes, ++c.tick, lineage};
+    c.bytes += bytes;
+    ++c.stats.stepStores;
+    for (;;) {   // the oldest nodes of this Component beyond the limit go first
+        std::vector<std::map<BuildKey, CacheEntry>::iterator> same;
+        for (auto it = c.entries.begin(); it != c.entries.end(); ++it)
+            if (it->second.lineage == lineage) same.push_back(it);
+        if (same.size() <= kStepNodesPerLineage) break;
+        auto oldest = *std::min_element(same.begin(), same.end(), [](auto& x, auto& y) { return x->second.lastUse < y->second.lastUse; });
+        c.bytes -= oldest->second.bytes;
+        c.entries.erase(oldest);
+        ++c.stats.evictions;
+    }
+    while (c.entries.size() > kMaxEntries || c.bytes > kMaxBytes) {   // least recently used goes first
+        auto oldest = c.entries.begin();
+        for (auto it = c.entries.begin(); it != c.entries.end(); ++it)
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        c.bytes -= oldest->second.bytes;
+        c.entries.erase(oldest);
+        ++c.stats.evictions;
+    }
 }
 
 BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo) {
