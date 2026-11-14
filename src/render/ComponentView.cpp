@@ -122,6 +122,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         }
         vb.colour = QColor(QString::fromStdString(b.colour));
         if (b.reference || b.construction) vb.style.transparency = 0.6;   // ghosted [INS-4]
+        if (b.construction && !req.showConstruction) vb.style.hidden = true;   // unless named in items
         // Later (more specific) items win: apply in order of key length.
         std::vector<std::pair<std::string, const ItemStyle*>> hits;
         for (auto& [item, style] : req.items)

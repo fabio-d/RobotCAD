@@ -722,9 +722,10 @@ void registerInstanceFunctions(Registry& r) {
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
                      "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
-                     "poses?: (string | object)[], blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean } }",
+                     "poses?: (string | object)[], construction?: boolean, blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean } }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
-                     "orientation, e.g. bottom keeps X to the right); several give one tiled image", true}},
+                     "orientation, e.g. bottom keeps X to the right); several give one tiled image; construction: true "
+                     "shows construction layers (hidden by default; naming one in items shows it too)", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
            .description = "Draws the Component with its instances [RV-*]. Several cameras in one call are tiled into "
@@ -809,6 +810,7 @@ void registerInstanceFunctions(Registry& r) {
                    }
                }
                req.anchors = stringListField(ctx, o, "anchors");
+               req.showConstruction = boolField(o, "construction");
                QJSValue rulers = o.property("rulers");
                if (isArrayLike(rulers)) {
                    int n = rulers.property("length").toInt();

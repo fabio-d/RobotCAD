@@ -12,6 +12,7 @@
 #include "expr/Ast.h"
 #include "expr/Units.h"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -95,6 +96,7 @@ using std::acos; using std::atan; using std::atan2; using std::abs;
 inline double powi(double a, int n) { return std::pow(a, n); }
 inline double min(double a, double b) { return a < b ? a : b; }
 inline double max(double a, double b) { return a > b ? a : b; }
+inline double compareTolerance(double a, double b) { return 1e-6 * std::max({1.0, std::fabs(a), std::fabs(b)}); }
 } // namespace detail
 
 template <class T>
@@ -140,15 +142,17 @@ Value<T> evaluate(const NodePtr& n, const EvalContext<T>& ctx) {
             return scalar(powi(a.v[0], ie));
         }
         case BinOp::Lt: return boolean(ctx.toDouble(a.v[0]) < ctx.toDouble(b.v[0]));
-        case BinOp::Le: return boolean(ctx.toDouble(a.v[0]) <= ctx.toDouble(b.v[0]));
+        // [CHK-1] Solved values carry the solver's tiny error, so ==, !=, <= and >= compare within a
+        // tolerance (1e-6 of the larger value, at least 1e-6 mm or rad): 45deg == 0.78539816339 holds.
+        case BinOp::Le: return boolean(ctx.toDouble(a.v[0]) <= ctx.toDouble(b.v[0]) + compareTolerance(ctx.toDouble(a.v[0]), ctx.toDouble(b.v[0])));
         case BinOp::Gt: return boolean(ctx.toDouble(a.v[0]) > ctx.toDouble(b.v[0]));
-        case BinOp::Ge: return boolean(ctx.toDouble(a.v[0]) >= ctx.toDouble(b.v[0]));
+        case BinOp::Ge: return boolean(ctx.toDouble(a.v[0]) >= ctx.toDouble(b.v[0]) - compareTolerance(ctx.toDouble(a.v[0]), ctx.toDouble(b.v[0])));
         case BinOp::Eq:
             if (a.kind == ValueKind::Bool) return boolean(a.b == b.b);
-            return boolean(ctx.toDouble(a.v[0]) == ctx.toDouble(b.v[0]));
+            return boolean(std::fabs(ctx.toDouble(a.v[0]) - ctx.toDouble(b.v[0])) <= compareTolerance(ctx.toDouble(a.v[0]), ctx.toDouble(b.v[0])));
         case BinOp::Ne:
             if (a.kind == ValueKind::Bool) return boolean(a.b != b.b);
-            return boolean(ctx.toDouble(a.v[0]) != ctx.toDouble(b.v[0]));
+            return boolean(std::fabs(ctx.toDouble(a.v[0]) - ctx.toDouble(b.v[0])) > compareTolerance(ctx.toDouble(a.v[0]), ctx.toDouble(b.v[0])));
         default: break;
         }
         break;

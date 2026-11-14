@@ -173,13 +173,66 @@ private slots:
         QCOMPARE(txt(r), QString("2"));
     }
 
-    void catchingARejectionDoesNotContinue() {
+    void catchingARejection() {
+        // A rejected call changes nothing and throws a catchable Error with the problem's code; the reply says so.
         Session ses(Project::newProject(""), {});
-        auto r = ses.call("edit", s("try { create_component(\"Main\", \"duplicate\"); } catch (e) {}\n"
-                                    "declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));
+        auto r = ses.call("edit", s("var code = '';\n"
+                                    "try { create_component(\"Main\", \"duplicate\"); } catch (e) { code = e.code; }\n"
+                                    "declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\nreturn code;"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY2(txt(r).contains("caught at line 2") && txt(r).contains("already exists"), qPrintable(txt(r)));
+        QVERIFY(ses.revisions().current().project->component("Main")->dimension("a"));
+        QCOMPARE(int(ses.revisions().all().size()), 2);
+        // Not caught: the script is aborted as before.
+        r = ses.call("edit", s("declare_dimension(\"Main\", \"b\", \"mm\", 1, \"B\");\n"
+                               "create_component(\"Main\", \"duplicate\");"));
         QVERIFY(r.isError);
-        QVERIFY2(txt(r).contains("line 1") && txt(r).contains("already exists"), qPrintable(txt(r)));
-        QCOMPARE(int(ses.revisions().all().size()), 1);
+        QVERIFY2(txt(r).contains("line 2") && txt(r).contains("nothing applied"), qPrintable(txt(r)));
+        QVERIFY(!ses.revisions().current().project->component("Main")->dimension("b"));
+        // Caught, then the script fails on its own: the rejection is not reported as the cause.
+        r = ses.call("edit", s("try { create_component(\"Main\", \"x\"); } catch (e) {}\nthrow \"mine\";"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("mine"), qPrintable(txt(r)));
+    }
+
+    void removeMembersInAnyOrder() {
+        // [SCR-4] References are checked at the end of the script, not at each removal.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\n"
+                                    "declare_dimension(\"Main\", \"b\", \"mm\", 2, \"B\");\n"
+                                    "add_constraint(\"Main\", equation(\"b = 2 * a\"), {name: \"twice\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");\n"
+                               "remove_member(\"Main\", \"constraint\", \"twice\");\n"
+                               "remove_member(\"Main\", \"dimension\", \"b\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY(!ses.revisions().current().project->component("Main")->dimension("a"));
+        ses.call("undo", {});
+        // Something still refers to the removed member when the script ends: named, nothing applied.
+        r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("still referred to by") && txt(r).contains("twice") &&
+                     txt(r).contains("at the end of the script"), qPrintable(txt(r)));
+        QVERIFY(ses.revisions().current().project->component("Main")->dimension("a"));
+    }
+
+    void jointRangeCanBeChanged() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+            "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot\");\n"
+            "expose_anchor(\"Arm\", \"pivot_frame\");\n"
+            "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"Arm\"});\n"
+            "declare_anchor(\"Main\", \"hinge_frame\", \"frame\", \"origin\", \"Hinge\");\n"
+            "add_joint(\"Main\", \"hinge\", \"revolute\", \"hinge_frame\", \"arm.pivot_frame\", {range: [-90, 90], doc: \"Swing\"});\n"
+            "define_pose(\"Main\", \"up\", {hinge: 80}, \"Up\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit", s("return set_joint_range(\"Main\", \"hinge\", {range: [-45, 120]}).ranges.hinge;"));
+        QVERIFY2(!r.isError && txt(r).contains("-45") && txt(r).contains("120"), qPrintable(txt(r)));
+        // A pose left outside the new range: named when the script ends, nothing applied.
+        r = ses.call("edit", s("set_joint_range(\"Main\", \"hinge\", {range: [-45, 60]});"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("outside its range"), qPrintable(txt(r)));
     }
 
     void javascriptErrorsHaveLines() {

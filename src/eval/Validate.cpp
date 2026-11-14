@@ -237,7 +237,7 @@ std::vector<Problem> evaluateChecks(ComponentSystem& cs) {
             std::string measured;
             if (st.ok() && st.statement->lhs->kind == expr::NodeKind::Binary && st.statement->lhs->args.size() == 2) {
                 std::ostringstream o;
-                o.precision(6);
+                o.precision(12);   // enough digits to show a difference that rounds away at 6
                 try {
                     auto a = cs.evaluateCheck(expr::toText(st.statement->lhs->args[0]));
                     auto b = cs.evaluateCheck(expr::toText(st.statement->lhs->args[1]));

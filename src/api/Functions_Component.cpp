@@ -19,6 +19,8 @@ namespace {
 std::string displayUnitFor(const eval::ComponentSystem& cs, const solver::Unknown& u) {
     if (u.role == solver::UnknownRole::Dimension)
         if (auto d = cs.component().dimension(u.path)) return d->unit;
+    if (u.role == solver::UnknownRole::Placement && u.path.size() > 3 && u.path.compare(u.path.size() - 3, 2, ".q") == 0)
+        return "";   // a unit quaternion component
     return u.angle ? "deg" : "mm";
 }
 
@@ -826,11 +828,12 @@ void registerComponentFunctions(Registry& r) {
            .category = "exposure",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "\"dimension\" | \"anchor\" | \"layer\" | \"joint\"", "kind of exposure", false},
-                    {"public_name", "string", "the name it is exposed as", false}},
-           .returns = "{ ok: true }",
+                    {"kind", "\"dimension\" | \"anchor\" | \"layer\" | \"joint\"", "kind of exposure; may be left out when only one exposure has that public name", false},
+                    {"public_name", "string", "the name it is exposed as", true}},
+           .returns = "{ ok: true, kind: string }",
            .summary = "Remove an exposure",
-           .description = "Makes a member private again (under that public name).",
+           .description = "Makes a member private again (under that public name). unexpose(C, \"radius\") works when "
+                          "only one kind is exposed as `radius`; otherwise name the kind: unexpose(C, \"anchor\", \"radius\").",
            .reply = "{ ok: true }.",
            .errors = {"no such exposure"},
            .guides = {"anchors"},
@@ -838,14 +841,32 @@ void registerComponentFunctions(Registry& r) {
            .example = "unexpose(\"Main\", \"dimension\", \"radius\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
-               std::string kind = argString(ctx, a, 1, "kind");
-               std::string as = argString(ctx, a, 2, "public_name");
+               std::string kind, as;
+               if (a.size() < 3 || a[2].isUndefined()) {
+                   as = argString(ctx, a, 1, "public_name");   // unexpose(C, name): the kind follows from the name
+               } else {
+                   kind = argString(ctx, a, 1, "kind");
+                   as = argString(ctx, a, 2, "public_name");
+               }
                Component& c = ctx.editComponent(comp);
+               if (kind.empty()) {
+                   std::vector<std::string> kinds;
+                   for (auto& e : c.exposures)
+                       if (e.as == as) kinds.push_back(e.kind);
+                   if (kinds.size() > 1) {
+                       std::string list;
+                       for (auto& k : kinds) list += (list.empty() ? "" : ", ") + k;
+                       throw reject("ambiguous_exposure", "unexpose: " + q(comp) + " exposes several things as " + q(as) + " (" + list + ")",
+                                    "name the kind: unexpose(\"" + comp + "\", \"" + kinds[0] + "\", \"" + as + "\")", "anchors");
+                   }
+                   if (kinds.size() == 1) kind = kinds[0];
+                   else kind = "member";
+               }
                auto it = std::find_if(c.exposures.begin(), c.exposures.end(), [&](auto& e) { return e.kind == kind && e.as == as; });
                if (it == c.exposures.end())
                    throw reject("unknown_member", "unexpose: " + q(comp) + " does not expose a " + kind + " as " + q(as), {}, "anchors");
                c.exposures.erase(it);
-               return reply(ctx, {{"ok", true}});
+               return reply(ctx, {{"ok", true}, {"kind", QString::fromStdString(kind)}});
            }});
 
     r.add({.name = "remove_member",
@@ -855,13 +876,14 @@ void registerComponentFunctions(Registry& r) {
                     {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint or pose", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
-           .summary = "Remove a member (refused while anything refers to it)",
+           .summary = "Remove a member (refused if anything still refers to it when the script ends)",
            .description = "Removes one member. Anything that is referenced must exist [REF-1], so removal is refused "
-                          "while other members refer to it; the reply names them. Remove or change those first, in "
-                          "the same script if you like: a script is validated as a whole at its end. Removing a "
+                          "while other members refer to it. The references are checked when the script ends, so "
+                          "several members can be removed in one script in any order; anything still referring to "
+                          "a removed member then is named. Removing a "
                           "sketch removes its entities and constraints.",
            .reply = "{ ok: true }.",
-           .errors = {"unknown member", "still referenced (the referrers are named)"},
+           .errors = {"unknown member", "still referenced at the end of the script (the referrers are named)"},
            .guides = {"constraints", "scripts"},
            .setup = "declare_dimension(\"Main\", \"spare\", \"mm\", 1, \"Unused\");",
            .example = "remove_member(\"Main\", \"dimension\", \"spare\");",
@@ -877,13 +899,28 @@ void registerComponentFunctions(Registry& r) {
                    sketch = name.substr(0, dot);
                    name = name.substr(dot + 1);
                }
-               auto refs = referrers(c, kind, name, sketch);
-               if (!refs.empty()) {
-                   std::string list;
-                   for (auto& r2 : refs) list += (list.empty() ? "" : ", ") + r2;
-                   throw reject("still_referenced",
-                                "remove_member: " + kind + " " + q(name) + " is still referred to by " + list,
-                                "remove or change those first (in the same script if needed)", "constraints", refs);
+               // [SCR-4] References are checked when the script ends, so members can be removed in any order:
+               // what still refers to this one then must have been removed or changed too.
+               if (!referrers(c, kind, name, sketch).empty()) {
+                   std::string call = "remove_member(" + q(comp) + ", " + q(kind) + ", " +
+                                      q(sketch.empty() ? name : sketch + "." + name) + ")";
+                   ctx.endChecks.push_back([comp, kind, name, sketch, call](const Project& p) -> std::optional<Problem> {
+                       const Component* cc = p.component(comp);
+                       if (!cc) return std::nullopt;   // the Component itself went
+                       auto refs = referrers(*cc, kind, name, sketch);
+                       if (refs.empty()) return std::nullopt;
+                       std::string list;
+                       for (auto& r2 : refs) list += (list.empty() ? "" : ", ") + r2;
+                       Problem pr;
+                       pr.code = "still_referenced";
+                       pr.component = comp;
+                       pr.message = call + ": " + kind + " " + q(name) + " is still referred to by " + list +
+                                    " at the end of the script";
+                       pr.hint = "remove or change those too, in the same script (any order)";
+                       pr.guide = "scripts";
+                       pr.members = refs;
+                       return pr;
+                   });
                }
                auto eraseNamed = [&](auto& v) {
                    auto it = std::find_if(v.begin(), v.end(), [&](auto& m) { return m.name == name; });

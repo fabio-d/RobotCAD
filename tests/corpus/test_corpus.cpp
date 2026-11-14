@@ -671,12 +671,12 @@ private slots:
         QVERIFY2(txt(r).contains("L0 (fixed to origin): base/plate pan_servo/body/case") &&
                      txt(r).contains("L1: pan_bracket/bracket pan_servo/horn/horn tilt_servo/body/case") &&
                      txt(r).contains("L2: cradle/cradle cradle/field_of_view tilt_servo/horn/horn") &&
-                     txt(r).contains("pan_servo.shaft (as pan) revolute, motor, L0-L1, axis +Z"),
+                     txt(r).contains("pan (pan_servo.shaft) revolute, motor, L0-L1, axis +Z"),
                  r.text.c_str());
         QVERIFY2(txt(r).contains("pantilt::PanTiltHead: design DOF 0, joint DOF 2"), r.text.c_str());
         const char* H = "\"pantilt::PanTiltHead\"";
         r = run(ses, "query", QString("var m = get_mechanism(%1); return [m.links.length, m.joints.length, m.mechanism_dof, m.drivers.join(\",\")].join(\" \");").arg(H));
-        QCOMPARE(txt(r), QString("3 2 2 pan_servo.shaft,tilt_servo.shaft"));
+        QCOMPARE(txt(r), QString("3 2 2 pan,tilt"));
         // [JX-2] The remap: tilt 0 is shaft 90; list_poses reports by exposed name.
         r = run(ses, "query", QString("return JSON.stringify(list_poses(%1).map(p => [p.name, p.values]));").arg(H));
         QCOMPARE(txt(r), QString("[[\"home\",{\"pan\":0,\"tilt\":0}],[\"look_left_up\",{\"pan\":60,\"tilt\":40}],"

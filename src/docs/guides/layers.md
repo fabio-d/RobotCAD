@@ -56,7 +56,8 @@ touch are still two parts. To make one body, the parent declares a layer that co
   remains does not change.
 - Operand and targets are own layers, or instances' exposed layers (`servo.screw_clearance`, `plate.solid`); a layer
   deep in a child must be exposed up to this level.
-- The operand is usually a construction layer and stays as it is (still usable, and shown ghosted).
+- The operand is usually a construction layer and stays as it is (still usable; render_view shows it with
+  `construction: true`).
 - Problems are named: a cut that misses its target (warning), a cut that leaves nothing, a sliver thinner than 0.01 mm,
   a kernel failure (classified as a likely design error or a kernel limitation).
 

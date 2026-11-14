@@ -11,6 +11,7 @@
 #include <QJSEngine>
 #include <QJSValue>
 #include <QVariant>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -49,7 +50,11 @@ struct CallContext {
     std::vector<Image> attached;            // returned to the caller [REP-6]
     std::vector<std::string> flags;         // notices for the change report
     std::string currentFunction;
-    std::optional<Problem> failure;         // the rejection that stopped the script
+    std::optional<Problem> failure;         // the last rejection (cleared when the script catches it)
+    bool fatal = false;                     // an internal error: not catchable
+    // [SCR-4] Checks that need the script's final state (e.g. remove_member's references), run before
+    // the full validation; each returns a problem when the final state is still wrong.
+    std::vector<std::function<std::optional<Problem>(const Project&)>> endChecks;
     std::optional<eval::Proposal> proposal; // the proposal that stopped the script
     std::vector<Image> proposalImages;
     int failureLine = 0;

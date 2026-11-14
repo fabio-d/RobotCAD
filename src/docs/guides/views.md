@@ -44,7 +44,8 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
   colour, its edges as thick lines drawn on top (also where hidden), and a letter at each match (one letter when
   there are many). The reply's `highlights` table gives, per letter, the query and the labels it found. Labels are
   never all drawn in the image: use list_labels for the full list.
-- Reference instances and construction layers are ghosted.
+- Reference instances are ghosted. Construction layers (operands, keep-outs) are hidden; `construction: true` shows
+  them ghosted, and naming one in `items` shows it in that style.
 - The image reaches you only through `attach(view, "label")`.
 - EXPERIMENTAL, blueprints: the user can place an image (a technical drawing) behind a Component in one standard
   view, to be traced. list_blueprints gives each one's view, size in mm, mm per pixel and corners in the Component's

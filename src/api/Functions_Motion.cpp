@@ -382,6 +382,94 @@ void registerMotionFunctions(Registry& r) {
                                   {"mechanism", QString::fromStdString(mech.summary())}});
            }});
 
+    r.add({.name = "set_joint_range",
+           .category = "motion",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name of the Component that declares the joint", false},
+                    {"joint", "string", "the joint's own name, e.g. \"lift\"", false},
+                    {"options", "{ range?: [number, number] | { [variable]: [number, number] }, unbounded?: boolean | string[] }",
+                     "the new range in degrees (angles) or mm (slides), as in add_joint; variables not named keep theirs", false}},
+           .returns = "{ ok: true, ranges: { [variable]: [lo, hi] | \"unbounded\" } }",
+           .summary = "Change the range of a joint",
+           .description = "Changes a joint's range without removing it, so its poses and exposures stay. A pose or an "
+                          "exposed range outside the new range is reported when the script ends: change it in the "
+                          "same script. For a joint with several variables, name them: {range: {x: [0, 50]}}.",
+           .reply = "{ ok: true, ranges: the joint's ranges after the change, in degrees or mm }.",
+           .errors = {"unknown joint", "lo not below hi", "a variable the joint does not have"},
+           .guides = {"joints"},
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+                    "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot of the arm, Z is the axis\");\n"
+                    "expose_anchor(\"Arm\", \"pivot_frame\");\n"
+                    "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The swinging arm\"});\n"
+                    "declare_anchor(\"Main\", \"hinge_frame\", \"frame\", \"origin\", \"Hinge on the base, Z is the axis\");\n"
+                    "add_joint(\"Main\", \"hinge\", \"revolute\", \"hinge_frame\", \"arm.pivot_frame\", {range: [-90, 90], doc: \"Arm swing\"});",
+           .example = "return set_joint_range(\"Main\", \"hinge\", {range: [-45, 120]});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "joint");
+               QJSValue opts = argObject(ctx, a, 2, "options", false);
+               Component& c = ctx.editComponent(comp);
+               auto it = std::find_if(c.joints.begin(), c.joints.end(), [&](const Joint& j) { return j.name == name; });
+               if (it == c.joints.end()) {
+                   std::vector<std::string> names;
+                   for (auto& j : c.joints) names.push_back(j.name);
+                   auto sug = expr::suggestNames(name, names);
+                   throw reject("unknown_member", ctx.currentFunction + ": " + q(comp) + " has no joint " + q(name) +
+                                                      (sug.empty() ? std::string() : "; did you mean " + q(sug[0]) + "?"),
+                                "an exposed joint is changed where it is declared (its own Component)", "joints");
+               }
+               const auto* vars = jointVariables(it->type);
+               QJSValue rv = opts.property("range");
+               std::set<std::string> unbounded;
+               QJSValue ub = opts.property("unbounded");
+               if (ub.isBool() && ub.toBool())
+                   for (auto& v : *vars) unbounded.insert(v.suffix);
+               else if (!ub.isUndefined() && !ub.isBool())
+                   for (auto& s : stringListField(ctx, opts, "unbounded")) unbounded.insert(s);
+               std::set<std::string> known;
+               for (auto& v : *vars) known.insert(v.suffix);
+               if (rv.isObject() && !isArrayLike(rv)) {
+                   auto keys = rv.toVariant().toMap().keys();
+                   for (auto& k : keys)
+                       if (!known.count(k.toStdString()))
+                           throw badArgument(ctx, "joint " + q(name) + " has no variable " + q(k.toStdString()));
+               }
+               for (auto& u : unbounded)
+                   if (!known.count(u)) throw badArgument(ctx, "joint " + q(name) + " has no variable " + q(u));
+               if (rv.isUndefined() && unbounded.empty()) throw badArgument(ctx, "give range or unbounded");
+               auto readPair = [&](const QJSValue& p, bool angle, const std::string& var) {
+                   if (!isArrayLike(p) || p.property("length").toInt() != 2)
+                       throw badArgument(ctx, "range" + (var.empty() ? std::string() : " of `" + var + "`") + " must be [lo, hi]");
+                   JointRange r;
+                   r.lo = jointValue(ctx, p.property(0), angle, "range");
+                   r.hi = jointValue(ctx, p.property(1), angle, "range");
+                   if (!(r.lo < r.hi)) throw badArgument(ctx, "a range needs lo < hi");
+                   return r;
+               };
+               if (isArrayLike(rv) && !(vars->size() == 1 && (*vars)[0].suffix.empty()))
+                   throw badArgument(ctx, "joint " + q(name) + " has several variables: write {range: {variable: [lo, hi]}}");
+               for (auto& v : *vars) {
+                   if (unbounded.count(v.suffix)) {
+                       JointRange r;
+                       r.bounded = false;
+                       it->ranges[v.suffix] = r;
+                   } else if (v.suffix.empty() && isArrayLike(rv)) {
+                       it->ranges[""] = readPair(rv, v.angle, "");
+                   } else if (rv.isObject() && !isArrayLike(rv) && !rv.property(QString::fromStdString(v.suffix)).isUndefined()) {
+                       it->ranges[v.suffix] = readPair(rv.property(QString::fromStdString(v.suffix)), v.angle, v.suffix);
+                   }
+               }
+               QVariantMap ranges;
+               for (auto& v : *vars) {
+                   const auto& r = it->ranges[v.suffix];
+                   const double f = v.angle ? 180.0 / M_PI : 1.0;
+                   QString key = QString::fromStdString(v.suffix.empty() ? name : name + "." + v.suffix);
+                   if (!r.bounded) ranges[key] = "unbounded";
+                   else ranges[key] = QVariantList{std::round(r.lo * f * 1e6) / 1e6, std::round(r.hi * f * 1e6) / 1e6};
+               }
+               return reply(ctx, {{"ok", true}, {"ranges", ranges}});
+           }});
+
     r.add({.name = "expose_joint",
            .category = "exposure",
            .readOnly = false,
@@ -574,9 +662,9 @@ void registerMotionFunctions(Registry& r) {
                           "[LNK-4]. Joints are listed with their links, range, current value and axis in this "
                           "Component's frame. Drivers are the motor joints (all joints when none is a motor) [GM-5].",
            .reply = "{ links: [{ name: \"L0\", fixed, members: instance paths (\"\" = own bodies), bodies: body paths }], "
-                    "joints: [{ name, path, exposed_as?, type, motor, links: [a, b], variables: [{ path, value, range?, "
-                    "unit }], axis: [x,y,z], origin: [x,y,z] mm, doc }], loops: [] (open chains), drivers: variable "
-                    "paths, mechanism_dof, design_dof, flags: [text], problems: [Problem], summary: one line }.",
+                    "joints: [{ name, path, exposed_as?, type, motor, links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
+                    "path: the internal instance path, value, range?, unit }], axis: [x,y,z], origin: [x,y,z] mm, doc }], "
+                    "loops: [] (open chains), drivers: variable names (as poses take them), mechanism_dof, design_dof, flags: [text], problems: [Problem], summary: one line }.",
            .errors = {"unknown Component", "unknown pose"},
            .guides = {"joints"},
            .example = "return get_mechanism(\"Main\").summary;",
@@ -601,12 +689,20 @@ void registerMotionFunctions(Registry& r) {
                }
                std::map<std::string, eval::JointRef> refs;
                for (auto& j : eval::allJoints(ctx.project, cs->component())) refs[j.path()] = j;
+               // Joints named as this Component sees them (as poses and check_motion take them), not by the
+               // internal instance path; the path stays in `path`.
+               auto seenAs = [&](const std::string& path) {
+                   if (auto o = eval::outerJointName(ctx.project, cs->component(), path)) return o->first;
+                   return path;
+               };
+               for (auto& d : mech.drivers) d = seenAs(d);
                QVariantList joints;
                for (auto& mj : mech.joints) {
                    QVariantList vars;
                    for (size_t i = 0; i < mj.variables.size(); ++i) {
                        auto& ref = refs[mj.variables[i]];
-                       QVariantMap v{{"path", QString::fromStdString(mj.variables[i])},
+                       QVariantMap v{{"name", QString::fromStdString(seenAs(mj.variables[i]))},
+                                     {"path", QString::fromStdString(mj.variables[i])},
                                      {"value", std::round(shown(ref, mj.values[i]) * 1e6) / 1e6},
                                      {"unit", ref.angle ? "deg" : "mm"}};
                        if (ref.bounded) v["range"] = QVariantList{shown(ref, ref.lo), shown(ref, ref.hi)};
@@ -642,7 +738,9 @@ void registerMotionFunctions(Registry& r) {
                    text += "\n";
                }
                for (auto& mj : mech.joints) {
-                   text += mj.path + (mj.exposedAs.empty() ? "" : " (as " + mj.exposedAs + ")") + " " + mj.joint->decl.type +
+                   std::string seen;
+                   for (auto& v : mj.variables) seen += (seen.empty() ? "" : ", ") + seenAs(v);
+                   text += seen + (seen != mj.path ? " (" + mj.path + ")" : "") + " " + mj.joint->decl.type +
                            (mj.joint->decl.motor ? ", motor" : "") + ", " +
                            (mj.link[0] >= 0 ? mech.links[size_t(mj.link[0])].name : "?") + "-" +
                            (mj.link[1] >= 0 ? mech.links[size_t(mj.link[1])].name : "?") + ", axis " + describeAxis(mj.axis) + "\n";
@@ -1184,8 +1282,18 @@ void registerMotionFunctions(Registry& r) {
                        if (n < 1) throw badArgument(ctx, "grid." + key + " is the number of samples over its range (1 = held at home)");
                        std::vector<double> vs;
                        if (n == 1) vs.push_back((home.at(ref.path()) - ref.offset) / ref.scale);   // held at its home value
-                       else
+                       else {
                            for (int i = 0; i < n; ++i) vs.push_back(ref.lo + (ref.hi - ref.lo) * i / (n - 1));
+                           // [CM-4] Home itself is always sampled, so the effective range starts from home and
+                           // not from the grid value nearest to it (which may be in a collision).
+                           const double h = (home.at(ref.path()) - ref.offset) / ref.scale;
+                           const double eps = 1e-9 * std::max(1.0, ref.hi - ref.lo);
+                           if (h > ref.lo - eps && h < ref.hi + eps &&
+                               std::none_of(vs.begin(), vs.end(), [&](double v) { return std::fabs(v - h) <= eps; })) {
+                               vs.push_back(h);
+                               std::sort(vs.begin(), vs.end());
+                           }
+                       }
                        keys.push_back(key);
                        refs[key] = ref;
                        axes.push_back(vs);
@@ -1449,7 +1557,7 @@ void registerMotionFunctions(Registry& r) {
                        for (size_t i = 0; i < vs.size(); ++i)
                            if (std::fabs(vs[i].first - homeV) < std::fabs(vs[hi].first - homeV)) hi = i;
                        if (vs.empty() || !vs[hi].second) {
-                           eff[QString::fromStdString(key)] = "blocked near home";
+                           eff[QString::fromStdString(key)] = "blocked at home";
                            continue;
                        }
                        size_t lo = hi, up = hi;

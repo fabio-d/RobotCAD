@@ -8,6 +8,10 @@ Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
   a member and everything that refers to it together.
 - Errors report the script line, the function and the reason, with a hint and a guide.
 - A proposal (several solutions) aborts the script; rerun with the choice written in (guide "ambiguity").
+- A rejected call changes nothing and throws an Error you can catch: `try { ... } catch (e) { e.code, e.hint }`. The
+  script then goes on from the state before that call, and the reply lists what was caught. Use it to try several
+  poses or values in one script. Not catchable: proposals, internal errors, the time and memory limits, and the
+  final validation.
 - Scripts are deterministic and stateless: no clock, randomness, files, network or input; nothing survives between
   calls. The answer to "how do I do X again" is the documentation.
 - Time limit 120 s and a memory limit; a script that exceeds them is stopped and nothing changes.

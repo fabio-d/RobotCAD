@@ -170,6 +170,18 @@ private slots:
         QCOMPARE(evaluate(parse("mod(7, 3)").statement->lhs, ctx).v[0], 1.0);
         QCOMPARE(evaluate(parse("a > 2 ? 1 : 0").statement->lhs, ctx).v[0], 1.0);
         QCOMPARE(evaluate(parse("2^10").statement->lhs, ctx).v[0], 1024.0);
+        // [CHK-1] Comparisons allow the solver's tiny error: a solved 45 degrees is 45deg.
+        ctx.lookup = [](const std::string& n) -> std::optional<Value<double>> {
+            Value<double> v;
+            if (n == "ang") { v.v[0] = std::numbers::pi / 4 + 3e-11; return v; }
+            if (n == "a") { v.v[0] = 3; return v; }
+            return std::nullopt;
+        };
+        QVERIFY(evaluate(parse("ang == 45deg").statement->lhs, ctx).b);
+        QVERIFY(!evaluate(parse("ang != 45deg").statement->lhs, ctx).b);
+        QVERIFY(evaluate(parse("ang <= 45deg").statement->lhs, ctx).b);
+        QVERIFY(!evaluate(parse("ang == 45.01deg").statement->lhs, ctx).b);
+        QVERIFY(!evaluate(parse("a == 3.001mm").statement->lhs, ctx).b);
     }
 
     void autodiffGradients() {

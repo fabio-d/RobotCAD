@@ -85,6 +85,14 @@ std::string oneLine(const QJSValue& v) {
 }
 } // namespace
 
+// The script caught a rejection with try/catch and carried on: the reply says so.
+void noteCaught(CallContext& ctx) {
+    ctx.flags.push_back("caught" + (ctx.failureLine ? " at line " + std::to_string(ctx.failureLine) : std::string()) +
+                        ": " + ctx.failure->message);
+    ctx.failure.reset();
+    ctx.failureLine = 0;
+}
+
 class Host : public QObject {
     Q_OBJECT
 public:
@@ -96,11 +104,12 @@ public:
             ctx->engine->throwError(QJSValue::ReferenceError, name + " is not defined");
             return {};
         }
-        if (ctx->failure || ctx->proposal) {
-            // The script already failed; a try/catch must not let it continue [SCR-6].
+        if (ctx->proposal || ctx->fatal) {
+            // A proposal or an internal error stops the script; a try/catch must not let it continue [SCR-6].
             ctx->engine->throwError(QJSValue::GenericError, "the script was already stopped");
             return {};
         }
+        if (ctx->failure) noteCaught(*ctx);   // the script caught the previous rejection and went on
         std::vector<QJSValue> a;
         int n = args.property("length").toInt();
         for (int i = 0; i < n; ++i) a.push_back(args.property(quint32(i)));
@@ -115,6 +124,11 @@ public:
             }
             t.argsFull = capped(full);
         }
+        // A rejected call changes nothing, so a script that catches the rejection goes on from the state
+        // before the call.
+        std::optional<Project> before;
+        size_t endChecksBefore = ctx->endChecks.size();
+        if (!def->readOnly) before = ctx->project;
         try {
             QJSValue r = def->impl(*ctx, a);
             t.result = oneLine(r);
@@ -122,12 +136,21 @@ public:
             ctx->trace.push_back(t);
             return r;
         } catch (const Rejection& r) {
+            if (before) ctx->project = std::move(*before);
+            ctx->endChecks.resize(endChecksBefore);
             ctx->failure = r.problem;
+            ctx->failureLine = 0;
             t.failed = true;
             t.result = r.problem.message;
             t.resultFull = r.problem.text();
             ctx->trace.push_back(t);
-            ctx->engine->throwError(QJSValue::GenericError, QString::fromStdString("rejected: " + r.problem.message));
+            // Catchable: an Error with the problem's code and hint.
+            QJSValue err = ctx->engine->newErrorObject(QJSValue::GenericError,
+                                                       QString::fromStdString("rejected: " + r.problem.message));
+            err.setProperty("code", QString::fromStdString(r.problem.code));
+            err.setProperty("hint", QString::fromStdString(r.problem.hint));
+            err.setProperty("rejected", true);
+            ctx->engine->throwError(err);
         } catch (const eval::ProposalAbort& p) {
             ctx->proposal = p.proposal;
             renderPreviews(p.proposal);
@@ -141,6 +164,7 @@ public:
             pr.message = def->name + ": internal error: " + e.what();
             pr.hint = "this is a bug in RobotCAD; please report the script";
             ctx->failure = pr;
+            ctx->fatal = true;
             t.failed = true;
             t.result = pr.message;
             ctx->trace.push_back(t);
@@ -471,6 +495,13 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         res.images = ctx.proposalImages;
         return res;
     }
+    // A rejection the script caught: it ended normally, or it threw something else (its own error).
+    if (ctx.failure && !ctx.fatal) {
+        const bool threw = result.isError() || !exceptionTrace.isEmpty();
+        const bool sameRejection = result.isError() && result.property("rejected").toBool() &&
+                                   result.property("message").toString().toStdString() == "rejected: " + ctx.failure->message;
+        if (!threw || !sameRejection) noteCaught(ctx);
+    }
     if (ctx.failure) {
         res.kind = "rejected";
         res.line = ctx.failureLine;
@@ -524,6 +555,16 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     if (edit) {
         // [SCR-4] Full validation of everything the script touched.
         std::vector<Problem> errors;
+        for (auto& check : ctx.endChecks)
+            if (auto p = check(ctx.project)) errors.push_back(*p);
+        if (!errors.empty()) {
+            res.kind = "invalid";
+            std::ostringstream o;
+            o << "SCRIPT ABORTED, nothing applied.\nThe script ran to the end, but the final validation failed:\n";
+            for (auto& e : errors) o << "- " << e.text() << "\n";
+            res.text = o.str();
+            return res;
+        }
         std::vector<std::string> warnings;
         // [REF-5] Every Component that contains a touched one is re-solved and
         // re-validated too, children before parents.
@@ -548,9 +589,16 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                         if (!placed.count(qn)) { order.push_back(qn); placed.insert(qn); }
             }
         }
+        // A Component that only contains a broken one fails for the same reason: name it once instead of
+        // repeating every problem for each containing Component.
+        std::vector<std::string> alsoBroken;
         for (auto& qn : order) {
             if (!ctx.project.component(qn)) continue;
             const bool dependent = !touchedSet.count(qn);
+            if (dependent && !errors.empty()) {
+                alsoBroken.push_back(qn);
+                continue;
+            }
             auto asDependent = [&](Problem p) {
                 if (dependent) p.message = "this edit breaks " + qn + ", which contains a changed Component: " + p.message;
                 return p;
@@ -627,6 +675,11 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
             std::ostringstream o;
             o << "SCRIPT ABORTED, nothing applied.\nThe script ran to the end, but the final validation failed:\n";
             for (auto& e : errors) o << "- " << e.text() << "\n";
+            if (!alsoBroken.empty()) {
+                o << "- Not validated, because they contain a Component above:";
+                for (size_t i = 0; i < alsoBroken.size(); ++i) o << (i ? ", " : " ") << alsoBroken[i];
+                o << "\n";
+            }
             res.text = o.str();
             return res;
         }

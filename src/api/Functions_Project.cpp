@@ -216,7 +216,7 @@ void registerProjectFunctions(Registry& r) {
            .category = "project",
            .readOnly = false,
            .args = {{"target", "string", "\"project\", an element's qualified name, or a member as \"Component.member\"", false},
-                    {"notes", "string[]", "the complete new list of notes; [] removes them all", false}},
+                    {"notes", "string | string[]", "the complete new list of notes (a string is one note); [] removes them all", false}},
            .returns = "{ ok: true, notes: number }",
            .summary = "Replace all notes of the project, an element or a member",
            .description = "Rewrites the notes of a target: read them (get_component_text, get_project_notes), then pass "
@@ -229,8 +229,12 @@ void registerProjectFunctions(Registry& r) {
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string target = argString(ctx, a, 0, "target");
                QJSValue arr = a.size() > 1 ? a[1] : QJSValue();
-               if (!arr.isArray()) throw badArgument(ctx, "notes is a list of strings; [] removes them all");
                std::vector<std::string> notes;
+               if (arr.isString()) {   // one note
+                   if (!arr.toString().isEmpty()) notes.push_back(arr.toString().toStdString());
+                   arr = ctx.engine->newArray(0);
+               }
+               if (!arr.isArray()) throw badArgument(ctx, "notes is a string (one note) or a list of strings; [] removes them all");
                const int n = arr.property("length").toInt();
                for (int i = 0; i < n; ++i) {
                    QJSValue v = arr.property(quint32(i));

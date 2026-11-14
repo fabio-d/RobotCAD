@@ -126,6 +126,12 @@ std::optional<JointRef> resolveJoint(const Project& project, const Component& co
             }
         for (auto& e : comp.exposures)
             if (e.kind == "joint") names.push_back(e.as);
+        // A child instance's exposed joints are reached as "instance.joint".
+        if (!publicOnly)
+            for (auto& in : comp.instances)
+                if (const Component* cc = project.component(in.component))
+                    for (auto& e : cc->exposures)
+                        if (e.kind == "joint") names.push_back(in.name + "." + e.as);
         *why = comp.qualifiedName + " has no " + std::string(publicOnly ? "exposed " : "") + "joint " + q(key);
         bool privateOne = publicOnly && ownJoint(comp, key);
         if (privateOne) *why += " (it is private; expose it with expose_joint(\"" + comp.qualifiedName + "\", \"" + key + "\"))";

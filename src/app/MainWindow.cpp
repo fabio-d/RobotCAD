@@ -678,8 +678,6 @@ void MainWindow::refreshMotion() {
     menu->setToolTipsVisible(true);
     for (auto& n : names) {
         QAction* act = menu->addAction(q(n));
-        act->setCheckable(true);
-        act->setChecked(n == shown);
         if (auto* p = c->pose(n)) act->setToolTip(q(p->doc));
         connect(act, &QAction::triggered, this, [this, n] {
             Tab* t = currentTab();
@@ -1142,7 +1140,10 @@ void MainWindow::refreshProblems() {
             r.dofText = d.text("");
             for (auto& u : cs.system().unknowns) {
                 if (u.role == solver::UnknownRole::Aux || u.role == solver::UnknownRole::Joint) continue;
-                std::string unit = u.angle ? "deg" : "mm";
+                // Placement rotations are unit quaternions (qw, qx, qy, qz): no unit.
+                const bool quaternion = u.role == solver::UnknownRole::Placement && u.path.size() > 3 &&
+                                        u.path.compare(u.path.size() - 3, 2, ".q") == 0;
+                std::string unit = u.angle ? "deg" : quaternion ? "" : "mm";
                 double v = u.angle ? u.value * 180 / 3.14159265358979323846 : u.value;
                 if (auto dim = c->dimension(u.path)) {
                     unit = dim->unit;

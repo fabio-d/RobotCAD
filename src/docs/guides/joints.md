@@ -32,6 +32,7 @@ Types and their variables (degrees for angles, mm for slides):
 - free: x, y, z, yaw, pitch, roll: a robot not attached to the world (its base then has no design DOF).
 A one-variable joint is set by its name (`shaft`); others by joint.variable (`base.x`). Every variable needs a range
 ({range: [lo, hi]} or {range: {x: [...], y: [...]}}); wheels and propellers take {unbounded: true}. `motor` is a flag.
+set_joint_range(C, joint, {range: [lo, hi]}) changes a range later, keeping the joint's poses and exposures.
 
 ## Encapsulated mechanisms
 A Component may hide its own joint: a servo has instances `body` and `horn`, the joint `shaft` between them, and

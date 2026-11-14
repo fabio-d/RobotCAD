@@ -61,6 +61,7 @@
 #include <gp_Vec.hxx>
 
 #include <cmath>
+#include <sstream>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -106,6 +107,15 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
     try {
         switch (g.kind) {
         case EntityKind::Line: {
+            if (std::hypot(v[2] - v[0], v[3] - v[1]) < 1e-6) {
+                std::ostringstream o;
+                o.precision(6);
+                o << "zero_length:line " << "`" << g.name << "` has zero length: both ends are at (" << v[0] << ", "
+                  << v[1] << ") in the sketch";
+                err = o.str();
+                ok = false;
+                return {};
+            }
             BRepBuilderAPI_MakeEdge me(W(v[0], v[1]), W(v[2], v[3]));
             if (!me.IsDone()) break;
             return me.Edge();
@@ -153,6 +163,9 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
     }
     ok = false;
     if (err.empty()) err = "the curve is degenerate (zero length or zero radius)";
+    else if (err.rfind("zero_length:", 0) != 0 && err.find("::") != std::string::npos)
+        err = "the kernel could not make a curve from it (" + err + "): its geometry is probably degenerate, "
+              "e.g. zero length or zero radius";
     return {};
 }
 
@@ -582,6 +595,13 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
             p.members = {m.name};
             res.problems.push_back(p);
         };
+        // [BLD-1] A layer empty at this step whose own features come later in the build order: say so.
+        auto laterFeatures = [&](const std::string& layer) -> std::string {
+            std::string list;
+            for (auto& f : comp.features)
+                if (f.layer == layer && f.step > m.step) list += (list.empty() ? "`" : ", `") + f.name + "`";
+            return list;
+        };
         auto mergedAway = [&](const std::string& path) -> std::string {
             for (auto& l : comp.layers)
                 for (auto& x : l.merge)
@@ -598,10 +618,17 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
         for (size_t i = 0; i < res.bodies.size(); ++i)
             if (bodyIn(res.bodies[i], *opWhere)) operandBodies.push_back(i);
         if (operandBodies.empty()) {
-            std::string into = mergedAway(m.operand);
-            problem("empty_operand", into.empty() ? "the operand layer has no bodies"
-                                                  : "`" + m.operand + "` was merged into layer `" + into + "`; use that",
-                    "check that the operand's features build geometry");
+            std::string into = mergedAway(m.operand), later = laterFeatures(m.operand);
+            if (!into.empty())
+                problem("empty_operand", "`" + m.operand + "` was merged into layer `" + into + "`; use that",
+                        "check that the operand's features build geometry");
+            else if (!later.empty())
+                problem("empty_operand", "the operand layer has no bodies yet at this step: its features " + later +
+                                             " come after the modifier in the build order (a feature added later goes "
+                                             "after the modifiers already there)",
+                        "add those features with {before: \"" + m.name + "\"}, or remove the modifier and add it again "
+                        "after them");
+            else problem("empty_operand", "the operand layer has no bodies", "check that the operand's features build geometry");
             continue;
         }
         for (auto& tpath : m.targets) {
@@ -618,10 +645,17 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
             for (size_t i = 0; i < res.bodies.size(); ++i)
                 if (bodyIn(res.bodies[i], *tWhere) && res.bodies[i].shape) targets.push_back(i);
             if (targets.empty()) {
-                std::string into = mergedAway(tpath);
-                problem("empty_target", into.empty() ? "the target `" + tpath + "` has no bodies"
-                                                     : "`" + tpath + "` was merged into layer `" + into + "`; target that layer",
-                        "check the target's features");
+                std::string into = mergedAway(tpath), later = laterFeatures(tpath);
+                if (!into.empty())
+                    problem("empty_target", "`" + tpath + "` was merged into layer `" + into + "`; target that layer",
+                            "check the target's features");
+                else if (!later.empty())
+                    problem("empty_target", "the target `" + tpath + "` has no bodies yet at this step: its features " +
+                                                later + " come after the modifier in the build order (a feature added "
+                                                "later goes after the modifiers already there)",
+                            "add those features with {before: \"" + m.name + "\"}, or remove the modifier and add it "
+                            "again after them");
+                else problem("empty_target", "the target `" + tpath + "` has no bodies", "check the target's features");
                 continue;
             }
             // The operand, with through operands sized from these targets.
@@ -1284,6 +1318,19 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             std::string err;
             TopoDS_Edge e = makeEdge(*g, plane, ok, err);
             if (!ok) {
+                if (err.rfind("zero_length:", 0) == 0) {
+                    Problem p;
+                    p.code = "geometry_invalid";
+                    p.component = qn;
+                    p.message = fname + ": " + err.substr(12);
+                    p.hint = "two of the profile's points coincide: remove that entity, or keep its ends apart. A point "
+                             "placed on another entity's end is already that end: join the existing ends with "
+                             "coincident instead of adding a segment between them";
+                    p.guide = "sketches";
+                    p.members = {f.name, g->name};
+                    fail(p);
+                    return false;
+                }
                 fail(kernelProblem(qn, fname + ": edge from " + q(g->name), err, true, {f.name, g->name}));
                 return false;
             }
@@ -1780,7 +1827,8 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     std::string err;
                     TopoDS_Edge e = makeEdge(*curves[i], pathPlane, ok, err);
                     if (!ok) {
-                        fail(kernelProblem(qn, fname + ": path curve " + q(curves[i]->name), err, true, {f.name}));
+                        fail(kernelProblem(qn, fname + ": path curve " + q(curves[i]->name),
+                                           err.rfind("zero_length:", 0) == 0 ? err.substr(12) : err, true, {f.name}));
                         bad = true;
                         break;
                     }
