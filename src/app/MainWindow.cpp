@@ -15,7 +15,6 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QJsonObject>
-#include <QInputDialog>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QComboBox>
@@ -232,6 +231,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
     auto* fitAct = view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
+    fitAction_ = fitAct;
     fitAct->setToolTip("Frame the whole Component (F); a row's context menu has Find in 3D view for one item");
     // [UI-V9] Standard views; the one shown is checked (none after orbiting).
     auto* viewGroup = new QActionGroup(this);
@@ -311,6 +311,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         } else {
             t->view->endScreenshot();
         }
+        refreshScreenshotState();
     });
     screenshotAction_->setCheckable(true);
     screenshotAction_->setToolTip("Screenshot (P): freeze the view, draw on it, Ctrl+C or Return copies it; Esc leaves");
@@ -420,32 +421,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
             m.addAction("Open", this, [this, qn, kind] { openElement(qn, kind); });
             m.addAction("Add to favourites", this, [this, qn, kind] { addFavourite(qn, kind); });
         }
-        // [PRJ-9] Folders: run as an edit from the UI (a revision, in the monitor, undoable) [UI-X5].
-        const QString parent = kind == "folder" ? qn : QString();
-        if (!m.isEmpty()) m.addSeparator();
-        m.addAction(style()->standardIcon(QStyle::SP_FileDialogNewFolder),
-                    parent.isEmpty() ? "New folder..." : "New folder in " + parent + "...", this, [this, parent] {
-            bool ok = false;
-            QString name = QInputDialog::getText(this, "New folder", "Folder name (letters, digits, _):", QLineEdit::Normal, "", &ok);
-            if (!ok || name.trimmed().isEmpty()) return;
-            QString full = parent.isEmpty() ? name.trimmed() : parent + "::" + name.trimmed();
-            runUiEdit("create_folder(" + jsString(full) + ");", "New folder");
-        });
-        if (kind == "folder") {
-            m.addAction("Rename folder...", this, [this, qn] {
-                bool ok = false;
-                QString name = QInputDialog::getText(this, "Rename folder",
-                                                     "New full name (elements inside are renamed and every reference rewritten):",
-                                                     QLineEdit::Normal, qn, &ok);
-                if (!ok || name.trimmed().isEmpty() || name.trimmed() == qn) return;
-                runUiEdit("return rename_folder(" + jsString(qn) + ", " + jsString(name.trimmed()) + ").renamed;", "Rename folder");
-            });
-            bool empty = it->childCount() == 0;
-            QAction* rm = m.addAction(empty ? "Remove folder" : "Remove folder (only when empty)", this, [this, qn] {
-                runUiEdit("remove_folder(" + jsString(qn) + ");", "Remove folder");
-            });
-            rm->setEnabled(empty);
-        }
         m.exec(tree_->viewport()->mapToGlobal(p));
     });
     // [UI-S1] Clicking a row selects what it stands for in the view.
@@ -544,9 +519,7 @@ void MainWindow::openComponent(const QString& qn) {
     tab->view->setOrtho(ortho_);
     tab->view->setBlueprints(script::blueprints(tab->component));
     connect(tab->view, &View3D::viewChanged, this, &MainWindow::refreshViewButtons);
-    connect(tab->view, &View3D::screenshotEnded, this, [this] {
-        if (screenshotAction_) screenshotAction_->setChecked(false);
-    });
+    connect(tab->view, &View3D::screenshotEnded, this, &MainWindow::refreshScreenshotState);
     connect(tab->view, &View3D::screenshotCopied, this, [this] {
         statusBar()->showMessage("Screenshot copied to the clipboard", 4000);
     });
@@ -615,26 +588,27 @@ void MainWindow::refreshFavourites() {
     }
 }
 
-// A JavaScript string literal.
-QString MainWindow::jsString(const QString& s) {
-    QString o = "\"";
-    for (QChar c : s) {
-        if (c == '"' || c == '\\') o += '\\';
-        o += c;
+// [UI-SH1] While the current tab shows a screenshot, the actions that would change the view behind
+// it are off (only Esc or the Screenshot button leave).
+void MainWindow::refreshScreenshotState() {
+    Tab* t = currentTab();
+    const bool shot = t && t->view->screenshotting();
+    if (screenshotAction_) {
+        QSignalBlocker block(screenshotAction_);
+        screenshotAction_->setChecked(shot);
     }
-    return o + "\"";
-}
-
-// [UI-X5] A project change made from the UI (folders): an edit like any other, labelled "ui".
-void MainWindow::runUiEdit(const QString& script, const QString& what) {
-    auto* watcher = new QFutureWatcher<script::ToolReply>(this);
-    connect(watcher, &QFutureWatcher<script::ToolReply>::finished, this, [this, watcher, what] {
-        auto r = watcher->result();
-        watcher->deleteLater();
-        if (r.isError) QMessageBox::warning(this, what, q(r.text));
-        else statusBar()->showMessage(what + ": done", 5000);
-    });
-    watcher->setFuture(session_->submit("edit", QJsonObject{{"script", script}}, "ui"));
+    std::vector<QAction*> view = {selectAction_, measureAction_, xrayAction_, orthoAction_, fitAction_};
+    for (auto& [n, a] : viewActions_) view.push_back(a);
+    for (QAction* a : view)
+        if (a) a->setEnabled(!shot);
+    if (backAction_ && homeAction_) {
+        if (shot) {
+            backAction_->setEnabled(false);
+            homeAction_->setEnabled(false);
+        } else if (t) {
+            applyContext(*t);   // sets Back and Home as the entered instance allows
+        }
+    }
 }
 
 void MainWindow::setBusy(bool on) {
@@ -737,8 +711,7 @@ void MainWindow::onRevisionChanged() {
 }
 
 void MainWindow::onTabChanged() {
-    for (auto& t : tabList_)   // [UI-SH1] navigating away ends a screenshot
-        if (t.get() != currentTab()) t->view->endScreenshot();
+    refreshScreenshotState();   // [UI-SH1] each tab keeps its own screenshot
     if (Tab* t = currentTab()) applyContext(*t);
     else {
         backAction_->setEnabled(false);

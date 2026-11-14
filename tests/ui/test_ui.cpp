@@ -153,11 +153,20 @@ private slots:
         QImage after = v.screenshotImage();
         const qreal dpr = after.devicePixelRatio();
         QCOMPARE(after.pixelColor(QPoint(100, 250) * dpr).red() > 180 && after.pixelColor(QPoint(100, 250) * dpr).green() < 80, true);
+        // Ctrl+Z takes the stroke back (and stays in the mode); Ctrl+Shift+Z brings it again.
+        QTest::keyClick(&v, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(v.screenshotting());
+        QVERIFY(v.screenshotImage().pixelColor(QPoint(100, 250) * dpr) != after.pixelColor(QPoint(100, 250) * dpr));
+        QTest::keyClick(&v, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(v.screenshotImage().pixelColor(QPoint(100, 250) * dpr), after.pixelColor(QPoint(100, 250) * dpr));
         // Smaller window: the picture keeps its size and only the visible middle is copied.
         v.resize(200, 300);
         QCOMPARE(v.screenshotImage().size() / v.screenshotImage().devicePixelRatio(), QSize(200, 300));
         QVERIFY(v.screenshotting());   // resizing does not end it
-        v.setStandardView("top");
+        v.setStandardView("top");     // nor does anything else but Esc (or the tool bar)
+        QTest::keyClick(&v, Qt::Key_1);
+        QVERIFY(v.screenshotting());
+        QTest::keyClick(&v, Qt::Key_Escape);
         QVERIFY(!v.screenshotting());
         QCOMPARE(ended.count(), 1);
     }

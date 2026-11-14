@@ -142,7 +142,6 @@ View3D::~View3D() {
 }
 
 void View3D::setScene(Scene scene, bool keepCamera) {
-    endScreenshot();   // the design changed: the picture is out of date
     scene_ = std::move(scene);
     dirty_ = true;
     // Picked items hold indices into the scene: keep only those still pointing at the same thing.
@@ -176,13 +175,11 @@ bool View3D::isHidden(const std::string& id) const {
 }
 
 void View3D::setHiddenKinds(const std::set<std::string>& kinds) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     hiddenKinds_ = kinds;
     update();
 }
 
 void View3D::setHidden(const std::set<std::string>& ids) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     hidden_ = ids;
     update();
 }
@@ -195,7 +192,6 @@ void View3D::setHighlighted(const std::set<std::string>& ids) {
 // [UI-S3] Find in 3D view: frame what an outline row stands for (the id itself, or everything under it:
 // "instance:a" covers "instance:a/b", "layer:x" covers "layer:x#2"); "" frames everything (Fit all).
 bool View3D::fitTo(const std::string& id) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     auto covers = [&](const std::string& x) {
         if (id.empty() || x == id) return true;
         return x.size() > id.size() && x.compare(0, id.size(), id) == 0 && (x[id.size()] == '/' || x[id.size()] == '#');
@@ -266,7 +262,6 @@ const float kHalfFov = 17.5f;   // degrees: half the vertical field of view (per
 
 // Standard views look at the scene from one side, Z up (top and bottom: Y up, as on a drawing).
 void View3D::setStandardView(const QString& name) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     const QVector3D X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1);
     if (name == "front") rot_ = cameraFrom(X, Z, -Y);
     else if (name == "back") rot_ = cameraFrom(-X, Z, Y);
@@ -282,7 +277,6 @@ void View3D::setStandardView(const QString& name) {
 
 // Yaw about Z from the front view, pitch above the XY plane.
 void View3D::setViewAngles(float yaw, float pitch) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     float y = qDegreesToRadians(yaw), p = qDegreesToRadians(std::clamp(pitch, -89.9f, 89.9f));
     QVector3D back(std::sin(y) * std::cos(p), -std::cos(y) * std::cos(p), std::sin(p));
     QVector3D right = QVector3D::crossProduct(QVector3D(0, 0, 1), back).normalized();
@@ -358,7 +352,6 @@ void View3D::drawBlueprints(const QMatrix4x4& mvp) {
 }
 
 void View3D::setOrtho(bool on) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     ortho_ = on;
     emit viewChanged();
     update();
@@ -426,7 +419,6 @@ void View3D::blendOver() { glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_AL
 void View3D::resizeGL(int, int) {}
 
 void View3D::setXRay(bool on) {
-    if (xray_ != on) endScreenshot();
     xray_ = on;
     update();
 }
@@ -941,7 +933,6 @@ void View3D::clearMeasure() {
 }
 
 void View3D::setMode(Mode m) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     if (mode_ == m) return;
     mode_ = m;
     hoverCands_.clear();
@@ -952,7 +943,6 @@ void View3D::setMode(Mode m) {
 }
 
 void View3D::setContext(const std::string& instancePath) {
-    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     context_ = instancePath;
     hoverCands_.clear();
     hoverId_.clear();
@@ -1332,11 +1322,11 @@ void View3D::mousePressEvent(QMouseEvent* e) {
         if (e->button() == Qt::LeftButton) {
             drawing_ = true;
             lastInk_ = e->pos();
+            inkUndo_.push_back(ink_.copy());   // a stroke (or an erase) is one step
+            inkRedo_.clear();
         } else if (e->button() == Qt::RightButton) {
             screenshotMenu(e->pos());
-        } else {
-            endScreenshot();   // middle button: navigation
-        }
+        }   // [UI-SH1] other buttons do nothing: only Esc (or the tool bar) ends a screenshot
         return;
     }
     lastPos_ = e->pos();
@@ -1424,11 +1414,11 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
 void View3D::keyPressEvent(QKeyEvent* e) {
     if (shot_) {
         if (e->matches(QKeySequence::Copy) || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) copyScreenshot();
-        else if (e->key() == Qt::Key_Escape) endScreenshot();
-        else if (e->key() != Qt::Key_Control && e->key() != Qt::Key_Shift && e->key() != Qt::Key_Alt) {
-            endScreenshot();   // any other key (view keys, modes): leave, and let it act
-            QOpenGLWidget::keyPressEvent(e);
-        }
+        else if (e->matches(QKeySequence::Undo)) undoStroke();
+        else if (e->matches(QKeySequence::Redo) ||
+                 (e->key() == Qt::Key_Z && e->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)))
+            redoStroke();
+        else if (e->key() == Qt::Key_Escape) endScreenshot();   // the only key that leaves
         return;
     }
     if (e->key() == Qt::Key_Escape && mode_ == Mode::Measure) clearMeasure();
@@ -1455,10 +1445,7 @@ void View3D::keyReleaseEvent(QKeyEvent* e) {
 
 // Zoom toward the cursor: the point under it (at the target's depth) stays put.
 void View3D::wheelEvent(QWheelEvent* e) {
-    if (shot_) {
-        endScreenshot();
-        return;
-    }
+    if (shot_) return;   // the picture is frozen: no zoom
     float f = std::pow(0.999f, float(e->angleDelta().y()));
     float nd = std::clamp(distance_ * f, 0.1f, 1e6f);
     f = nd / distance_;
@@ -1516,6 +1503,8 @@ void View3D::startScreenshot() {
     ink_ = QImage(shotImage_.size(), QImage::Format_ARGB32_Premultiplied);
     ink_.setDevicePixelRatio(shotImage_.devicePixelRatio());
     ink_.fill(Qt::transparent);
+    inkUndo_.clear();
+    inkRedo_.clear();
     shot_ = true;
     drawing_ = false;
     setCursor(pencilCursor());
@@ -1529,6 +1518,8 @@ void View3D::endScreenshot() {
     drawing_ = false;
     shotImage_ = QImage();
     ink_ = QImage();
+    inkUndo_.clear();
+    inkRedo_.clear();
     setCursor(mode_ == Mode::Measure ? Qt::CrossCursor : Qt::ArrowCursor);
     emit screenshotEnded();
     update();
@@ -1553,6 +1544,24 @@ QImage View3D::screenshotImage() const {
     QImage cut = out.copy(QRect(QPointF(visible.topLeft()) .toPoint() * dpr, visible.size() * dpr));
     cut.setDevicePixelRatio(dpr);
     return cut;
+}
+
+bool View3D::undoStroke() {
+    if (!shot_ || inkUndo_.empty()) return false;
+    inkRedo_.push_back(ink_);
+    ink_ = inkUndo_.back();
+    inkUndo_.pop_back();
+    update();
+    return true;
+}
+
+bool View3D::redoStroke() {
+    if (!shot_ || inkRedo_.empty()) return false;
+    inkUndo_.push_back(ink_);
+    ink_ = inkRedo_.back();
+    inkRedo_.pop_back();
+    update();
+    return true;
 }
 
 void View3D::copyScreenshot() {
@@ -1586,7 +1595,8 @@ void View3D::drawScreenshot() {
     p.drawImage(o, ink_);
     // The help box, as in measure mode.
     QString help = "Screenshot: the view is frozen. Draw on it with the mouse (right click: colour or eraser), then "
-                   "press Ctrl+C or Return to copy what you see to the clipboard. Esc, or moving the view, leaves.";
+                   "press Ctrl+C or Return to copy what you see to the clipboard. Ctrl+Z undoes a stroke, Ctrl+Shift+Z redoes it. "
+                   "Esc leaves.";
     QRectF box = p.boundingRect(QRectF(10, 10, width() - 20, 200), Qt::AlignLeft | Qt::TextWordWrap, help).adjusted(-6, -4, 6, 4);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(255, 255, 255, 220));

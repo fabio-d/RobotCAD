@@ -37,8 +37,7 @@ public slots:
     void openElement(const QString& qn, const QString& kind);   // "component" or "material"
     void addFavourite(const QString& qn, const QString& kind);
     void refreshFavourites();
-    void runUiEdit(const QString& script, const QString& what);
-    static QString jsString(const QString& s);
+    void refreshScreenshotState();
     void setXRay(bool on);
     void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
 
@@ -139,6 +138,7 @@ private:
     std::map<std::string, class MaterialPanel*> materialTabs_;   // open material tabs, by qualified name
     View3D::Mode mode_ = View3D::Mode::Select;
     QAction* screenshotAction_ = nullptr;
+    QAction* fitAction_ = nullptr;
     QAction* selectAction_ = nullptr;
     QAction* measureAction_ = nullptr;
     QAction* backAction_ = nullptr;

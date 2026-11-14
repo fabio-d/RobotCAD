@@ -117,13 +117,16 @@ public:
     void setMode(Mode m);
     Mode mode() const { return mode_; }
     // [UI-SH1] Screenshot: the view freezes into a picture to draw on (left drag; right click for
-    // the colours and the eraser); Ctrl+C or Return copies what is visible to the clipboard. Any
-    // navigation, a new scene or Esc ends it (screenshotEnded).
+    // the colours and the eraser); Ctrl+C or Return copies what is visible to the clipboard. Only Esc
+    // or the tool bar action ends it (screenshotEnded); changes underneath leave the picture as it is.
     void startScreenshot();
     void endScreenshot();
     bool screenshotting() const { return shot_; }
     QImage screenshotImage() const;            // what Ctrl+C copies
     void copyScreenshot();
+    // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) in screenshot mode: the strokes of this screenshot only.
+    bool undoStroke();
+    bool redoStroke();
     // [UI-S2] Entered instance ("a/b"; "" = the whole Component): the rest is drawn ghosted
     // and cannot be picked.
     void setContext(const std::string& instancePath);
@@ -233,6 +236,7 @@ private:
     QColor pen_ = QColor(220, 30, 30);
     bool eraser_ = false;
     QPoint lastInk_;
+    std::vector<QImage> inkUndo_, inkRedo_;   // the drawing before each stroke; cleared at each new screenshot
     QPoint shotOffset() const;                // where the picture's top left sits in the widget
     void screenshotMenu(const QPoint& at);
     void drawScreenshot();
