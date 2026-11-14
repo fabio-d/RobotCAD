@@ -1273,6 +1273,18 @@ void View3D::drawOverlay() {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    // Help boxes stack at the top left (as in screenshot mode): the entered instance first.
+    qreal top = 10;
+    if (!context_.empty()) {
+        QString t = "Inside instance " + QString::fromStdString(context_) + "  (Back: Alt+Left, Home: top level)";
+        QRectF box = painter.boundingRect(QRectF(10, top, width() - 20, 24), Qt::AlignLeft, t).adjusted(-6, -3, 6, 3);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(40, 90, 160, 220));
+        painter.drawRoundedRect(box, 4, 4);
+        painter.setPen(Qt::white);
+        painter.drawText(box.adjusted(6, 3, -6, -3), Qt::AlignLeft, t);
+        top = box.bottom() + 6;
+    }
     for (auto& [pt, c] : rings) {
         painter.setPen(QPen(c, 2.5));
         painter.setBrush(Qt::NoBrush);
@@ -1298,21 +1310,12 @@ void View3D::drawOverlay() {
         help += "\nAxes: " + (refName_.isEmpty() ? QString("world") : refName_) +
                 " (Ctrl+click a frame anchor, a planar face or a straight edge to change them; Ctrl+click empty space: world)."
                 "\nShift+click on the same spot: the next item under it (deeper). Esc: clear.";
-        QRectF box = painter.boundingRect(QRectF(10, 10, width() - 20, 200), Qt::AlignLeft | Qt::TextWordWrap, help).adjusted(-6, -4, 6, 4);
+        QRectF box = painter.boundingRect(QRectF(10, top, width() - 20, 200), Qt::AlignLeft | Qt::TextWordWrap, help).adjusted(-6, -4, 6, 4);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(255, 255, 255, 220));
         painter.drawRoundedRect(box, 4, 4);
         painter.setPen(QColor("#202020"));
         painter.drawText(box.adjusted(6, 4, -6, -4), Qt::AlignLeft | Qt::TextWordWrap, help);
-    }
-    if (!context_.empty()) {
-        QString t = "Inside instance " + QString::fromStdString(context_) + "  (Back: Alt+Left, Home: top level)";
-        QRectF box = painter.boundingRect(QRectF(10, height() - 30, width() - 20, 24), Qt::AlignLeft, t).adjusted(-6, -3, 6, 3);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(40, 90, 160, 220));
-        painter.drawRoundedRect(box, 4, 4);
-        painter.setPen(Qt::white);
-        painter.drawText(box.adjusted(6, 3, -6, -3), Qt::AlignLeft, t);
     }
     painter.end();
 }
