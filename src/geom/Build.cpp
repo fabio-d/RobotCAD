@@ -272,6 +272,27 @@ namespace {
 
 constexpr double kFuzzy = 1e-5;   // [KRN-3] kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
 
+// OpenCASCADE's parallel mode for booleans (its guarantee: the same result as sequential).
+// ROBOTCAD_PARALLEL_BOOLEANS=0 turns it off, to compare timings.
+bool parallelBooleans() {
+    static const bool on = [] {
+        const char* e = std::getenv("ROBOTCAD_PARALLEL_BOOLEANS");
+        return !(e && std::string(e) == "0");
+    }();
+    return on;
+}
+// Arguments, tools, fuzzy value and parallel mode, set before the one Build() (the constructors
+// that take shapes build at once, and a later Build() computed everything a second time).
+void setUpBoolean(BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& argument, const TopoDS_Shape& tool) {
+    TopTools_ListOfShape args, tools;
+    args.Append(argument);
+    tools.Append(tool);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetFuzzyValue(kFuzzy);
+    op.SetRunParallel(parallelBooleans());
+}
+
 void setShape(Body& b, const TopoDS_Shape& s, FaceLabelsPtr labels) {
     b.shape = std::make_shared<TopoDS_Shape>(s);
     b.labels = std::move(labels);
@@ -459,6 +480,7 @@ std::optional<LabelledShape> fuseAll(const std::vector<LabelledShape>& shapes, s
     fuse.SetArguments(args);
     fuse.SetTools(tools);
     fuse.SetFuzzyValue(kFuzzy);
+    fuse.SetRunParallel(parallelBooleans());
     fuse.Build();
     if (!fuse.IsDone() || fuse.HasErrors()) {
         err = "the boolean operation did not complete";
@@ -742,8 +764,8 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                     std::vector<LabelledShape> inputs = toolParts;
                     inputs.push_back({*tb.shape, tb.labels});
                     if (m.op == "intersect") {
-                        BRepAlgoAPI_Common op(*tb.shape, tool);
-                        op.SetFuzzyValue(kFuzzy);
+                        BRepAlgoAPI_Common op;
+                        setUpBoolean(op, *tb.shape, tool);
                         op.Build();
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
                         op.SimplifyResult();
@@ -751,12 +773,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                         outLabels = carryLabels(op, inputs, out);
                     } else {
                         BRepAlgoAPI_Cut op;
-                        TopTools_ListOfShape args, tools;
-                        args.Append(*tb.shape);
-                        tools.Append(tool);
-                        op.SetArguments(args);
-                        op.SetTools(tools);
-                        op.SetFuzzyValue(kFuzzy);
+                        setUpBoolean(op, *tb.shape, tool);
                         op.Build();
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
                         op.SimplifyResult();
@@ -839,8 +856,8 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
             if (!k.instance.empty() && (m.instance == k.instance || m.instance.rfind(k.instance + "/", 0) == 0)) continue;
             if (k.instance.empty() && m.instance.empty()) continue;
             try {
-                BRepAlgoAPI_Common common(*k.shape, *m.shape);
-                common.SetFuzzyValue(kFuzzy);
+                BRepAlgoAPI_Common common;
+                setUpBoolean(common, *k.shape, *m.shape);
                 common.Build();
                 if (!common.IsDone()) continue;
                 double vol = 0;
@@ -2031,7 +2048,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                         FaceLabelsPtr la, lb;
                         ok = drafted(dir * 0.5, &endLabel, a, la) && drafted(dir * -0.5, &startLabel, b, lb);
                         if (ok) {
-                            BRepAlgoAPI_Fuse fuse(a, b);
+                            BRepAlgoAPI_Fuse fuse;
+                            setUpBoolean(fuse, a, b);
+                            fuse.SetFuzzyValue(0);   // as the shape constructor did
+                            fuse.Build();
                             ok = fuse.IsDone();
                             if (ok) {
                                 solid = fuse.Shape();
@@ -2085,7 +2105,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 }
                 if (first) { result = solid; resultLabels = solidLabels; first = false; }
                 else {
-                    BRepAlgoAPI_Fuse fuse(result, solid);
+                    BRepAlgoAPI_Fuse fuse;
+                    setUpBoolean(fuse, result, solid);
+                    fuse.SetFuzzyValue(0);   // as the shape constructor did
+                    fuse.Build();
                     if (!fuse.IsDone()) {
                         fail(kernelProblem(qn, fname + ": fuse of its outlines", "the boolean operation did not complete", false, {f.name}));
                         broken = true;
