@@ -1,4 +1,5 @@
 #include "app/Scene.h"
+#include "render/Blueprints.h"
 #include "solver/Profile.h"
 
 #include <optional>
@@ -113,6 +114,12 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
                                            "the view could not move the mechanism to the slider values", {}, {}, "joints"});
         }
         if (solved) *solved = cs.system().values();
+        {
+            // [BP-2] Blueprints first: a drawing to trace shows even when nothing builds yet.
+            std::vector<std::string> why;
+            scene.blueprints = render::blueprintDraws(*comp, cs.anchors(), &why);
+            for (auto& w : why) problems.push_back(Problem{Severity::Warning, "blueprint", w, {}, {}, "blueprints"});
+        }
         auto built = geom::build(project, cs);
         std::optional<solver::profile::Scope> bodiesScope(std::in_place, solver::profile::SceneBodies);
         for (auto& p : built.problems) problems.push_back(p);

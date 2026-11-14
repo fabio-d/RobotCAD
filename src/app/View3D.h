@@ -4,7 +4,7 @@
 #pragma once
 
 #include "geom/Build.h"
-#include "script/Blueprints.h"
+#include "render/ViewImage.h"
 
 #include <QImage>
 #include <QMatrix4x4>
@@ -51,6 +51,7 @@ struct Scene {
     std::vector<SceneBody> bodies;
     std::vector<SceneCurve> curves;
     std::vector<SceneAnchor> anchors;
+    std::vector<render::BlueprintDraw> blueprints;   // [BP-2] the Component's, at this pose
 };
 
 // [UI-S1] What the cursor would pick: candidates under it, nearest first (Shift+click on the same
@@ -97,10 +98,10 @@ public:
     void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
     QString viewName() const { return viewName_; }   // "" after orbiting
     void setOrtho(bool on);
-    // [BP-2] EXPERIMENTAL: reference images, drawn behind everything when the view is
-    // orthographic and looks straight at their side.
-    void setBlueprints(std::vector<script::Blueprint> list);
+    // [BP-2] Blueprints (in the scene) are drawn behind everything when the view is orthographic
+    // and looks straight at them. lookAtBlueprint turns the camera so (and frames it); false if unknown.
     std::vector<std::string> visibleBlueprints() const;
+    bool lookAtBlueprint(const std::string& name);
     bool ortho() const { return ortho_; }
     QVector3D cameraRight() const;
     QVector3D cameraUp() const;
@@ -217,8 +218,7 @@ private:
     QQuaternion rot_;   // camera orientation (set to the iso view on construction)
     QVector3D pivot_;
     bool ortho_ = false;
-    std::vector<script::Blueprint> blueprints_;
-    std::map<std::string, std::unique_ptr<QOpenGLTexture>> textures_;   // by image path
+    std::map<std::string, std::unique_ptr<QOpenGLTexture>> textures_;   // by BlueprintDraw::key
     QOpenGLShaderProgram textured_;
     std::unique_ptr<QOpenGLVertexArrayObject> bpVao_;
     QOpenGLBuffer bpVbo_{QOpenGLBuffer::VertexBuffer};

@@ -105,6 +105,7 @@ private:
     void applyVisibility();
     void showSource();
     void showMonitor();
+    void lookAtBlueprint(const std::string& name);
     void exportMesh();
     void setMode(View3D::Mode m);
     void enterInstance(const QString& id);
@@ -145,8 +146,6 @@ private:
     bool ortho_ = false;
     std::map<QString, QAction*> viewActions_;   // standard views, checked while the view is one
     void refreshViewButtons();
-    void addBlueprint();
-    void applyBlueprints();
     class HelpWindow* help_ = nullptr;
     QWidget* sourceWindow_ = nullptr;       // "View > Show source...": the XML of the open Component
     QPlainTextEdit* source_ = nullptr;

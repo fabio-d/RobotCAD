@@ -1,8 +1,8 @@
 // The window's views without showing them: picking, measuring, entering instances, previews.
+#include <QJsonArray>
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
 #include "app/Scene.h"
-#include "script/Blueprints.h"
 #include "script/Session.h"
 #include "app/View3D.h"
 #include "geom/Build.h"
@@ -328,16 +328,13 @@ private slots:
         }
         QString png = dir + "/drawing.png";
         QVERIFY(drawing.save(png));
-        script::Blueprint bp;
-        bp.id = "bp1";
-        bp.component = "pantilt::PanTiltHead";
-        bp.image = png.toStdString();
-        bp.view = "front";
-        bp.width = 160;
-        bp.centre[1] = 40;
-        script::setBlueprints({bp});
+        auto ab = ses.call("add_blueprint", {{"component", "pantilt::PanTiltHead"}, {"name", "front_drawing"},
+                                             {"image", png}, {"on", "front"}, {"width", 160},
+                                             {"origin", QJsonArray{0.5, 0.75}}, {"doc", "Test drawing"}});
+        QVERIFY2(!ab.isError, ab.text.c_str());
         v.setContext("");
-        v.setBlueprints(script::blueprints("pantilt::PanTiltHead"));
+        std::vector<Problem> bpProblems;
+        v.setScene(buildScene(*ses.revisions().current().project, "pantilt::PanTiltHead", bpProblems), true);
         v.setOrtho(true);
         v.setStandardView("front");
         v.fitAll();
@@ -350,7 +347,7 @@ private slots:
         QVERIFY(out.open(QIODevice::WriteOnly));
         out.write(rv.images[0].png);
         out.close();
-        script::setBlueprints({});
+        QVERIFY(v.lookAtBlueprint("front_drawing") && v.viewName() == "front");
         // The material preview.
         MaterialPanel panel;
         panel.resize(320, 420);

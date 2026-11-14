@@ -2,7 +2,7 @@
 // the instance tree; and measuring: measure, get_bounding_box, render_view.
 #include "eval/Poses.h"
 #include "api/Common.h"
-#include "script/Blueprints.h"
+#include "render/Blueprints.h"
 #include "api/Motion.h"
 #include "eval/Anchors.h"
 #include "eval/Validate.h"
@@ -694,54 +694,64 @@ void registerInstanceFunctions(Registry& r) {
     r.add({.name = "list_blueprints",
            .category = "views",
            .readOnly = true,
-           .args = {{"component", "string", "qualified name", false}},
-           .returns = "{ id, view, image, pixels: [w, h], width_mm, height_mm, centre: [right, up], axes: { right, up }, "
-                      "corners: { top_left: [x, y, z], bottom_right: [x, y, z] }, mm_per_pixel, opacity }[]",
-           .summary = "EXPERIMENTAL: the reference drawings the user placed behind a Component",
-           .description = "Blueprints are images (technical drawings) the user places in the window behind a Component, "
-                          "in one standard view (front, back, left, right, top, bottom), to be traced [BP-1]. They are view "
-                          "state, not design: you cannot add or change them, and they are not saved. Each is listed with "
-                          "its placement: the view's right and up axes, the image's centre along them, its size in mm and "
-                          "mm per pixel, and its corners in the Component's frame (on the plane through the origin). "
-                          "render_view draws them behind the Component in that orthographic view (option `blueprints`), so "
-                          "you can compare your geometry with the drawing; the drawing's scale is only as good as the "
-                          "user's placement: check it against a dimension printed on the drawing.",
-           .reply = "One entry per blueprint of this Component (none: an empty list).",
-           .errors = {"unknown Component"},
-           .guides = {"views"},
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ pose?: string | object }", "for a blueprint on a frame anchor that moves with a joint: a pose (default home)", true}},
+           .returns = "{ name, doc, on, pixels: [w, h], width_mm, height_mm, mm_per_pixel, origin: [u, v], crop: [u0, v0, u1, v1], "
+                      "scale?: { from, to, distance }, opacity, axes: { right, up, towards_viewer }, "
+                      "corners: { top_left, top_right, bottom_left, bottom_right }, view }[]",
+           .summary = "The Component's blueprints (reference images) and where they lie",
+           .description = "Blueprints are reference images (technical drawings, photos) a Component carries to trace "
+                          "geometry over [BP-1]; add them with the add_blueprint tool (not a script function: it reads "
+                          "an image file). Each is listed with its placement: the plane it lies on (`on`: a standard "
+                          "view through the origin, or a frame anchor), the image's right, up and towards-the-viewer "
+                          "directions, its size in mm and mm per pixel, and the corners of the shown part (the crop) in "
+                          "the Component's frame. `view` is what render_view takes to look straight at it "
+                          "(\"front\", or \"blueprint:<name>\" for one on a frame anchor). Image coordinates are "
+                          "normalised: (0, 0) the top-left corner of the whole file, (1, 1) the bottom-right.",
+           .reply = "One entry per blueprint, by name (none: an empty list).",
+           .errors = {"unknown Component", "unknown pose"},
+           .guides = {"blueprints"},
            .example = "return list_blueprints(\"Main\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string comp = argString(ctx, a, 0, "component");
-               ctx.component(comp);
-               auto axisName = [](const double* d) {
+               QJSValue opts = argObject(ctx, a, 1, "options");
+               const Component& c = ctx.component(comp);
+               QVariantList out;
+               if (c.blueprints.empty()) return ctx.toJS(QVariant(out));
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));
+               auto axisName = [](const Eigen::Vector3d& d) {
                    const char* n[] = {"X", "Y", "Z"};
                    for (int i = 0; i < 3; ++i)
-                       if (std::fabs(d[i]) > 0.5) return QString(d[i] > 0 ? "+" : "-") + n[i];
-                   return QString("?");
+                       if (std::fabs(d[i]) > 0.9999) return QString(d[i] > 0 ? "+" : "-") + n[i];
+                   return QString("[%1, %2, %3]").arg(d.x(), 0, 'g', 6).arg(d.y(), 0, 'g', 6).arg(d.z(), 0, 'g', 6);
                };
-               QVariantList out;
-               for (auto& b : script::blueprints(comp)) {
-                   double r[3], u[3], k[3];
-                   if (!script::blueprintAxes(b.view, r, u, k)) continue;
-                   QImage im = script::blueprintImage(b.image);
-                   int pw = std::max(1, im.width()), ph = std::max(1, im.height());
-                   double h = b.width * ph / pw;
-                   auto corner = [&](double sr, double su) {
-                       QVariantList c;
-                       for (int i = 0; i < 3; ++i) c.push_back(r[i] * (b.centre[0] + sr * b.width / 2) + u[i] * (b.centre[1] + su * h / 2));
-                       return c;
-                   };
-                   out.push_back(QVariantMap{{"id", QString::fromStdString(b.id)},
-                                             {"view", QString::fromStdString(b.view)},
-                                             {"image", QString::fromStdString(b.image)},
-                                             {"pixels", QVariantList{im.width(), im.height()}},
-                                             {"width_mm", b.width},
-                                             {"height_mm", h},
-                                             {"centre", QVariantList{b.centre[0], b.centre[1]}},
-                                             {"axes", QVariantMap{{"right", axisName(r)}, {"up", axisName(u)}}},
-                                             {"corners", QVariantMap{{"top_left", corner(-1, 1)}, {"bottom_right", corner(1, -1)}}},
-                                             {"mm_per_pixel", b.width / pw},
-                                             {"opacity", b.opacity}});
+               auto vec = [](const Eigen::Vector3d& v) { return QVariantList{v.x(), v.y(), v.z()}; };
+               for (auto& b : c.blueprints) {
+                   render::BlueprintPlane pl = render::blueprintPlane(b, csp->anchors());
+                   const double s = b.mmPerPixel();
+                   QVariantMap m{{"name", QString::fromStdString(b.name)},
+                                 {"doc", QString::fromStdString(b.doc)},
+                                 {"on", QString::fromStdString(b.on)},
+                                 {"pixels", QVariantList{b.pixelWidth, b.pixelHeight}},
+                                 {"width_mm", (b.crop[2] - b.crop[0]) * b.pixelWidth * s},
+                                 {"height_mm", (b.crop[3] - b.crop[1]) * b.pixelHeight * s},
+                                 {"whole_image_mm", QVariantList{b.width, b.pixelHeight * s}},
+                                 {"mm_per_pixel", s},
+                                 {"origin", QVariantList{b.originU, b.originV}},
+                                 {"crop", QVariantList{b.crop[0], b.crop[1], b.crop[2], b.crop[3]}},
+                                 {"opacity", b.opacity},
+                                 {"axes", QVariantMap{{"right", axisName(pl.right)}, {"up", axisName(pl.up)},
+                                                      {"towards_viewer", axisName(pl.back)}}},
+                                 {"corners", QVariantMap{{"top_left", vec(render::blueprintPoint(b, pl, b.crop[0], b.crop[1]))},
+                                                         {"top_right", vec(render::blueprintPoint(b, pl, b.crop[2], b.crop[1]))},
+                                                         {"bottom_left", vec(render::blueprintPoint(b, pl, b.crop[0], b.crop[3]))},
+                                                         {"bottom_right", vec(render::blueprintPoint(b, pl, b.crop[2], b.crop[3]))}}},
+                                 {"view", QString::fromStdString(render::isStandardSide(b.on) ? b.on : "blueprint:" + b.name)}};
+                   if (b.scalePoints.size() == 5)
+                       m["scale"] = QVariantMap{{"from", QVariantList{b.scalePoints[0], b.scalePoints[1]}},
+                                                {"to", QVariantList{b.scalePoints[2], b.scalePoints[3]}},
+                                                {"distance", b.scalePoints[4]}};
+                   out.push_back(m);
                }
                return ctx.toJS(QVariant(out));
            }});
@@ -758,7 +768,7 @@ void registerInstanceFunctions(Registry& r) {
                      "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
                      "poses?: (string | object)[], construction?: boolean, blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean } }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
-                     "orientation, e.g. bottom keeps X to the right); several give one tiled image; construction: true "
+                     "orientation, e.g. bottom keeps X to the right), or \"blueprint:<name>\" (straight at a blueprint); several give one tiled image; construction: true "
                      "shows construction layers (hidden by default; naming one in items shows it too)", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
@@ -775,8 +785,9 @@ void registerInstanceFunctions(Registry& r) {
                           "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
                           "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
                           "which query and lists the labels it found [QRY-6]. `pose` draws a named pose or joint values; `poses` draws several, "
-                          "the first normally and the others ghosted over it [RV-7]. EXPERIMENTAL: blueprints (reference drawings the user placed, "
-                          "see list_blueprints) appear behind the Component in the orthographic standard view they belong to; `blueprints` "
+                          "the first normally and the others ghosted over it [RV-7]. Blueprints (the Component's reference images, "
+                          "list_blueprints) appear behind the Component in an orthographic view looking straight at them: "
+                          "their standard view, or view \"blueprint:<name>\" for any blueprint; `blueprints` "
                           "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
                           "drawing through the model) and over: true to draw them on top of the scene [BP-4]. A query used by a fillet or chamfer is shown as found at "
                           "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "

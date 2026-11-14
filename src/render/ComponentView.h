@@ -52,8 +52,8 @@ struct ViewRequest {
     std::string title;
     // [RV-7] More poses of the same Component, drawn ghosted over the first.
     std::vector<eval::ComponentSystem*> ghostPoses;
-    // [BP-4] EXPERIMENTAL: blueprints behind the matching orthographic views.
     bool showConstruction = false;   // construction layers: hidden unless asked for or named in items
+    // [BP-4] Blueprints behind the orthographic views looking straight at them.
     bool blueprints = true;
     std::optional<double> blueprintOpacity;   // overrides each blueprint's own
     double sceneOpacity = 1.0;

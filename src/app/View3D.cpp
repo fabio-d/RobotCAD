@@ -17,6 +17,7 @@
 namespace rc::app {
 
 namespace {
+QVector3D toQ(const Eigen::Vector3d& v) { return QVector3D(float(v.x()), float(v.y()), float(v.z())); }
 
 const char* kShadedVs = R"(#version 330 core
 layout(location = 0) in vec3 position;
@@ -219,15 +220,11 @@ bool View3D::fitTo(const std::string& id) {
         update();
         return true;
     }
-    for (auto& b : blueprints_) {   // a drawing to trace counts, even before anything is built
-        double r[3], u[3], k[3];
-        QImage im = script::blueprintImage(b.image);
-        if (!script::blueprintAxes(b.view, r, u, k) || im.isNull()) continue;
-        QVector3D R{float(r[0]), float(r[1]), float(r[2])}, U{float(u[0]), float(u[1]), float(u[2])};
-        float w = float(b.width), h = w * float(im.height()) / float(std::max(1, im.width()));
-        QVector3D c = R * float(b.centre[0]) + U * float(b.centre[1]);
+    for (auto& b : scene_.blueprints) {   // a drawing to trace counts, even before anything is built
+        QVector3D R = toQ(b.right), U = toQ(b.up), K = toQ(b.back);
+        QVector3D c = R * float(b.centreRight) + U * float(b.centreUp) + K * float(b.depth);
         for (float sr : {-0.5f, 0.5f})
-            for (float su : {-0.5f, 0.5f}) add(c + R * (sr * w) + U * (su * h));
+            for (float su : {-0.5f, 0.5f}) add(c + R * (sr * float(b.width)) + U * (su * float(b.height)));
     }
     if (!any) {
         target_ = {0, 0, 0};
@@ -286,22 +283,38 @@ void View3D::setViewAngles(float yaw, float pitch) {
     update();
 }
 
-void View3D::setBlueprints(std::vector<script::Blueprint> list) {
-    blueprints_ = std::move(list);
-    update();
-}
-
 std::vector<std::string> View3D::visibleBlueprints() const {
     std::vector<std::string> out;
     if (!ortho_) return out;
-    for (auto& b : blueprints_) {
-        double r[3], u[3], k[3];
-        if (!script::blueprintAxes(b.view, r, u, k)) continue;
-        if (QVector3D::dotProduct(cameraBack(), QVector3D(float(k[0]), float(k[1]), float(k[2]))) > 0.9999f &&
-            QVector3D::dotProduct(cameraUp(), QVector3D(float(u[0]), float(u[1]), float(u[2]))) > 0.9999f)
+    for (auto& b : scene_.blueprints)
+        if (QVector3D::dotProduct(cameraBack(), toQ(b.back)) > 0.9999f && QVector3D::dotProduct(cameraUp(), toQ(b.up)) > 0.9999f)
             out.push_back(b.id);
-    }
     return out;
+}
+
+bool View3D::lookAtBlueprint(const std::string& name) {
+    for (auto& b : scene_.blueprints) {
+        if (b.id != name) continue;
+        rot_ = cameraFrom(toQ(b.right), toQ(b.up), toQ(b.back));
+        viewName_.clear();
+        for (const char* v : {"front", "back", "left", "right", "top", "bottom"}) {
+            QQuaternion was = rot_;
+            setStandardView(v);
+            const bool same = QVector3D::dotProduct(cameraBack(), toQ(b.back)) > 0.9999f &&
+                              QVector3D::dotProduct(cameraUp(), toQ(b.up)) > 0.9999f;
+            if (same) break;
+            rot_ = was;
+            viewName_.clear();
+        }
+        QVector3D R = toQ(b.right), U = toQ(b.up), K = toQ(b.back);
+        target_ = R * float(b.centreRight) + U * float(b.centreUp) + K * float(b.depth);
+        distance_ = std::max(10.0f, float(std::hypot(b.width, b.height)) * 1.2f);
+        if (!ortho_) setOrtho(true);
+        emit viewChanged();
+        update();
+        return true;
+    }
+    return false;
 }
 
 // [BP-2] Behind everything (no depth), in the view's plane through the origin.
@@ -313,22 +326,19 @@ void View3D::drawBlueprints(const QMatrix4x4& mvp) {
     textured_.bind();
     textured_.setUniformValue("mvp", mvp);
     textured_.setUniformValue("image", 0);
-    for (auto& b : blueprints_) {
+    for (auto& b : scene_.blueprints) {
         if (std::find(visible.begin(), visible.end(), b.id) == visible.end()) continue;
-        auto& tex = textures_[b.image];
+        auto& tex = textures_[b.key];
         if (!tex) {
-            QImage im = script::blueprintImage(b.image);
-            if (im.isNull()) continue;
-            tex = std::make_unique<QOpenGLTexture>(im);   // row 0 = the image's top
+            if (b.image.isNull()) continue;
+            tex = std::make_unique<QOpenGLTexture>(b.image);   // row 0 = the image's top
             tex->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
             tex->setMagnificationFilter(QOpenGLTexture::Linear);
             tex->setWrapMode(QOpenGLTexture::ClampToEdge);
         }
-        double r[3], u[3], k[3];
-        script::blueprintAxes(b.view, r, u, k);
-        QVector3D R{float(r[0]), float(r[1]), float(r[2])}, U{float(u[0]), float(u[1]), float(u[2])};
-        float w = float(b.width), h = w * float(tex->height()) / float(std::max(1, tex->width()));
-        QVector3D c = R * float(b.centre[0]) + U * float(b.centre[1]);
+        QVector3D R = toQ(b.right), U = toQ(b.up), K = toQ(b.back);
+        const float w = float(b.width), h = float(b.height);
+        QVector3D c = R * float(b.centreRight) + U * float(b.centreUp) + K * float(b.depth);
         auto P = [&](float sr, float su) { return c + R * (sr * w / 2) + U * (su * h / 2); };
         QVector3D tl = P(-1, 1), tr = P(1, 1), bl = P(-1, -1), br = P(1, -1);
         float data[] = {bl.x(), bl.y(), bl.z(), 0, 1, br.x(), br.y(), br.z(), 1, 1,

@@ -2,6 +2,7 @@
   <qresource prefix="/docs">
     <file>guides/ambiguity.md</file>
     <file>guides/anchors.md</file>
+    <file>guides/blueprints.md</file>
     <file>guides/checks.md</file>
     <file>guides/constraints.md</file>
     <file>guides/expressions.md</file>
@@ -29,6 +30,7 @@
     <file>tools/redo.md</file>
     <file>tools/save.md</file>
     <file>tools/export_mesh.md</file>
+    <file>tools/add_blueprint.md</file>
     <file>tools/undo.md</file>
   </qresource>
 </RCC>

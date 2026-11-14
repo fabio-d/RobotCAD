@@ -223,6 +223,23 @@ struct Pose : MemberBase {
     std::vector<PoseEntry> entries;
 };
 
+// [BP-1] A blueprint: a reference image (a technical drawing) the Component carries, to trace
+// geometry over. Not geometry: never built, exported or checked. The image bytes are kept as
+// added (saved next to the Component as <Name>.blueprint.<name>.<format>). Image coordinates
+// are normalised: (0, 0) the top-left corner of the whole file, (1, 1) the bottom-right.
+struct Blueprint : MemberBase {
+    std::string on;                          // a standard view (front, back, left, right, top, bottom) or a frame anchor
+    std::string format;                      // png, jpg, ... (the file's own format)
+    std::shared_ptr<const std::string> bytes;
+    int pixelWidth = 0, pixelHeight = 0;     // the whole file
+    double width = 0;                        // mm: what the whole file's width spans in the world
+    std::vector<double> scalePoints;         // empty, or u1 v1 u2 v2 distance_mm: how `width` was found
+    double originU = 0.5, originV = 0.5;     // the image point placed at the plane's origin
+    double crop[4] = {0, 0, 1, 1};           // u0 v0 u1 v1: the part of the image shown
+    double opacity = 0.6;
+    double mmPerPixel() const { return pixelWidth > 0 ? width / pixelWidth : 0; }
+};
+
 // [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
 struct Exposure {
     std::string kind;                  // dimension | anchor | layer | joint
@@ -257,6 +274,7 @@ struct Component {
     std::vector<Exposure> exposures;       // sorted by public name
     std::vector<Joint> joints;             // sorted by name
     std::vector<Pose> poses;               // sorted by name
+    std::vector<Blueprint> blueprints;     // sorted by name [BP-1]
 
     bool isTemplate() const { return !parameters.empty(); }
     std::string shortName() const;
@@ -276,6 +294,7 @@ struct Component {
     const Exposure* exposure(const std::string& kind, const std::string& as) const;
     const Joint* joint(const std::string& n) const;
     const Pose* pose(const std::string& n) const;
+    const Blueprint* blueprint(const std::string& n) const;
 
     // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
     std::vector<std::string> kindsOf(const std::string& n) const;

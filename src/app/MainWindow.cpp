@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "render/Blueprints.h"
 #include "app/Icons.h"
 
 #include "app/HelpWindow.h"
@@ -7,7 +8,6 @@
 #include "api/Export.h"
 #include "eval/Poses.h"
 #include "script/ViewerState.h"
-#include "script/Blueprints.h"
 #include "eval/Validate.h"
 #include "expr/Units.h"
 #include "io/ProjectIO.h"
@@ -71,7 +71,10 @@ const KindInfo kKinds[] = {
      "Relations the solver keeps true: sketch constraints, equations, and mates that place instances."},
     {"check", "Checks", false, "Tests the design must pass, re-evaluated after every edit."},
     {"joint", "Joints", true, "Deliberate motion between two parts: revolute, prismatic and others, with ranges."},
-    {"pose", "Poses", false, "Named sets of joint values, such as home or raised."}};
+    {"pose", "Poses", false, "Named sets of joint values, such as home or raised."},
+    {"blueprint", "Blueprints", false,
+     "Reference images (drawings) to trace over. Shown behind the model in the orthographic view looking straight "
+     "at them; double click one to look at it."}};
 
 
 // [UI-L1] A template Component shows its parameters as C++ does: "Bolt<length, diameter>", or with
@@ -249,26 +252,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         viewGroup->addAction(a);
         viewActions_[n] = a;
     }
-    // [BP-1] EXPERIMENTAL: blueprints, reference drawings behind the Component.
-    auto* bpMenu = view->addMenu("&Blueprints (experimental)");
-    connect(bpMenu, &QMenu::aboutToShow, this, [this, bpMenu] {
-        bpMenu->clear();
-        Tab* t = currentTab();
-        auto* add = bpMenu->addAction("&Add blueprint image...", this, &MainWindow::addBlueprint);
-        add->setEnabled(t != nullptr);
-        if (!t) return;
-        auto list = script::blueprints(t->component);
-        if (!list.empty()) bpMenu->addSeparator();
-        for (auto& b : list) {
-            std::string id = b.id;
-            bpMenu->addAction(QString("Remove %1 (%2, %3)").arg(q(b.id), q(b.view), QFileInfo(q(b.image)).fileName()), this, [this, id] {
-                auto all = script::blueprints();
-                all.erase(std::remove_if(all.begin(), all.end(), [&](auto& x) { return x.id == id; }), all.end());
-                script::setBlueprints(all);
-                applyBlueprints();
-            });
-        }
-    });
     view->addSeparator();
     orthoAction_ = view->addAction("&Orthographic", QKeySequence("5"));
     orthoAction_->setCheckable(true);
@@ -430,6 +413,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(outline_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
         Tab* t = currentTab();
         QString id = it->data(0, Qt::UserRole).toString();
+        if (t && id.startsWith("blueprint:")) return lookAtBlueprint(id.mid(10).toStdString());
         if (!t || it->data(0, Qt::UserRole + 1).toString() != "instance") return;
         if (id == "root") return goHome();
         t->contextStack.push_back(id.mid(9).toStdString());   // "instance:a/b" -> "a/b"
@@ -514,7 +498,6 @@ void MainWindow::openComponent(const QString& qn) {
     });
     tab->view->setMode(mode_);
     tab->view->setOrtho(ortho_);
-    tab->view->setBlueprints(script::blueprints(tab->component));
     connect(tab->view, &View3D::viewChanged, this, &MainWindow::refreshViewButtons);
     connect(tab->view, &View3D::screenshotEnded, this, &MainWindow::refreshScreenshotState);
     connect(tab->view, &View3D::screenshotCopied, this, [this] {
@@ -986,7 +969,7 @@ void MainWindow::refreshOutline() {
         it->setToolTip(1, detail);   // the Detail column is often cut: hovering shows all of it
         it->setData(0, Qt::UserRole + 1, q(kind));
         if (!id.empty()) it->setData(0, Qt::UserRole, q(id));   // also for hover highlighting
-        if (!id.empty() && kind != "instance") {
+        if (!id.empty() && kind != "instance" && kind != "blueprint") {
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
             auto st = t->checks.find(id);
             bool on = st != t->checks.end() ? st->second : (topLevel || kind == "material" || kind == "instance");
@@ -1111,6 +1094,16 @@ void MainWindow::refreshOutline() {
                          j.doc, "", top);
             if (shown("pose"))
                 for (auto& p : comp.poses) item(parent, "pose", p.name, q("pose"), p.doc, "", top);
+            // [BP-2] Only the open Component's own blueprints are drawn (an instance's are not).
+            if (top && shown("blueprint"))
+                for (auto& b : comp.blueprints) {
+                    const double mm = b.mmPerPixel();
+                    std::string on = render::isStandardSide(b.on) ? b.on + " view" : "frame " + b.on;
+                    QString detail = q("on " + on + ", ") +
+                                     QString("%1 x %2 mm").arg((b.crop[2] - b.crop[0]) * b.pixelWidth * mm, 0, 'g', 6)
+                                         .arg((b.crop[3] - b.crop[1]) * b.pixelHeight * mm, 0, 'g', 6);
+                    item(parent, "blueprint", b.name, detail, b.doc, "blueprint:" + b.name, top);
+                }
         };
 
     // The single root: the Component itself.
@@ -1148,7 +1141,9 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
     {
         const std::string id = it->data(0, Qt::UserRole).toString().toStdString();
         Tab* t = currentTab();
-        if (t && !id.empty() && (id == "root" || t->view->hasDrawn(id)))
+        if (t && id.rfind("blueprint:", 0) == 0)
+            menu.addAction("Look at it in 3D view", this, [this, id] { lookAtBlueprint(id.substr(10)); });
+        else if (t && !id.empty() && (id == "root" || t->view->hasDrawn(id)))
             menu.addAction("Find in 3D view", this, [this, id] {
                 Tab* t = currentTab();
                 if (!t) return;
@@ -1406,75 +1401,15 @@ void MainWindow::refreshViewButtons() {
     for (auto& [n, a] : viewActions_) a->setChecked(n == name);
 }
 
-void MainWindow::applyBlueprints() {
-    for (auto& t : tabList_) t->view->setBlueprints(script::blueprints(t->component));
-}
-
-// [BP-1] An image placed behind the current Component in one standard view: its centre along the
-// view's right and up axes and its width, in mm. The view switches to it, orthographic.
-void MainWindow::addBlueprint() {
+// [BP-2] Orthographic, looking straight at the blueprint (the standard view when it is one).
+void MainWindow::lookAtBlueprint(const std::string& name) {
     Tab* t = currentTab();
-    if (!t) return;
-    QString file = QFileDialog::getOpenFileName(this, "Blueprint image", QDir::homePath(), "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
-    if (file.isEmpty()) return;
-    QImage im = script::blueprintImage(file.toStdString());
-    if (im.isNull()) {
-        QMessageBox::warning(this, "Blueprint", "The image cannot be read: " + file);
-        return;
-    }
-    QDialog d(this);
-    d.setWindowTitle("Place the blueprint");
-    auto* f = new QFormLayout(&d);
-    auto* viewBox = new QComboBox;
-    viewBox->addItems({"front", "back", "left", "right", "top", "bottom"});
-    QString cur = t->view->viewName();
-    if (viewBox->findText(cur) >= 0) viewBox->setCurrentText(cur);
-    auto spin = [](double lo, double hi, double v, const QString& suffix) {
-        auto* s = new QDoubleSpinBox;
-        s->setRange(lo, hi);
-        s->setDecimals(3);
-        s->setValue(v);
-        s->setSuffix(suffix);
-        return s;
-    };
-    auto* width = spin(0.001, 1e6, 100, " mm");
-    auto* cx = spin(-1e6, 1e6, 0, " mm");
-    auto* cy = spin(-1e6, 1e6, 0, " mm");
-    auto* opacity = spin(0.05, 1, 0.6, "");
-    opacity->setSingleStep(0.05);
-    f->addRow(new QLabel(QString("%1 (%2 x %3 pixels). The image lies on the view's plane through the origin; "
-                                 "its centre is placed along the view's right and up axes.")
-                             .arg(QFileInfo(file).fileName()).arg(im.width()).arg(im.height())));
-    f->addRow("View", viewBox);
-    f->addRow("Width in the world", width);
-    f->addRow("Centre, right", cx);
-    f->addRow("Centre, up", cy);
-    f->addRow("Opacity", opacity);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    f->addRow(buttons);
-    if (d.exec() != QDialog::Accepted) return;
-    auto all = script::blueprints();
-    int n = 1;
-    for (auto& b : all) n = std::max(n, QString::fromStdString(b.id).mid(2).toInt() + 1);
-    script::Blueprint b;
-    b.id = "bp" + std::to_string(n);
-    b.component = t->component;
-    b.image = file.toStdString();
-    b.view = viewBox->currentText().toStdString();
-    b.centre[0] = cx->value();
-    b.centre[1] = cy->value();
-    b.width = width->value();
-    b.opacity = opacity->value();
-    all.push_back(b);
-    script::setBlueprints(all);
-    applyBlueprints();
-    orthoAction_->setChecked(true);   // blueprints show only in orthographic views, looking at their side
-    t->view->setStandardView(q(b.view));
-    t->view->fitAll();
-    statusBar()->showMessage(QString("Blueprint %1 added behind %2 in the %3 view (orthographic)")
-                                 .arg(q(b.id), q(t->component), q(b.view)), 8000);
+    if (!t || t->view->screenshotting()) return;
+    if (orthoAction_ && !orthoAction_->isChecked()) orthoAction_->setChecked(true);
+    if (t->view->lookAtBlueprint(name))
+        statusBar()->showMessage(QString("Looking at blueprint %1 (orthographic)").arg(q(name)), 5000);
+    else
+        statusBar()->showMessage(QString("Blueprint %1 is not drawn: its plane does not resolve (see Problems)").arg(q(name)), 8000);
 }
 
 void MainWindow::showMonitor() {

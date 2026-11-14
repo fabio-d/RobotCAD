@@ -79,6 +79,12 @@ when work is unsaved (replies say "(unsaved)"), and save when they ask or at
 sensible points. The project is read from disk once, at start: files changed outside
 the program afterwards are not seen, and a save writes over them.
 
+BLUEPRINTS. RobotCAD places reference images exactly as you say and never aligns them.
+Before add_blueprint, preprocess the images yourself: cropped, straightened, square-on, and
+when there is more than one view of the same object, already centred on the same point and
+uniformly scaled (the same mm per pixel). Coordinates on images are normalised: [u, v] from
+0 to 1, (0, 0) the top-left corner. Check the scale against a printed dimension.
+
 LIMITS (this version). Available: Components with parameters, dimensions, sketches,
 constraints, extrude (straight or tapered), revolve, path sweep, loft, fillet, chamfer,
 bevel, layers (with merges and
@@ -87,7 +93,8 @@ keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
 (render_view) and measurements, mesh export (the export_mesh tool: STL or OBJ), and
 mirrored instances (the other-hand part; their frames are left-handed: read
-get_guide("mirroring") first). Not yet:
+get_guide("mirroring") first), and blueprints (reference images to trace, added with the
+add_blueprint tool: get_guide("blueprints")). Not yet:
 closed loops, envelopes and snapshots, import, STEP and URDF export; their functions do not
 exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution

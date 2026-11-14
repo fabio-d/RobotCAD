@@ -1,5 +1,5 @@
 #include "render/ComponentView.h"
-#include "script/Blueprints.h"
+#include "render/Blueprints.h"
 
 #include <algorithm>
 
@@ -182,21 +182,11 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         vo.section = SectionPlane{pl.origin, pl.z};
     }
     std::vector<std::string> drawn;
+    // [BP-4] The Component's blueprints, on their planes at this pose.
+    std::vector<BlueprintDraw> allBlueprints = blueprintDraws(cs.component(), ae);
     if (req.blueprints)
-        for (auto& b : script::blueprints(cs.component().qualifiedName)) {
-            BlueprintDraw d;
-            double r[3], u[3], k[3];
-            if (!script::blueprintAxes(b.view, r, u, k)) continue;
-            d.id = b.id;
-            d.image = script::blueprintImage(b.image);
-            if (d.image.isNull()) continue;
-            d.right = Eigen::Vector3d(r[0], r[1], r[2]);
-            d.up = Eigen::Vector3d(u[0], u[1], u[2]);
-            d.centreRight = b.centre[0];
-            d.centreUp = b.centre[1];
-            d.width = b.width;
-            d.height = b.width * d.image.height() / std::max(1, d.image.width());
-            d.opacity = req.blueprintOpacity.value_or(b.opacity);
+        for (auto d : allBlueprints) {
+            if (req.blueprintOpacity) d.opacity = *req.blueprintOpacity;
             vo.blueprints.push_back(d);
         }
     vo.sceneOpacity = req.sceneOpacity;
@@ -218,6 +208,21 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             cam.up = pl.y;
             cam.fovDeg = spec.fovDeg;
             cam.name = "camera at " + spec.anchor;
+        } else if (spec.view.rfind("blueprint:", 0) == 0) {
+            // [BP-4] Straight at a blueprint, orthographic: it shows the way it was drawn.
+            const std::string name = spec.view.substr(10);
+            auto it = std::find_if(allBlueprints.begin(), allBlueprints.end(), [&](auto& d) { return d.id == name; });
+            if (it == allBlueprints.end()) {
+                std::string list;
+                for (auto& b : cs.component().blueprints) list += (list.empty() ? "" : ", ") + q(b.name);
+                throw reject("invalid_view", "render_view: " + q(cs.component().qualifiedName) + " has no blueprint " +
+                                                 q(name) + (list.empty() ? std::string("; it has none") : "; its blueprints are " + list),
+                             {}, "views");
+            }
+            cam.perspective = false;
+            cam.forward = -it->back;
+            cam.up = it->up;
+            cam.name = "blueprint " + name;
         } else {
             auto c = standardCamera(spec.view);
             if (!c) {

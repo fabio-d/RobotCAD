@@ -17,6 +17,7 @@ The words of this program. Several differ from what you will assume. Read this f
 | Mate | A constraint between anchors of different instances that removes design DOF. | Calling it a "joint". |
 | Mirrored instance | An instance that is the mirror image of its Component (add_instance {mirror}): the other-hand part, a different manufactured part. | Making a second Component for the other side; mirroring a symmetric part (turn it instead) or a bought part. |
 | Mirrored frame | A left-handed frame: one of a mirrored instance, or one made with mirror(frame, plane). Mates (fixed) and joints only to mirrored frames. | Expecting it to fix to an ordinary frame, or an axis to be flipped to make it fit. |
+| Blueprint | A reference image (drawing, photo) a Component carries on a plane, to trace over (add_blueprint tool). Never geometry. | Expecting RobotCAD to align or scale several views: prepare them centred and at one scale first. |
 | Joint | A relation between two links that deliberately leaves motion. | Calling a rigid attachment a "joint". |
 | Link | A maximal set of bodies that cannot move relative to each other. Computed. | Thinking a link is one Component or one body. |
 | Envelope | A construction body covering everything a moving set of bodies passes through. | Calling it a "sweep". |

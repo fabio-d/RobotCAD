@@ -249,6 +249,20 @@ void registerComponentFunctions(Registry& r) {
                if (c->qualifiedName != qn)
                    throw reject("name_mismatch", "apply_component_text: the XML declares " + q(c->qualifiedName) + ", not " + q(qn),
                                 {}, "scripts");
+               // [BP-1] Blueprint images are not in the text: each keeps the image it had, by name.
+               const Component* before = ctx.project.component(qn);
+               for (auto& b : c->blueprints) {
+                   const Blueprint* was = before ? before->blueprint(b.name) : nullptr;
+                   if (!was || !was->bytes)
+                       throw reject("invalid_argument",
+                                    "apply_component_text: blueprint " + q(b.name) + " has no image; the text cannot "
+                                    "add a blueprint, only keep or change one that exists",
+                                    "add it with the add_blueprint tool (it reads the image file)", "blueprints");
+                   b.bytes = was->bytes;
+                   b.format = was->format;
+                   b.pixelWidth = was->pixelWidth;
+                   b.pixelHeight = was->pixelHeight;
+               }
                ctx.project.components[qn] = std::make_shared<Component>(*c);
                ctx.touched.insert(qn);
                auto out = eval::resolveComponent(ctx.project, qn);
@@ -897,7 +911,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint or pose", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint, pose or blueprint", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused if anything still refers to it when the script ends)",
@@ -997,6 +1011,7 @@ void registerComponentFunctions(Registry& r) {
                                      c.exposures.end());
                }
                else if (kind == "pose") done = eraseNamed(c.poses);
+               else if (kind == "blueprint") done = eraseNamed(c.blueprints);
                else if (kind == "instance") {
                    done = eraseNamed(c.instances);
                    // Its stored placement and values go with it.
@@ -1027,11 +1042,12 @@ void registerComponentFunctions(Registry& r) {
                    if (has(c.instances)) kinds.push_back("instance");
                    if (has(c.joints)) kinds.push_back("joint");
                    if (has(c.poses)) kinds.push_back("pose");
+                   if (has(c.blueprints)) kinds.push_back("blueprint");
                    bool isConstraint = has(c.constraints);
                    for (auto& sk : c.sketches) isConstraint = isConstraint || has(sk.constraints);
                    if (isConstraint) kinds.push_back("constraint");
                    static const char* known = "parameter, dimension, anchor, layer, sketch, entity, instance, feature, "
-                                              "modifier, constraint, check, joint or pose";
+                                              "modifier, constraint, check, joint, pose or blueprint";
                    std::string m = "remove_member: " + q(comp) + " has no " + kind + " " + q(name);
                    std::string hint;
                    if (!kinds.empty()) {
@@ -1086,7 +1102,8 @@ void registerComponentFunctions(Registry& r) {
                     "reference?, bind?, exposes: { dimensions, anchors, "
                     "layers }, members? with show_hidden), constraints[] (equations and mates), checks[] (name, "
                     "expression, doc), exposures[] (kind, member, as, remap?), joints[] (name, type, a, b, motor?, "
-                    "ranges in deg or mm, doc), poses[] (name, values, doc) }.",
+                    "ranges in deg or mm, doc), poses[] (name, values, doc), blueprints[] (name, on, doc; list_blueprints "
+                    "gives their placement) }.",
            .errors = {"unknown Component"},
            .guides = {"glossary"},
            .example = "return get_outline(\"Main\");",
@@ -1273,6 +1290,13 @@ void registerComponentFunctions(Registry& r) {
                    m["values"] = vals;
                    poses.push_back(m);
                }
+               QVariantList bps;
+               for (auto& b : c.blueprints) {
+                   auto m = memberMap(b);
+                   m["on"] = QString::fromStdString(b.on);
+                   bps.push_back(m);
+               }
+               if (!bps.isEmpty()) out["blueprints"] = bps;
                out["joints"] = joints;
                out["poses"] = poses;
                out["parameters"] = params;

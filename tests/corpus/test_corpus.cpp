@@ -1,11 +1,12 @@
 // Regression corpus [TEST-1, TEST-2, TEST-5]: complete scripts (tests/corpus/scripts)
 // run from a starting project, asserting on DOF reports, problems, measurements and XML.
 // Milestone 1 covers the single-Component parts of the worked examples.
+#include <QJsonObject>
+#include <QJsonArray>
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
 #include "script/Session.h"
-#include "script/Blueprints.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -839,29 +840,35 @@ private slots:
     }
 
 
-    // [BP-*] EXPERIMENTAL blueprints: listed with their placement; drawn behind the Component in the
-    // orthographic standard view they belong to; options turn them off or blend them.
+    // [BP-*] Blueprints: members added by the add_blueprint tool, listed with their placement, drawn
+    // behind the Component in the orthographic view looking straight at them, saved with the project.
     void blueprints() {
-        script::Session ses(Project::newProject(""), {});
+        QTemporaryDir dir;
+        script::Session ses(Project::newProject(dir.path().toStdString()), {});
         auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
         QVERIFY2(!r.isError, r.text.c_str());
-        QTemporaryDir dir;
         QImage red(200, 100, QImage::Format_ARGB32);
         red.fill(QColor(220, 0, 0));
         QString png = dir.filePath("drawing.png");
         QVERIFY(red.save(png));
-        script::Blueprint b;
-        b.id = "bp1";
-        b.component = "shapes::Cylinder";
-        b.image = png.toStdString();
-        b.view = "front";
-        b.width = 400;
-        b.centre[1] = 10;
-        b.opacity = 1;
-        script::setBlueprints({b});
+        auto add = [&](QJsonObject o) {
+            o["component"] = "shapes::Cylinder";
+            if (!o.contains("doc")) o["doc"] = "A red test drawing";
+            return ses.call("add_blueprint", o);
+        };
+        // Coordinates are normalised; pixels are refused.
+        r = add({{"name", "front_drawing"}, {"image", png}, {"on", "front"}, {"width", 400}, {"origin", QJsonArray{100, 50}}});
+        QVERIFY2(r.isError && txt(r).contains("normalised"), r.text.c_str());
+        r = add({{"name", "front_drawing"}, {"image", png}, {"on", "nowhere"}, {"width", 400}});
+        QVERIFY2(r.isError && txt(r).contains("frame anchor"), r.text.c_str());
+        // 200 x 100 px, 400 mm wide: 2 mm per pixel; the image centre 10 mm above the origin (the cylinder's middle).
+        r = add({{"name", "front_drawing"}, {"image", png}, {"on", "front"}, {"width", 400}, {"origin", QJsonArray{0.5, 0.55}},
+                 {"opacity", 1}});
+        QVERIFY2(!r.isError && txt(r).contains("2 mm per pixel") && txt(r).contains("revision #"), r.text.c_str());
         r = run(ses, "query", "return JSON.stringify(list_blueprints(\"shapes::Cylinder\"));");
-        QVERIFY2(txt(r).contains("\"height_mm\":200") && txt(r).contains("\"axes\":{\"right\":\"+X\",\"up\":\"+Z\"}") &&
-                     txt(r).contains("\"top_left\":[-200,0,110]") && txt(r).contains("\"mm_per_pixel\":2"),
+        QVERIFY2(txt(r).contains("\"height_mm\":200") && txt(r).contains("\"right\":\"+X\"") && txt(r).contains("\"up\":\"+Z\"") &&
+                     txt(r).contains("\"top_left\":[-200,0,110") && txt(r).contains("\"mm_per_pixel\":2") &&
+                     txt(r).contains("\"view\":\"front\""),
                  r.text.c_str());
         auto pixelAt = [&](const char* opts, double fx, double fy, QString* reply) {
             auto rr = run(ses, "query", QString("var v = render_view(\"shapes::Cylinder\", %1); attach(v, \"x\"); return JSON.stringify(v);").arg(opts));
@@ -872,7 +879,7 @@ private slots:
         };
         QString rep;
         QColor c = pixelAt("{view: \"front\"}", 0.2, 0.5, &rep);
-        QVERIFY2(rep.contains("\"blueprints\":[\"bp1\"]") && c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
+        QVERIFY2(rep.contains("\"blueprints\":[\"front_drawing\"]") && c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
         // Not in other views; off on request; the scene translucent over it.
         c = pixelAt("{view: \"top\"}", 0.2, 0.5, &rep);
         QVERIFY2(!rep.contains("blueprints") && c.red() > 200 && c.green() > 200, qPrintable(rep + " " + c.name()));
@@ -883,7 +890,49 @@ private slots:
         QVERIFY2(ghost.green() < body.green() - 50, qPrintable(body.name() + " " + ghost.name()));
         QColor faint = pixelAt("{view: \"front\", blueprints: {opacity: 0.2}}", 0.2, 0.5, &rep);
         QVERIFY2(faint.green() > 150, qPrintable(faint.name()));
-        script::setBlueprints({});
+        // On a frame anchor, scaled from two points, cropped; seen with view "blueprint:<name>".
+        r = run(ses, "edit", "declare_anchor(\"shapes::Cylinder\", \"side_frame\", \"frame\", "
+                             "\"rotate(translate(origin, 50mm, 0mm, 0mm), y, 90deg)\", \"Beside the cylinder, Z along +X\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = add({{"name", "side_photo"}, {"image", png}, {"on", "side_frame"},
+                 {"scale", QJsonObject{{"from", QJsonArray{0, 0.5}}, {"to", QJsonArray{1, 0.5}}, {"distance", 100}}},
+                 {"crop", QJsonArray{0.25, 0, 0.75, 1}}});
+        QVERIFY2(!r.isError && txt(r).contains("0.5 mm per pixel") && txt(r).contains("50 x 50 mm"), r.text.c_str());
+        r = run(ses, "query", "var b = list_blueprints(\"shapes::Cylinder\").filter(x => x.name == \"side_photo\")[0]; "
+                              "return JSON.stringify([b.view, b.width_mm, b.axes, b.scale.distance]);");
+        QVERIFY2(txt(r).contains("blueprint:side_photo") && txt(r).contains("50,") && txt(r).contains("\"towards_viewer\":\"+X\""),
+                 r.text.c_str());
+        c = pixelAt("{view: \"blueprint:side_photo\"}", 0.75, 0.5, &rep);   // right of the cylinder
+        QVERIFY2(rep.contains("side_photo") && c.red() > 180 && c.green() < 130, qPrintable(rep + " " + c.name()));
+        // A blueprint's frame anchor cannot be removed while it is used.
+        r = run(ses, "edit", "remove_member(\"shapes::Cylinder\", \"anchor\", \"side_frame\");");
+        QVERIFY2(r.isError && txt(r).contains("blueprint `side_photo`"), r.text.c_str());
+        // replace: only the given fields change; the image stays.
+        r = add({{"name", "side_photo"}, {"replace", true}, {"opacity", 0.3}});
+        QVERIFY2(!r.isError && txt(r).contains("Changed") && txt(r).contains("0.5 mm per pixel"), r.text.c_str());
+        // The text route keeps the images; it cannot add one.
+        r = run(ses, "edit", "apply_component_text(\"shapes::Cylinder\", get_component_text(\"shapes::Cylinder\"));");
+        QVERIFY2(!r.isError, r.text.c_str());
+        // Saved next to the Component, read back the same.
+        r = ses.call("save", {});
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY(QFile::exists(dir.filePath("shapes/Cylinder.blueprint.front_drawing.png")));
+        std::vector<Problem> problems;
+        Project back = io::loadProject(dir.path().toStdString(), problems);
+        QVERIFY(problems.empty());
+        const Blueprint* lb = back.component("shapes::Cylinder")->blueprint("side_photo");
+        QVERIFY(lb && lb->bytes && lb->pixelWidth == 200 && std::abs(lb->width - 100) < 1e-9 && std::abs(lb->opacity - 0.3) < 1e-9 &&
+                lb->crop[0] == 0.25);
+        // Removed with remove_member; the file goes on the next save.
+        r = run(ses, "edit", "remove_member(\"shapes::Cylinder\", \"blueprint\", \"front_drawing\");");
+        QVERIFY2(!r.isError, r.text.c_str());
+        ses.call("save", {});
+        QVERIFY(!QFile::exists(dir.filePath("shapes/Cylinder.blueprint.front_drawing.png")));
+        QVERIFY(QFile::exists(dir.filePath("shapes/Cylinder.blueprint.side_photo.png")));
+        // Undo brings it back.
+        ses.call("undo", {});
+        r = run(ses, "query", "return list_blueprints(\"shapes::Cylinder\").length;");
+        QVERIFY2(txt(r).contains("2"), r.text.c_str());
     }
 
 

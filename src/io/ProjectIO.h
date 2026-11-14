@@ -42,6 +42,8 @@ ProjectSettings projectSettingsFromXml(const std::string& text, const std::strin
 std::string componentPath(const std::string& qn);
 std::string resolvedPath(const std::string& qn);
 std::string materialPath(const std::string& qn);
+// [BP-1] Where a blueprint's image is saved, relative to the project root.
+std::string blueprintPath(const std::string& qn, const Blueprint& b);
 
 // All files of the project as relative path -> content. Used by save and,
 // later.

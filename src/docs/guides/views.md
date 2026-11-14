@@ -49,10 +49,7 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
 - Reference instances are ghosted. Construction layers (operands, keep-outs) are hidden; `construction: true` shows
   them ghosted, and naming one in `items` shows it in that style.
 - The image reaches you only through `attach(view, "label")`.
-- EXPERIMENTAL, blueprints: the user can place an image (a technical drawing) behind a Component in one standard
-  view, to be traced. list_blueprints gives each one's view, size in mm, mm per pixel and corners in the Component's
-  frame. render_view draws them behind the Component in that view (orthographic standard views only):
-  `{view: "front", blueprints: {scene_opacity: 0.4}}` shows the drawing through your geometry to compare edges,
-  `{opacity: 0.3}` fades the drawing, `{over: true}` draws it on top, `blueprints: false` leaves it out. The reply's
-  `blueprints` lists the ids drawn. Read sizes from the drawing's own dimensions where it has them; the placement is
-  the user's and may be off by a little.
+- Blueprints (a Component's reference images, get_guide("blueprints")) are drawn behind the Component in an
+  orthographic view looking straight at them: their standard view, or `view: "blueprint:<name>"`.
+  `{blueprints: {scene_opacity: 0.4}}` shows the drawing through your geometry, `{opacity: 0.3}` fades it,
+  `{over: true}` draws it on top, `blueprints: false` leaves it out.

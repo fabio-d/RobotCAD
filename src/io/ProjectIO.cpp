@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QDir>
 #include <QDirIterator>
+#include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -280,6 +281,23 @@ std::string componentToXml(const Component& c) {
             }
         }
         x.notes(p.notes);
+        x.w.writeEndElement();
+    }
+    for (auto& b : c.blueprints) {
+        // [BP-1] The image itself is a file of its own (blueprintPath), written by saveProject.
+        x.w.writeStartElement("blueprint");
+        x.member(b);
+        x.attr("on", b.on, true);
+        x.attr("format", b.format, true);
+        x.attr("pixels", std::to_string(b.pixelWidth) + " " + std::to_string(b.pixelHeight), true);
+        x.attr("width", expr::formatNumber(b.width), true);
+        if (!b.scalePoints.empty()) x.attr("scale", joinNumbers(b.scalePoints));
+        x.attr("origin", joinNumbers({b.originU, b.originV}), true);
+        if (!(b.crop[0] == 0 && b.crop[1] == 0 && b.crop[2] == 1 && b.crop[3] == 1))
+            x.attr("crop", joinNumbers({b.crop[0], b.crop[1], b.crop[2], b.crop[3]}));
+        x.attr("opacity", expr::formatNumber(b.opacity), true);
+        x.common(b);
+        x.notes(b.notes);
         x.w.writeEndElement();
     }
     for (auto& e : c.exposures) {
@@ -696,6 +714,35 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                 else x.unknownElement("pose");
             }
             c.poses.push_back(p);
+        } else if (el == "blueprint") {
+            Blueprint b;
+            x.attrs({"name", "on", "format", "pixels", "width", "origin", "opacity"}, {"scale", "crop", "requires", "doc"});
+            x.readMemberCommon(b);
+            b.on = x.get("on");
+            b.format = x.get("format");
+            auto px = x.numbers(x.get("pixels")), w = x.numbers(x.get("width")), o = x.numbers(x.get("origin")),
+                 op = x.numbers(x.get("opacity"));
+            if (px.size() != 2 || w.size() != 1 || o.size() != 2 || op.size() != 1)
+                x.problem("blueprint `" + b.name + "`: pixels and origin are two numbers, width and opacity one");
+            else {
+                b.pixelWidth = int(px[0]);
+                b.pixelHeight = int(px[1]);
+                b.width = w[0];
+                b.originU = o[0];
+                b.originV = o[1];
+                b.opacity = op[0];
+            }
+            if (!x.get("scale").empty()) {
+                b.scalePoints = x.numbers(x.get("scale"));
+                if (b.scalePoints.size() != 5) x.problem("blueprint `" + b.name + "`: scale is u1 v1 u2 v2 distance");
+            }
+            if (!x.get("crop").empty()) {
+                auto cr = x.numbers(x.get("crop"));
+                if (cr.size() != 4) x.problem("blueprint `" + b.name + "`: crop is u0 v0 u1 v1");
+                else for (int i = 0; i < 4; ++i) b.crop[i] = cr[size_t(i)];
+            }
+            x.readNotes(b.notes, "blueprint");
+            c.blueprints.push_back(b);
         } else if (el == "expose") {
             Exposure e;
             x.attrs({"kind", "member", "as"}, {"requires", "remap", "lo", "hi"});
@@ -805,6 +852,9 @@ std::string qnToPath(const std::string& qn) {
 std::string componentPath(const std::string& qn) { return qnToPath(qn) + ".component.xml"; }
 std::string resolvedPath(const std::string& qn) { return qnToPath(qn) + ".resolved.xml"; }
 std::string materialPath(const std::string& qn) { return qnToPath(qn) + ".material.xml"; }
+std::string blueprintPath(const std::string& qn, const Blueprint& b) {
+    return qnToPath(qn) + ".blueprint." + b.name + "." + b.format;
+}
 
 std::map<std::string, std::string> projectFiles(const Project& p) {
     std::map<std::string, std::string> files;
@@ -812,6 +862,8 @@ std::map<std::string, std::string> projectFiles(const Project& p) {
     for (auto& [qn, c] : p.components) {
         files[componentPath(qn)] = componentToXml(*c);
         files[resolvedPath(qn)] = resolvedToXml(qn, p.resolvedFor(qn));
+        for (auto& b : c->blueprints)
+            if (b.bytes) files[blueprintPath(qn, b)] = *b.bytes;
     }
     for (auto& [qn, m] : p.materials) files[materialPath(qn)] = materialToXml(*m);
     return files;
@@ -829,9 +881,15 @@ void writeFileAtomic(const std::string& path, const std::string& content) {
 }
 
 namespace {
+// A blueprint image: <Component path>.blueprint.<name>.<format> [BP-1].
+bool isBlueprintFile(const QString& rel) {
+    static const QRegularExpression re(QStringLiteral("\\.blueprint\\.[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z0-9]+$"));
+    return re.match(rel).hasMatch();
+}
+
 bool isOwnedFile(const QString& rel) {
     return rel == "project.xml" || rel.endsWith(".component.xml") || rel.endsWith(".resolved.xml") ||
-           rel.endsWith(".material.xml");
+           rel.endsWith(".material.xml") || isBlueprintFile(rel);
 }
 
 std::string pathToQn(QString rel, const QString& suffix) {
@@ -871,7 +929,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             continue;
         }
         anyFile = true;
-        if (rel == "project.xml") continue;
+        if (rel == "project.xml" || isBlueprintFile(rel)) continue;   // images: read with their Component
         std::string text = readAll(dir.filePath(rel));
         if (rel.endsWith(".component.xml")) {
             std::string qn = pathToQn(rel, ".component.xml");
@@ -927,6 +985,28 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             origin[qn] = relS;
             p.materials[qn] = std::make_shared<Material>(std::move(*m));
         }
+    }
+    // [BP-1] Blueprint images, next to their Component.
+    for (auto& [qn, cp] : p.components) {
+        if (cp->blueprints.empty()) continue;
+        auto c = std::make_shared<Component>(*cp);
+        for (auto& b : c->blueprints) {
+            const std::string rel = blueprintPath(qn, b);
+            QFile f(dir.filePath(q(rel)));
+            if (!f.open(QIODevice::ReadOnly)) {
+                Problem pr;
+                pr.code = "missing_file";
+                pr.file = rel;
+                pr.component = qn;
+                pr.message = "the image of blueprint `" + b.name + "` of `" + qn + "` is missing: `" + rel + "`";
+                pr.hint = "put the image back, or add the blueprint again with add_blueprint";
+                pr.guide = "views";
+                problems.push_back(pr);
+                continue;
+            }
+            b.bytes = std::make_shared<const std::string>(f.readAll().toStdString());
+        }
+        cp = c;
     }
     // Resolved values whose Component does not exist.
     for (auto it2 = p.resolved.begin(); it2 != p.resolved.end();) {

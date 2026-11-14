@@ -1,3 +1,4 @@
+#include <set>
 #include "api/References.h"
 
 #include "expr/Ast.h"
@@ -56,6 +57,12 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
     for (auto& k : c.constraints) { f(k.value, "", "constraint `" + k.name + "`"); f(k.requires_, "", "constraint `" + k.name + "`"); }
     for (auto& ch : c.checks) { f(ch.expression, "", "check `" + ch.name + "`"); f(ch.requires_, "", "check `" + ch.name + "`"); }
     for (auto& e : c.exposures) f(e.requires_, "", "exposure `" + e.as + "`");
+    // [BP-1] A blueprint's plane: a standard view name, or an anchor (expression).
+    static const std::set<std::string> sides = {"front", "back", "left", "right", "top", "bottom"};
+    for (auto& b : c.blueprints) {
+        if (!sides.count(b.on)) f(b.on, "", "blueprint `" + b.name + "` (its plane)");
+        f(b.requires_, "", "blueprint `" + b.name + "`");
+    }
 }
 
 // The name prefix that denotes the member in a given scope.

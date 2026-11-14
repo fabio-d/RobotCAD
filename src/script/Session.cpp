@@ -1,5 +1,6 @@
 #include "script/Session.h"
 
+#include "api/BlueprintTool.h"
 #include "api/Export.h"
 #include "eval/Poses.h"
 #include "solver/Profile.h"
@@ -261,6 +262,14 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         auto r = api::exportMesh(*cur.project, req);
         return {r.text, {}, !r.ok};
     }
+    if (tool == "add_blueprint") {
+        // [BP-2] A direct tool (it reads a file), but it changes the design: one revision, undoable.
+        auto cur = revisions_.current();
+        auto r = api::addBlueprint(*cur.project, args);
+        Revision rv = revisions_.pushEdit(std::move(r.project), "add_blueprint", entry.callId);
+        entry.revisionId = rv.id;
+        return {r.text + "\nrevision #" + std::to_string(rv.id) + " (unsaved)", {}, false};
+    }
     return {"Unknown tool `" + tool + "`.", {}, true};
 }
 
@@ -282,6 +291,19 @@ std::vector<Session::ToolInfo> Session::tools() {
                  {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
                  {"pose", "string", "optional: a pose name; default home", false},
                  {"tolerance", "number", "optional: tessellation tolerance in mm (default 0.05)", false}}),
+         false},
+        {"add_blueprint", desc("add_blueprint"),
+         schema({{"component", "string", "qualified name of the Component that carries it", true},
+                 {"name", "string", "member name: what it shows, e.g. \"front_drawing\"", true},
+                 {"image", "string", "path of the image file (PNG, JPEG, BMP, GIF, WebP); relative paths are in the project directory. Optional with replace", false},
+                 {"on", "string", "front, back, left, right, top, bottom (the plane through the origin facing that view), or a frame anchor (its XY plane, image right = X, up = Y)", false},
+                 {"width", "number", "mm: the real width of the WHOLE image (all its pixels, before any crop)", false},
+                 {"scale", "object", "instead of width: {from: [u, v], to: [u, v], distance: mm}, two image points and their real distance", false},
+                 {"origin", "array", "[u, v]: the image point placed at the plane's origin (default [0.5, 0.5], the image centre)", false},
+                 {"crop", "array", "[u0, v0, u1, v1]: show only this part of the image (default all of it)", false},
+                 {"opacity", "number", "0..1 (default 0.6)", false},
+                 {"doc", "string", "what the image shows and where it comes from", false},
+                 {"replace", "boolean", "change an existing blueprint: only the fields given change", false}}),
          false},
     };
 }
