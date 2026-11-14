@@ -76,6 +76,7 @@ struct BuiltJoint {
     std::string rider[2];               // nodes of anchors a and b
     bool pinnedByParent = false;        // [JX-4]
     ad::Var axisO[3], axisZ[3];         // a's origin and Z axis, in the declaring level's frame
+    bool mirroredFrames = false;        // [MIR-3] the joint relates two mirrored (left-handed) frames
     std::string path(size_t var) const; // canonical path of a variable
 };
 
@@ -155,7 +156,10 @@ public:
     // World (root frame) transform of this system's own frame, numeric.
     void worldTransform(Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
     // Transform of a child's frame in this system's frame, numeric.
+    // [MIR-1] For a mirrored instance R includes the reflection (determinant -1).
     void childTransform(const std::string& instance, Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
+    Eigen::Matrix3d mirrorMatrix(const std::string& instance) const;
+    bool mirroredInRoot() const;
     AnchorEvaluator& anchors();
     const Project& project() const { return project_; }
 

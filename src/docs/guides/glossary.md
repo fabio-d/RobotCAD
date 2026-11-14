@@ -15,6 +15,8 @@ The words of this program. Several differ from what you will assume. Read this f
 | Expose | Make a member public to the parent level. | Saying "export". |
 | Export | Write a file for use outside the program (STL, OBJ, STEP, URDF). | Using it for visibility. |
 | Mate | A constraint between anchors of different instances that removes design DOF. | Calling it a "joint". |
+| Mirrored instance | An instance that is the mirror image of its Component (add_instance {mirror}): the other-hand part, a different manufactured part. | Making a second Component for the other side; mirroring a symmetric part (turn it instead) or a bought part. |
+| Mirrored frame | A left-handed frame: one of a mirrored instance, or one made with mirror(frame, plane). Mates (fixed) and joints only to mirrored frames. | Expecting it to fix to an ordinary frame, or an axis to be flipped to make it fit. |
 | Joint | A relation between two links that deliberately leaves motion. | Calling a rigid attachment a "joint". |
 | Link | A maximal set of bodies that cannot move relative to each other. Computed. | Thinking a link is one Component or one body. |
 | Envelope | A construction body covering everything a moving set of bodies passes through. | Calling it a "sweep". |

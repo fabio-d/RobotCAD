@@ -175,6 +175,7 @@ std::string componentToXml(const Component& c) {
         x.attr("component", in.component, true);
         if (in.reference) x.attr("reference", "true");
         x.attr("pose", in.pose);
+        x.attr("mirror", in.mirror);
         x.common(in);
         for (auto& [param, value] : in.bindings) {
             x.w.writeEmptyElement("bind");
@@ -574,11 +575,14 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.sketches.push_back(sk);
         } else if (el == "instance") {
             Instance in;
-            x.attrs({"name", "component"}, {"reference", "requires", "doc", "pose"});
+            x.attrs({"name", "component"}, {"reference", "requires", "doc", "pose", "mirror"});
             x.readMemberCommon(in);
             in.component = x.get("component");
             in.reference = isTrue(x.get("reference"));
             in.pose = x.get("pose");
+            in.mirror = x.get("mirror");
+            if (!in.mirror.empty() && in.mirror != "origin.xy" && in.mirror != "origin.xz" && in.mirror != "origin.yz")
+                x.problem("instance `" + in.name + "`: mirror must be origin.xy, origin.xz or origin.yz, not `" + in.mirror + "`");
             if (!isValidQualifiedName(in.component))
                 x.problem("instance `" + in.name + "`: `" + in.component + "` is not a valid qualified name");
             while (x.nextChild()) {

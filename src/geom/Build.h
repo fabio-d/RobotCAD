@@ -50,6 +50,7 @@ struct Body {
     std::string material;                    // qualified name; empty for construction
     std::string colour = "#B0B0B0";
     bool construction = false;
+    bool mirrored = false;                   // [MIR-1] from a mirrored instance: a different manufactured part
     std::string role;                        // construction: operand | keep_out
     std::vector<std::string> features;       // features that contributed
     Mesh mesh;

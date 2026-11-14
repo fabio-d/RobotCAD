@@ -529,7 +529,7 @@ ChangeOutcome moveInstance(Project& project, const std::string& qn, const std::s
     Eigen::Matrix3d R1;
     Eigen::Vector3d t1;
     cs.childTransform(instance, R1, t1);
-    Eigen::Matrix3d R0 = quaternionMatrix(q0.w(), q0.x(), q0.y(), q0.z());
+    Eigen::Matrix3d R0 = quaternionMatrix(q0.w(), q0.x(), q0.y(), q0.z()) * cs.mirrorMatrix(instance);
     double change = (t1 - t).norm() + (R1 - R0).norm() * std::max(1.0, t.norm());
     if (change < 1e-9)
         throw componentRejection(qn, "not_free",

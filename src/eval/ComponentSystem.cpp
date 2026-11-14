@@ -695,8 +695,26 @@ void ComponentSystem::childTransform(const std::string& instance, Eigen::Matrix3
         return;
     }
     auto v = [&](int i) { return sys_.unknowns[size_t(i)].value; };
-    R = quaternionMatrix(v(pv->q[0]), v(pv->q[1]), v(pv->q[2]), v(pv->q[3]));
+    R = quaternionMatrix(v(pv->q[0]), v(pv->q[1]), v(pv->q[2]), v(pv->q[3])) * mirrorMatrix(instance);
     t = Eigen::Vector3d(v(pv->t[0]), v(pv->t[1]), v(pv->t[2]));
+}
+
+// [MIR-1] The fixed reflection of a mirrored instance, in its own frame (identity when not mirrored):
+// the instance's points are reflected first, then placed. Its determinant is -1 when mirrored.
+Eigen::Matrix3d ComponentSystem::mirrorMatrix(const std::string& instance) const {
+    Eigen::Matrix3d M = Eigen::Matrix3d::Identity();
+    if (const Instance* in = comp_.instance(instance))
+        if (int ax = mirrorAxis(in->mirror); ax >= 0) M(ax, ax) = -1;
+    return M;
+}
+
+// [MIR-3] Whether this level is seen mirrored from the root (an odd number of mirrored instances
+// on the way down): its frames are left-handed and its joints turn the other way.
+bool ComponentSystem::mirroredInRoot() const {
+    Eigen::Matrix3d R;
+    Eigen::Vector3d t;
+    worldTransform(R, t);
+    return R.determinant() < 0;
 }
 
 void ComponentSystem::worldTransform(Eigen::Matrix3d& R, Eigen::Vector3d& t) const {
@@ -1081,6 +1099,11 @@ void ComponentSystem::addJoint(const Joint& j) {
         return p;
     };
     SymPlacement a = frame(j.a), b = frame(j.b);
+    if (a.mirrored != b.mirrored)   // [MIR-2a] a joint, like a fixed mate, needs frames of one handedness
+        throw fail("`" + (a.mirrored ? j.a : j.b) + "` is a mirrored (left-handed) frame and `" + (a.mirrored ? j.b : j.a) +
+                       "` an ordinary one: no motion can carry one onto the other [MIR-2a]",
+                   "relate two frames of the same handedness: mirror the ordinary one with mirror(frame, plane) "
+                   "(guide \"mirroring\")");
     BuiltJoint bj;
     bj.name = j.name;
     bj.instancePath = instancePath_;
@@ -1088,6 +1111,7 @@ void ComponentSystem::addJoint(const Joint& j) {
     bj.pinnedByParent = pinnedByParent_;
     bj.rider[0] = riderOf(a);
     bj.rider[1] = riderOf(b);
+    bj.mirroredFrames = a.mirrored;
     for (int i = 0; i < 3; ++i) {
         bj.axisO[i] = a.o[i];
         bj.axisZ[i] = a.z[i];
@@ -1940,6 +1964,17 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
     if (T == "mate_fixed" || T == "mate_offset_frame") {
         if (c.refs.size() != 2) throw fail("takes two frames");
         SymPlacement a = anchorRef(0, {"frame"}), b = anchorRef(1, {"frame"});
+        if (a.mirrored != b.mirrored) {
+            // [MIR-2a] No rigid placement carries a left-handed frame onto a right-handed one; the
+            // engine does not flip an axis to make it fit [MIR-2]. The model chooses [MIR-2b].
+            const std::string& mir = a.mirrored ? c.refs[0] : c.refs[1];
+            const std::string& ord = a.mirrored ? c.refs[1] : c.refs[0];
+            throw fail("`" + mir + "` is a mirrored (left-handed) frame and `" + ord + "` an ordinary one: no rigid "
+                       "placement makes them coincide, they differ in handedness [MIR-2a]",
+                       "either mate with anchors that have no handedness (points, axes, planes: e.g. mate_coincident "
+                       "on the origins plus axis and plane mates), or mate it to a mirrored frame: declare "
+                       "mirror(" + ord + ", <plane>) as an anchor and use that (guide \"mirroring\")");
+        }
         V3 target = b.o;
         if (T == "mate_offset_frame") {
             // value "(dx, dy, dz)" along b's axes

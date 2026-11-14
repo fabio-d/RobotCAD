@@ -967,11 +967,21 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         Eigen::Matrix3d R;
         Eigen::Vector3d t;
         cs.childTransform(name, R, t);
-        Eigen::Quaterniond qr(R);
+        // [MIR-1] A mirrored instance: its bodies are reflected in its own frame, then placed.
+        const Eigen::Matrix3d M = cs.mirrorMatrix(name);
+        const bool mirrored = M.determinant() < 0;
+        Eigen::Quaterniond qr(R * M);   // the rotation alone (M * M = I)
         gp_Trsf tr;
         tr.SetRotation(gp_Quaternion(qr.x(), qr.y(), qr.z(), qr.w()));
         tr.SetTranslationPart(gp_Vec(t.x(), t.y(), t.z()));
+        if (mirrored) {
+            gp_Trsf mir;
+            int ax = M(0, 0) < 0 ? 0 : M(1, 1) < 0 ? 1 : 2;
+            mir.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(ax == 0 ? 1 : 0, ax == 1 ? 1 : 0, ax == 2 ? 1 : 0)));
+            tr.Multiply(mir);   // first the mirror, then the placement
+        }
         for (auto& b : sub.bodies) {
+            if (mirrored) b.mirrored = !b.mirrored;
             b.instance = b.instance.empty() ? name : name + "/" + b.instance;
             b.reference = b.reference || (decl && decl->reference);
             try {
@@ -1015,6 +1025,8 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 continue;
             }
             auto& m = b.mesh;
+            if (mirrored)   // a reflection turns the faces inside out: keep the triangles facing outward
+                for (size_t i = 0; i + 2 < m.indices.size(); i += 3) std::swap(m.indices[i + 1], m.indices[i + 2]);
             for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
                 Eigen::Vector3d v = R * Eigen::Vector3d(m.positions[i], m.positions[i + 1], m.positions[i + 2]) + t;
                 Eigen::Vector3d n = R * Eigen::Vector3d(m.normals[i], m.normals[i + 1], m.normals[i + 2]);

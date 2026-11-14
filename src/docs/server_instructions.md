@@ -31,7 +31,9 @@ LABELS ARE YOUR MOST IMPORTANT OUTPUT. Give every member a specific name that sa
 what it is and where it is, and a doc that adds what the name does not carry: what
 it is for, which way it points, what its zero means. Name by place, not by
 count (`boss_front_left`, not `boss_1`); numbers only for long uniform series such as
-gear teeth, with a note on where counting starts. Use correct mechanical terminology.
+gear teeth, with a note on where counting starts. In a Component that may be mirrored
+(the other side's part), name by role, not by side (`inboard_hole`, not `left_hole`):
+its names appear on both sides (get_guide("mirroring")). Use correct mechanical terminology.
 Leave notes (add_note) for decisions that are not obvious: notes are the design's
 memory. The next session, and the user, depend entirely on what you write here.
 Docs are required for Components, parameters, dimensions, anchors, layers, checks
@@ -83,7 +85,9 @@ bevel, layers (with merges and
 keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 (get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
-(render_view) and measurements, and mesh export (the export_mesh tool: STL or OBJ). Not yet:
+(render_view) and measurements, mesh export (the export_mesh tool: STL or OBJ), and
+mirrored instances (the other-hand part; their frames are left-handed: read
+get_guide("mirroring") first). Not yet:
 closed loops, envelopes and snapshots, import, STEP and URDF export; their functions do not
 exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution

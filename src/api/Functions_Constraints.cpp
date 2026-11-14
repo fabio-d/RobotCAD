@@ -165,8 +165,9 @@ void registerConstraintFunctions(Registry& r) {
     std::vector<BuilderSpec> mates = {
         {"mate_fixed", {"a_frame", "b_frame"}, nullptr, "6", "Two frames coincide (the simplest rigid attachment)",
          "Frame a coincides with frame b: same origin and same axes. The simplest rigid attachment: expose frames "
-         "and use one fixed mate [MATE-1]. The first frame's instance is the one that moves. A mirrored frame "
-         "cannot be fixed to an ordinary one.",
+         "and use one fixed mate [MATE-1]. The first frame's instance is the one that moves. A mirrored "
+         "(left-handed) frame cannot be fixed to an ordinary one [MIR-2a]: mate it to mirror(frame, plane) "
+         "(guide \"mirroring\").",
          "return mate_fixed(\"peg.base_frame\", \"origin\");", mateSetup},
         {"mate_offset_frame", {"a_frame", "b_frame"}, "vec3", "6", "Frame a = frame b moved by (dx, dy, dz) along b's axes",
          "Like mate_fixed with an offset along b's own axes, driven by dimensions: [dx, dy, dz] (mm or "

@@ -13,6 +13,10 @@
 #include <cstring>
 #include <QtTest>
 
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <cmath>
@@ -885,6 +889,71 @@ private slots:
 
     // [MOT-5] Large levers: a pose step that cannot converge is split, so far poses are reached
     // without intermediate poses (the traced wheel loader's lift failed past 6 degrees).
+    // [MIR-1..4] A mirrored instance: the exact mirror image; its frames are left-handed and mate only to
+    // mirrored frames (mirror(F, plane)); its joint turns the other way; its STL is a proper solid.
+    void mirroredInstance() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "mirror_bracket.edit.js");
+        QVERIFY2(!r.isError && txt(r).contains("left-handed") && txt(r).contains("arm::Bracket (mirrored)"), qPrintable(txt(r)));
+        // An ordinary frame and a mirrored one: refused, with the options [MIR-2a].
+        r = run(ses, "edit", "add_constraint(\"Main\", mate_fixed(\"bracket_r.mount_frame\", \"origin\"));");
+        QVERIFY2(r.isError && txt(r).contains("differ in handedness") && txt(r).contains("mirror("), qPrintable(txt(r)));
+        // Mirror to mirror: the right mount is the left one mirrored about Main's XZ plane [MIR-2b, MIR-2c].
+        r = run(ses, "edit",
+                "declare_anchor(\"Main\", \"right_mount_frame\", \"frame\", \"mirror(left_mount_frame, origin.xz)\", "
+                "\"Right mount: the left mount mirrored about the mid-plane (left-handed)\");\n"
+                "add_constraint(\"Main\", mate_fixed(\"bracket_r.mount_frame\", \"right_mount_frame\"));\n"
+                "return JSON.stringify(list_anchors(\"Main\", {names: [\"right_mount_frame\"]}));");
+        QVERIFY2(!r.isError && txt(r).contains("\"mirrored\":true") && txt(r).contains("Main: design DOF 0"), qPrintable(txt(r)));
+        // Geometry: the right bracket is exactly the left one mirrored about y = 0 (zero symmetric difference).
+        const Project& p = *ses.revisions().current().project;
+        eval::ComponentSystem cs(p, *p.component("Main"), p.resolvedFor("Main"));
+        auto built = geom::build(p, cs);
+        TopoDS_Shape left, right;
+        for (auto& b : built.bodies) {
+            if (b.layer != "plate" || !b.shape) continue;
+            if (b.instance == "bracket_l") left = *b.shape;
+            if (b.instance == "bracket_r") { right = *b.shape; QVERIFY(b.mirrored); }
+        }
+        QVERIFY(!left.IsNull() && !right.IsNull());
+        gp_Trsf mir;
+        mir.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)));
+        TopoDS_Shape image = BRepBuilderAPI_Transform(left, mir, true).Shape();
+        auto vol = [](const TopoDS_Shape& s) { GProp_GProps g; BRepGProp::VolumeProperties(s, g); return g.Mass(); };
+        double common = vol(BRepAlgoAPI_Common(image, right).Shape());
+        QVERIFY2(std::abs(vol(left) - vol(right)) < 1e-6 && std::abs(vol(right) - common) < 1e-6,
+                 qPrintable(QString("left %1 right %2 common %3").arg(vol(left)).arg(vol(right)).arg(common)));
+        // The hole is on the other side: at y = -35 (mirrored), not at y = +35.
+        r = run(ses, "query", "return [measure(\"Main\", \"translate(origin, 12mm, -35mm, 2mm)\", {body: \"bracket_r/plate\"}).inside === true, "
+                              "measure(\"Main\", \"translate(origin, 12mm, -25mm, 2mm)\", {body: \"bracket_r/plate\"}).inside === true];");
+        QVERIFY2(txt(r).simplified().remove(' ') == "[false,true]", qPrintable(txt(r)));   // the hole is on the mirrored side
+        // The joint inside turns the other way, and says so [MIR-3, MIR-4].
+        r = run(ses, "query", "return get_mechanism(\"Main\", {brief: true}).text;");
+        QVERIFY2(txt(r).contains("bracket_r.fold") && txt(r).contains("mirrored: positive turns clockwise"), qPrintable(txt(r)));
+        QVERIFY2(!txt(r).contains("bracket_l.fold revolute, L0-L1, axis +Y (mirrored"), qPrintable(txt(r)));
+        // The exported mesh of the mirrored part is a proper solid (triangles facing outward: positive volume).
+        QTemporaryDir dir;
+        auto e = ses.call("export_mesh", {{"component", "Main"}, {"file", dir.filePath("b.stl")}});
+        QVERIFY2(!e.isError && txt(e).contains("(mirrored)"), qPrintable(txt(e)));
+        auto stlVolume = [](const QString& path) {
+            QFile f(path);
+            f.open(QIODevice::ReadOnly);
+            QByteArray d = f.readAll();
+            uint32_t n;
+            std::memcpy(&n, d.constData() + 80, 4);
+            double v = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                float t[12];
+                std::memcpy(t, d.constData() + 84 + i * 50, 48);
+                const float *a = t + 3, *b = t + 6, *c = t + 9;
+                v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
+            }
+            return v;
+        };
+        double vl = stlVolume(dir.filePath("b_bracket_l_plate.stl")), vr = stlVolume(dir.filePath("b_bracket_r_plate.stl"));
+        QVERIFY2(vr > 0 && std::abs(vl - vr) < 0.01 * vl, qPrintable(QString("stl volumes %1 %2").arg(vl).arg(vr)));
+    }
+
     void longLevers() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "long_boom.edit.js");

@@ -102,6 +102,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
             Eigen::Vector3d z(level->valueOf(j->axisZ[0]), level->valueOf(j->axisZ[1]), level->valueOf(j->axisZ[2]));
             mj.origin = R * o + t;
             mj.axis = R * z;
+            mj.mirrored = (R.determinant() < 0) != j->mirroredFrames;
         }
         int a = nodeIdx(j->rider[0]), b = nodeIdx(j->rider[1]);
         if (a >= 0) mj.link[0] = linkIndex[find(a)];

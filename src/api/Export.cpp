@@ -22,6 +22,7 @@ struct Part {
     std::string name;       // "base/frame" (instance path / body), unique
     std::string material;   // qualified name, may be empty
     std::string colour;
+    bool mirrored = false;  // [MIR-1] the mirror image of its Component: a different manufactured part
     const geom::Mesh* mesh;
 };
 
@@ -64,7 +65,7 @@ bool writeFile(const QString& path, const QByteArray& data, std::string& error) 
 // Binary STL, millimetres.
 QByteArray stl(const Part& p) {
     QByteArray d(80, '\0');
-    std::string header = "RobotCAD " + p.name + (p.material.empty() ? "" : " (" + p.material + ")") + ", mm";
+    std::string header = "RobotCAD " + p.name + (p.mirrored ? " MIRRORED" : "") + (p.material.empty() ? "" : " (" + p.material + ")") + ", mm";
     std::memcpy(d.data(), header.data(), std::min<size_t>(header.size(), 80));
     const auto& m = *p.mesh;
     uint32_t n = uint32_t(m.indices.size() / 3);
@@ -153,6 +154,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
         p.name = b.instance.empty() ? b.name : b.instance + "/" + b.name;
         p.material = b.material;
         p.colour = b.colour;
+        p.mirrored = b.mirrored;
         p.mesh = &b.mesh;
         parts.push_back(p);
     }
@@ -199,6 +201,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
             const auto& m = *p.mesh;
             size_t nv = m.positions.size() / 3;
             bool normals = m.normals.size() == m.positions.size();
+            if (p.mirrored) obj << "\n# " << p.name << " is a mirror image: a different part from its Component";
             obj << "\no " << p.name << "\ng " << p.name << "\nusemtl " << mat << "\n";
             for (size_t k = 0; k < nv; ++k)
                 obj << "v " << fmt(m.positions[3 * k]) << " " << fmt(m.positions[3 * k + 1]) << " " << fmt(m.positions[3 * k + 2]) << "\n";
@@ -232,7 +235,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
       << " mm, units mm) to:";
     for (auto& f : res.files) o << "\n  " << f;
     o << "\nParts:";
-    for (auto& p : parts) o << "\n  " << p.name << (p.material.empty() ? "" : " - " + p.material);
+    for (auto& p : parts) o << "\n  " << p.name << (p.mirrored ? " (mirrored)" : "") << (p.material.empty() ? "" : " - " + p.material);
     if (skipped) o << "\nLeft out: " << skipped << " construction or reference bod" << (skipped == 1 ? "y" : "ies") << ".";
     for (auto& w : res.warnings) o << "\nwarning: " << w;
     res.text = o.str();

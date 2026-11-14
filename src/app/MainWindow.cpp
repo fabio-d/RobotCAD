@@ -1033,9 +1033,15 @@ void MainWindow::refreshOutline() {
             for (auto& in : comp.instances) {
                 std::string ipath = top ? in.name : path + "/" + in.name;
                 const Component* cc = project->component(in.component);
-                QString detail = q(instanceCall(in, cc)) + (in.reference ? " (reference)" : "");
+                QString detail = q(instanceCall(in, cc)) + (in.reference ? " (reference)" : "") +
+                                 (in.mirror.empty() ? QString() : q(" mirrored across its " + in.mirror));
                 auto* it = item(parent, "instance", in.name, detail, in.doc, "instance:" + ipath, top);
-                it->setIcon(0, icons::instance(cc && cc->isTemplate(), false));
+                // [MIR-1] The mirror mark: a mirror image, a different part; its frames are left-handed.
+                it->setIcon(0, icons::instance(cc && cc->isTemplate(), !in.mirror.empty()));
+                if (!in.mirror.empty())
+                    it->setToolTip(0, it->toolTip(0) + q("\nMirror image of " + in.component + " across its own " + in.mirror +
+                                                         ": a different manufactured part; its frames are mirrored "
+                                                         "(left-handed) and its joints turn the other way."));
                 if (cc && depth < 8) addMembers(it, *cc, ipath, &comp, depth + 1);
             }
             for (const char* kind : {"material", "construction"}) {

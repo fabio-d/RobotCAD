@@ -25,6 +25,9 @@ struct MechJoint {
     std::vector<std::string> variables;     // canonical paths
     std::vector<double> values;             // current, internal units
     Eigen::Vector3d origin = Eigen::Vector3d::Zero(), axis = Eigen::Vector3d::UnitZ();   // world, at the current pose
+    // [MIR-3] Seen from the root, a positive value turns clockwise about `axis` (a left-handed sense):
+    // the joint is inside a mirrored instance, or relates mirrored frames.
+    bool mirrored = false;
 };
 
 struct Mechanism {

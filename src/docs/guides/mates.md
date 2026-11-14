@@ -24,6 +24,12 @@ The first reference's instance is the one that moves.
 Write a frame's members as `f.origin` (point), `f.x` / `f.y` / `f.z` (axes) and `f.xy` / `f.xz` / `f.yz` (planes).
 Surfaces are anchors declared as `cylinder(axis, r)` or `sphere(point, r)`.
 
+## Mirrored frames
+A frame of a mirrored instance, or one made with mirror(), is left-handed. mate_fixed and mate_offset_frame need two
+frames of the same handedness: a mirrored frame and an ordinary one are refused, because no rigid placement can make
+them coincide. Mate it to a mirrored frame (`mirror(ordinary_frame, plane)`) or with points, axes and planes
+(guide "mirroring").
+
 ## The simplest attachment
 One `mate_fixed` between two exposed frames removes all 6 DOF. Prefer it. Use the fine-grained mates when a part must
 keep some freedom, or when it is placed by features rather than by a frame.

@@ -17,6 +17,8 @@ stops existing, but an analytic anchor for that plane still works.
 - `offset(plane, d)`, `translate(frame, dx, dy, dz)`, `rotate(frame, x|y|z, angle)`,
   `frame_at(point, frame)`, `axis_through(point, axis)`, `midpoint(p, q)`.
 - `cylinder(axis, r)` and `sphere(point, r)` - surfaces (type surface), for mate_tangent.
+- `mirror(anchor, plane)` - the mirror image of an anchor about a plane. A mirrored frame is left-handed and mates
+  only to mirrored frames (guide "mirroring").
 - `inst.anchor` - an anchor an instance exposes, in this Component's frame, with members (`cyl.top_frame.xy`).
 Lengths and angles are expressions with units and may use dimensions: `offset(origin.xy, wall)`.
 `offset(plane, d)` moves the plane along its own normal: a positive d goes the way the normal points, a negative d
@@ -29,6 +31,10 @@ normal points.
 Name them for what and where they are (`top_frame`, `mount_hole_a_axis`), and say in the doc which way they point.
 A frame lets a parent fix all six DOF with one mate. A Component with rotational symmetry must expose a
 frame or a reference direction, not only its axis, or nothing can constrain its spin.
+Name members by role, not by side (`inboard_hole`, not `left_hole`): a Component may be mirrored later, and its
+names then appear on both sides (guide "mirroring").
+A mirrored instance's frames, origin included, are mirrored (left-handed) frames; list_anchors marks them
+`mirrored: true` (guide "mirroring").
 
 ## Exposure
 Nothing is public unless exposed. expose_anchor / expose_dimension / expose_layer make a member public to parents,

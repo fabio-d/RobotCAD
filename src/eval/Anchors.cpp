@@ -50,6 +50,29 @@ SymPlacement transformed(const SymPlacement& p, const V3& t, const Var qv[4]) {
     return r;
 }
 
+int mirrorAxis(const std::string& plane) {
+    if (plane == "origin.yz") return 0;
+    if (plane == "origin.xz") return 1;
+    if (plane == "origin.xy") return 2;
+    return -1;
+}
+
+SymPlacement reflectedLocal(const SymPlacement& p, int axis) {
+    auto flip = [&](V3 v) {
+        if (axis == 0) v.x = v.x * -1.0;
+        else if (axis == 1) v.y = v.y * -1.0;
+        else v.z = v.z * -1.0;
+        return v;
+    };
+    SymPlacement r = p;
+    r.o = flip(p.o);
+    r.x = flip(p.x);
+    r.y = flip(p.y);
+    r.z = flip(p.z);
+    if (p.type == "frame") r.mirrored = !p.mirrored;
+    return r;
+}
+
 AnchorEvaluator::AnchorEvaluator(ComponentSystem& cs) : cs_(cs) {}
 
 Var AnchorEvaluator::scalar(const expr::NodePtr& n, expr::Dim dim, const std::string& what) {
@@ -77,6 +100,7 @@ Placement AnchorEvaluator::numeric(const SymPlacement& p) const {
     r.y = v(p.y);
     r.z = v(p.z);
     r.surface = p.surface;
+    r.mirrored = p.mirrored;
     if (p.radius.g) r.radius = cs_.valueOf(p.radius);
     return r;
 }
@@ -190,6 +214,8 @@ SymPlacement AnchorEvaluator::nameRef(const std::string& path, const std::string
             std::string why;
             auto local = child->anchors().symExposed(rest, &why);
             if (!local) throw reject("private_member", what + ": " + why, {}, "anchors", {path});
+            // [MIR-1, MIR-2] A mirrored instance: the anchor's mirror image in the child's frame, then placed.
+            if (int ax = mirrorAxis(comp.instance(inst)->mirror); ax >= 0) local = reflectedLocal(*local, ax);
             const PlacementVars* pv = cs_.placement(inst);
             auto& s = cs_.system();
             V3 t{s.var(pv->t[0]), s.var(pv->t[1]), s.var(pv->t[2])};
@@ -359,6 +385,22 @@ SymPlacement AnchorEvaluator::eval(const expr::NodePtr& n, const std::string& wh
             a.type = "point";
             return a;
         }
+        if (f == "mirror") {
+            // [MIR-2c] The mirror image of an anchor about a plane: a frame becomes a mirrored
+            // (left-handed) frame, so that it can be mated to a mirrored instance's frame.
+            arity(2);
+            SymPlacement p = eval(n->args[0], what);
+            SymPlacement pl = eval(n->args[1], what);
+            need(pl, {"plane"}, "mirror (second argument)");
+            Var nn = dot(pl.z, pl.z);
+            auto dir = [&](const V3& v) { return v - pl.z * (dot(v, pl.z) * 2.0 / nn); };
+            p.o = p.o - pl.z * (dot(p.o - pl.o, pl.z) * 2.0 / nn);
+            p.x = dir(p.x);
+            p.y = dir(p.y);
+            p.z = dir(p.z);
+            if (p.type == "frame") p.mirrored = !p.mirrored;
+            return p;
+        }
         if (f == "cylinder" || f == "sphere") {
             arity(2);
             SymPlacement p = eval(n->args[0], what);
@@ -370,7 +412,7 @@ SymPlacement AnchorEvaluator::eval(const expr::NodePtr& n, const std::string& wh
         }
         throw reject("invalid_anchor",
                      what + ": unknown anchor function `" + f +
-                         "`; available: offset, translate, rotate, frame_at, axis_through, midpoint, cylinder, sphere",
+                         "`; available: offset, translate, rotate, frame_at, axis_through, midpoint, cylinder, sphere, mirror",
                      {}, "anchors");
     }
     throw reject("invalid_anchor", what + ": `" + expr::toText(n) + "` is not an anchor expression", {}, "anchors");

@@ -184,6 +184,9 @@ struct Instance : MemberBase {
     Bindings bindings;                             // parameter -> expression over this Component's parameters
     bool reference = false;                        // [INS-4] shown and measurable, never part of the product
     std::string pose;                              // [JX-4] pinned to this pose of the child: rigid here
+    // [MIR-1] Mirrored across this plane of the child's own origin frame ("origin.xy", "origin.xz" or
+    // "origin.yz"); empty = not mirrored. Its frames are left-handed mirrored frames [MIR-2].
+    std::string mirror;
 };
 
 // [JNT-1] A joint: a relation between the links that carry anchors a and b

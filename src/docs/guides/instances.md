@@ -10,6 +10,9 @@ at any level. Two bodies that move relative to each other must come from separat
 - `bind` sets the child's parameters, as expressions over the containing Component's parameters (never over
   dimensions). Change one later with `set_binding`.
 - `reference: true` makes an instance that is drawn ghosted and is not part of the product.
+- `mirror: "origin.xz"` (or origin.xy, origin.yz: a plane of the child's own frame) makes the instance the
+  Component's mirror image: the other-hand part. Its frames become mirrored (left-handed) frames, which mate only to
+  mirrored frames, and its joints turn the other way. Read guide "mirroring" before using it.
 - A Component cannot contain itself, directly or through others.
 - `move_instance` changes only the starting placement, like dragging. Directions fixed by mates snap back. Use it to
   start near the intended branch, or to set a placement DOF you leave free on purpose.

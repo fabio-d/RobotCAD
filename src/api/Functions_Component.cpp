@@ -713,7 +713,7 @@ void registerComponentFunctions(Registry& r) {
                           "`origin` frame and its planes (origin.xy, origin.xz, origin.yz) and axes (origin.x, "
                           "origin.y, origin.z) always exist and are not listed. Query anchors (types faces and edges) "
                           "list what they find on the built geometry instead of a placement.",
-           .reply = "array of { name, type, definition, doc, origin: [x,y,z] mm, x, y, z: unit vectors of the frame "
+           .reply = "array of { name, type, definition, doc, mirrored?: true for a mirrored (left-handed) frame, origin: [x,y,z] mm, x, y, z: unit vectors of the frame "
                     "(for an axis z is the direction, for a plane z is the normal) }.",
            .errors = {"unknown Component", "an anchor that cannot be evaluated (named)"},
            .guides = {"anchors"},
@@ -762,6 +762,7 @@ void registerComponentFunctions(Registry& r) {
                        m["y"] = vec(pl.y);
                        m["z"] = vec(pl.z);
                    }
+                   if (pl.mirrored) m["mirrored"] = true;   // [MIR-2] a left-handed frame, reported as such
                    auto ex = exposedAs(c, "anchor", an.name);
                    if (!ex.empty()) m["exposed_as"] = QString::fromStdString(ex);
                    out.push_back(m);

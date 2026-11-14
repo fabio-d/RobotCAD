@@ -662,7 +662,7 @@ void registerMotionFunctions(Registry& r) {
                           "[LNK-4]. Joints are listed with their links, range, current value and axis in this "
                           "Component's frame. Drivers are the motor joints (all joints when none is a motor) [GM-5].",
            .reply = "{ links: [{ name: \"L0\", fixed, members: instance paths (\"\" = own bodies), bodies: body paths }], "
-                    "joints: [{ name, path, exposed_as?, type, motor, links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
+                    "joints: [{ name, path, exposed_as?, mirrored?: text when positive turns the other way (inside a mirrored instance), type, motor, links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
                     "path: the internal instance path, value, range?, unit }], axis: [x,y,z], origin: [x,y,z] mm, doc }], "
                     "loops: [] (open chains), drivers: variable names (as poses take them), mechanism_dof, design_dof, flags: [text], problems: [Problem], summary: one line }.",
            .errors = {"unknown Component", "unknown pose"},
@@ -720,6 +720,9 @@ void registerMotionFunctions(Registry& r) {
                                  {"origin", v3(mj.origin)},
                                  {"doc", QString::fromStdString(mj.joint->decl.doc)}};
                    if (!mj.exposedAs.empty()) m["exposed_as"] = QString::fromStdString(mj.exposedAs);
+                   if (mj.mirrored)   // [MIR-3, MIR-4]
+                       m["mirrored"] = "positive turns clockwise about the axis seen from its tip (the mirror image of "
+                                       "the joint's own sense); remap when exposing to choose the sign";
                    if (mj.joint->pinnedByParent) m["pinned"] = true;
                    joints.push_back(m);
                }
@@ -743,7 +746,8 @@ void registerMotionFunctions(Registry& r) {
                    text += seen + (seen != mj.path ? " (" + mj.path + ")" : "") + " " + mj.joint->decl.type +
                            (mj.joint->decl.motor ? ", motor" : "") + ", " +
                            (mj.link[0] >= 0 ? mech.links[size_t(mj.link[0])].name : "?") + "-" +
-                           (mj.link[1] >= 0 ? mech.links[size_t(mj.link[1])].name : "?") + ", axis " + describeAxis(mj.axis) + "\n";
+                           (mj.link[1] >= 0 ? mech.links[size_t(mj.link[1])].name : "?") + ", axis " + describeAxis(mj.axis) +
+                           (mj.mirrored ? " (mirrored: positive turns clockwise about it)" : "") + "\n";
                }
                auto dof = cs->dofReport();
                if (boolField(opts, "brief"))

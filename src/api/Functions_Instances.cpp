@@ -222,16 +222,20 @@ void registerInstanceFunctions(Registry& r) {
            .args = {{"component", "string", "the Component that will contain the instance", false},
                     {"name", "string", "instance name: what this part is here (\"left_wheel\", \"cyl\")", false},
                     {"of", "string", "qualified name of the Component to instantiate", false},
-                    {"options", "{ doc: string, bind?: { [parameter]: number | string | boolean }, reference?: boolean, requires?: string, pose?: string }",
+                    {"options", "{ doc: string, bind?: { [parameter]: number | string | boolean }, reference?: boolean, requires?: string, pose?: string, mirror?: \"origin.xy\" | \"origin.xz\" | \"origin.yz\" }",
                      "doc (required): what the instance is for; bind: parameter values, as expressions over this "
-                     "Component's parameters; reference: shown and measurable but not part of the product", false}},
+                     "Component's parameters; reference: shown and measurable but not part of the product; mirror: "
+                     "the mirror image of the Component across that plane of ITS OWN origin frame (guide "
+                     "\"mirroring\": its frames become left-handed)", false}},
            .returns = "{ ok: true, design_dof_added: 6, exposes: { dimensions, anchors, layers } }",
            .summary = "Add an instance of another Component (an object of that class)",
            .description = "Adds an instance [INS-1]. It starts at the Component's origin with six free placement DOF "
                           "[INS-2]; mate it to place it (guide \"mates\"). Only the members the child exposes can be "
                           "used from here [EXP-6]; the reply lists them. A Component cannot contain itself, directly "
                           "or through others [CMP-3]. The child's free exposed dimensions become unknowns here "
-                          "[SOL-3].",
+                          "[SOL-3]. With `mirror` the instance is the Component's mirror image [MIR-1]: a different "
+                          "manufactured part, whose frames are mirrored (left-handed) and cannot be fixed to ordinary "
+                          "frames, and whose joints turn the other way; read guide \"mirroring\" first.",
            .reply = "{ ok: true, design_dof_added: 6, exposes: the child's public dimensions, anchors and layers }.",
            .errors = {"unknown Component (did you mean)", "Component cycle", "duplicate name", "unknown parameter",
                       "missing doc"},
@@ -270,6 +274,14 @@ void registerInstanceFunctions(Registry& r) {
                in.requires_ = field(opts, "requires").value_or("");
                // [JX-4] Pinned to one of the child's poses: rigid here.
                in.pose = field(opts, "pose").value_or("");
+               // [MIR-1] The plane is named explicitly; there is no default.
+               in.mirror = field(opts, "mirror").value_or("");
+               if (!in.mirror.empty() && eval::mirrorAxis(in.mirror) < 0)
+                   throw reject("invalid_mirror",
+                                "add_instance: mirror must be a plane of the Component's own origin frame: \"origin.xy\", "
+                                "\"origin.xz\" or \"origin.yz\", not " + q(in.mirror) + " [MIR-1]",
+                                "pick the plane the mirror image is reflected across, in the child's frame: for a part "
+                                "built with +Y outward, origin.xz makes the other side's part", "mirroring");
                if (!in.pose.empty() && !eval::poseExists(ctx.project, child, in.pose))
                    throw reject("unknown_pose", "add_instance: " + eval::unknownPoseMessage(ctx.project, child, in.pose), {}, "joints");
                QJSValue bind = opts.property("bind");
@@ -285,6 +297,16 @@ void registerInstanceFunctions(Registry& r) {
                }
                insertSorted(c.instances, in);
                QVariantMap m{{"ok", true}, {"design_dof_added", 6}, {"exposes", exposedSummary(child)}};
+               if (!in.mirror.empty()) {
+                   // [MIR-4] Say what mirroring means here, every time.
+                   m["mirrored"] = QString::fromStdString(
+                       q(name) + " is the mirror image of " + q(of) + " across its own " + in.mirror +
+                       ": a different manufactured part (exported as \"" + of + " (mirrored)\"). Its frames, origin "
+                       "included, are mirrored (left-handed) frames: a fixed mate or a joint to an ordinary frame is "
+                       "refused; mate it to mirror(<frame>, <plane>) or with points, axes and planes. Joints inside it "
+                       "turn the other way seen from here: check get_mechanism's axes and remap when exposing. Guide "
+                       "\"mirroring\".");
+               }
                if (in.reference) m["note"] = "a reference instance: drawn ghosted, not part of the product";
                return reply(ctx, m);
            }});

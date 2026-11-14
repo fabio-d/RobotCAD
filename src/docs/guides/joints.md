@@ -48,6 +48,9 @@ expose_joint(C, "pan_servo.shaft", {as: "pan", remap: "pan = shaft - 90deg", ran
 C's parents, moves its zero and may turn its sign: `tilt = -(shaft - 90deg)` makes tilt 0 where the shaft is at 90
 degrees, positive the other way. In the remap the joint is written by its own last name (`shaft`). The range may only
 narrow the joint's range, in the exposed units.
+A joint inside a mirrored instance turns the other way (get_mechanism marks it `mirrored`): a remap with a minus sign,
+`fold_r = -fold`, makes one name mean the same motion on both sides (guide "mirroring"). A joint between a mirrored
+frame and an ordinary one is refused, as a fixed mate is.
 
 ## Poses
 A pose is a named set of joint values. Every articulated Component needs `home`: geometry, measurements, checks and
