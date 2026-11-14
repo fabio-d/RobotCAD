@@ -39,7 +39,7 @@ public:
     bool canUndo() const;
     bool canRedo() const;
 
-    // Save tracking (outside git mode).
+    // Save tracking.
     void markSaved();
     bool isSaved() const;
 

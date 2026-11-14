@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QCloseEvent>
 #include <QFileDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -212,16 +213,11 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     monitor_ = new MonitorWindow(session_);
     monitor_->setWindowFlags(Qt::Widget);
     monitor_->hide();
-    connect(monitor_, &MonitorWindow::openRevision, this, [this](int rev) {
-        auto* t = currentTab();
-        openComponent(t ? q(t->component) : "Main", rev);
-        raise();
-    });
 
     // Menus and tool bar.
     auto* file = menuBar()->addMenu("&File");
     auto* saveAct = file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
-    saveAct->setToolTip("Write the current revision to disk (outside git mode)");
+    saveAct->setToolTip("Write the current revision to disk");
     file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
     file->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
     file->addSeparator();
@@ -230,7 +226,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
     auto* fitAct = view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
-    fitAct->setToolTip("Fit everything in the view (F)");
+    fitAct->setToolTip("Frame the whole Component (F); a row's context menu has Find in 3D view for one item");
     // [UI-V9] Standard views; the one shown is checked (none after orbiting).
     auto* viewGroup = new QActionGroup(this);
     viewGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
@@ -296,9 +292,25 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         modes->addAction(a);
     }
     selectAction_->setChecked(true);
+    // [UI-SH1] Screenshot: the current view freezes into a picture to draw on and copy.
+    screenshotAction_ = view->addAction("Screens&hot", QKeySequence("P"), this, [this](bool on) {
+        Tab* t = currentTab();
+        if (!t) {
+            screenshotAction_->setChecked(false);
+            return;
+        }
+        if (on) {
+            t->view->startScreenshot();
+            t->view->setFocus();
+        } else {
+            t->view->endScreenshot();
+        }
+    });
+    screenshotAction_->setCheckable(true);
+    screenshotAction_->setToolTip("Screenshot (P): freeze the view, draw on it, Ctrl+C or Return copies it; Esc leaves");
     selectAction_->setToolTip("Select mode: a click selects in the outline, a double click enters an instance (S)");
     measureAction_->setToolTip("Measure mode: click two things for the distance between them (M). "
-                               "CTRL+click on the same spot picks the next thing under it");
+                               "Shift+click on the same spot picks the next thing under it; Ctrl+click picks the axes to measure along");
     backAction_ = view->addAction(style()->standardIcon(QStyle::SP_ArrowBack), "&Back", QKeySequence("Alt+Left"), this, &MainWindow::goBack);
     backAction_->setToolTip("Back out of the entered instance (Alt+Left)");
     homeAction_ = view->addAction(style()->standardIcon(QStyle::SP_DirHomeIcon), "&Home (top level)", QKeySequence("Alt+Home"), this, &MainWindow::goHome);
@@ -312,7 +324,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         help_->raise();
         help_->activateWindow();
     });
-    help->addAction("Read me first", this, &MainWindow::showReadMeFirst);
     help->addSeparator();
     help->addAction("&About RobotCAD", this, [this] {
         QMessageBox::about(this, "About RobotCAD",
@@ -334,14 +345,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     selectAction_->setIconText("Select");
     measureAction_->setIconText("Measure");
     xrayAction_->setIconText("X-ray");
-    referenceButton_ = new QToolButton;
-    referenceButton_->setPopupMode(QToolButton::InstantPopup);
-    referenceButton_->setText("Axes: world");
-    referenceButton_->setToolTip("The axes along which a point-to-point distance is split (world, or a frame anchor's)");
-    referenceButton_->setMenu(new QMenu(referenceButton_));
-    connect(referenceButton_->menu(), &QMenu::aboutToShow, this, &MainWindow::refreshReferenceMenu);
-    referenceButton_->setEnabled(false);
-    vb->addWidget(referenceButton_);
     vb->addSeparator();
     vb->addAction(backAction_);
     vb->addAction(homeAction_);
@@ -480,20 +483,17 @@ MainWindow::Tab* MainWindow::currentTab() {
 }
 
 std::shared_ptr<const Project> MainWindow::projectFor(const Tab& t) const {
-    if (t.pinnedRevision)
-        if (auto r = session_->revisions().get(t.pinnedRevision)) return r->project;
     return session_->revisions().current().project;
 }
 
-void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
+void MainWindow::openComponent(const QString& qn) {
     for (auto& t : tabList_)
-        if (q(t->component) == qn && t->pinnedRevision == pinnedRevision) {
+        if (q(t->component) == qn) {
             tabs_->setCurrentWidget(t->page);
             return;
         }
     auto tab = std::make_unique<Tab>();
     tab->component = qn.toStdString();
-    tab->pinnedRevision = pinnedRevision;
     tab->view = new View3D;
     tab->view->setXRay(xray_);
     tab->page = tab->view;
@@ -504,12 +504,18 @@ void MainWindow::openComponent(const QString& qn, int pinnedRevision) {
     tab->view->setOrtho(ortho_);
     tab->view->setBlueprints(script::blueprints(tab->component));
     connect(tab->view, &View3D::viewChanged, this, &MainWindow::refreshViewButtons);
+    connect(tab->view, &View3D::screenshotEnded, this, [this] {
+        if (screenshotAction_) screenshotAction_->setChecked(false);
+    });
+    connect(tab->view, &View3D::screenshotCopied, this, [this] {
+        statusBar()->showMessage("Screenshot copied to the clipboard", 4000);
+    });
     connect(tab->view, &View3D::selected, this, [this](const QString& id) { selectInOutline(id.toStdString()); });
     connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
     connect(tab->view, &View3D::measured, this, [this](const QString& t) {
         if (!t.isEmpty()) statusBar()->showMessage(t.section('\n', 0, 0));
     });
-    QString title = qn + (pinnedRevision ? QString(" @ #%1").arg(pinnedRevision) : QString());
+    QString title = qn;
     Tab* raw = tab.get();
     tabList_.push_back(std::move(tab));
     tabs_->addTab(raw->page, title);
@@ -575,6 +581,22 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
 
 void MainWindow::onRevisionChanged() {
     refreshTree();
+    // A tab whose Component no longer exists (deleted or renamed) closes, and the status bar says so.
+    {
+        auto project = session_->revisions().current().project;
+        QStringList closed;
+        for (size_t i = 0; i < tabList_.size();) {
+            Tab* t = tabList_[i].get();
+            if (project->component(t->component)) { ++i; continue; }
+            closed << q(t->component);
+            QWidget* page = t->page;
+            tabs_->removeTab(tabs_->indexOf(page));
+            tabList_.erase(tabList_.begin() + long(i));
+            page->deleteLater();
+        }
+        if (!closed.isEmpty())
+            statusBar()->showMessage("Closed " + closed.join(", ") + ": no longer in the project (deleted or renamed)", 8000);
+    }
     for (auto& t : tabList_) {   // a pose that no longer resolves falls back to home
         auto project = projectFor(*t);
         if (!t->poseName.empty() && project->component(t->component) &&
@@ -584,18 +606,19 @@ void MainWindow::onRevisionChanged() {
         }
     }
     for (auto& t : tabList_)
-        if (!t->pinnedRevision) refreshTab(*t, true);
+        refreshTab(*t, true);
     onTabChanged();
     refreshStatus();
 }
 
 void MainWindow::onTabChanged() {
+    for (auto& t : tabList_)   // [UI-SH1] navigating away ends a screenshot
+        if (t.get() != currentTab()) t->view->endScreenshot();
     if (Tab* t = currentTab()) applyContext(*t);
     else {
         backAction_->setEnabled(false);
         homeAction_->setEnabled(false);
     }
-    referenceButton_->setEnabled(currentTab() && mode_ == View3D::Mode::Measure);
     refreshViewButtons();
     refreshOutline();
     refreshProblems();
@@ -733,6 +756,7 @@ void MainWindow::refreshMotion() {
         s->setValue(int(std::lround(outerOf(current[path]) * f * 10)));
         auto* value = new QLabel(QString::number(outerOf(current[path]) * f, 'f', 1) + (j.angle ? " deg" : " mm"));
         value->setMinimumWidth(70);
+        s->setMinimumWidth(120);   // a narrow panel must not squeeze the slider into a dot
         auto* row = new QWidget;
         auto* rl = new QHBoxLayout(row);
         rl->setContentsMargins(0, 0, 0, 0);
@@ -740,6 +764,7 @@ void MainWindow::refreshMotion() {
         rl->addWidget(value);
         std::string label = alias.count(path) ? alias[path] + " (" + path + ")" : path;
         auto* name = new QLabel(q(label));
+        name->setWordWrap(true);
         if (j.joint) name->setToolTip(q(j.joint->doc));
         form->addRow(name, row);
         connect(s, &QSlider::valueChanged, this, [this, path, f, value, scale, offset, chooser, angle = j.angle](int v) {
@@ -749,7 +774,6 @@ void MainWindow::refreshMotion() {
             t->poseName.clear();
             t->poseFromMcp = false;
             chooser->setText("(custom)");
-            for (QAction* a : chooser->menu()->actions()) a->setChecked(false);
             value->setText(QString::number(v / 10.0, 'f', 1) + (angle ? " deg" : " mm"));
             refreshTab(*t, true, true);
             poseTimer_->start();
@@ -784,7 +808,7 @@ void MainWindow::refreshSource() {
         return;
     }
     auto project = projectFor(*t);
-    QString title = q(t->component) + (t->pinnedRevision ? QString(" @ #%1").arg(t->pinnedRevision) : QString());
+    QString title = q(t->component);
     sourceWindow_->setWindowTitle("RobotCAD - Source of " + title);
     const Component* c = project->component(t->component);
     int scroll = source_->verticalScrollBar()->value();
@@ -1040,7 +1064,31 @@ void MainWindow::onOutlineChanged(QTreeWidgetItem* it) {
 
 void MainWindow::onOutlineMenu(const QPoint& pos) {
     QTreeWidgetItem* it = outline_->itemAt(pos);
-    if (!it || it->data(0, Qt::UserRole + 1).toString() != "instance") return;
+    if (!it) return;
+    QMenu menu;
+    // [UI-S3] Every row: find what it stands for in the 3D view (selected and framed).
+    {
+        const std::string id = it->data(0, Qt::UserRole).toString().toStdString();
+        QAction* find = menu.addAction("Find in 3D view", this, [this, id] {
+            Tab* t = currentTab();
+            if (!t) return;
+            if (id == "root") {
+                t->view->fitAll();
+                return;
+            }
+            t->view->setSelected(id);
+            t->view->fitTo(id);
+        });
+        Tab* t = currentTab();
+        bool drawn = t && !id.empty() && (id == "root" || t->view->hasDrawn(id));
+        find->setEnabled(drawn);
+        if (!drawn) find->setText("Find in 3D view (nothing drawn for this row)");
+    }
+    if (it->data(0, Qt::UserRole + 1).toString() != "instance") {
+        menu.exec(outline_->viewport()->mapToGlobal(pos));
+        return;
+    }
+    menu.addSeparator();
     // "Hide all X" / "Show all X" below this Component, recursively.
     std::map<std::string, std::pair<int, int>> counts;   // kind -> (rows, checked rows)
     std::function<void(QTreeWidgetItem*)> count = [&](QTreeWidgetItem* x) {
@@ -1055,7 +1103,6 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
         }
     };
     count(it);
-    QMenu menu;
     for (auto& k : kKinds) {
         if (!k.geometric || !counts.count(k.key)) continue;
         bool any = counts[k.key].second > 0;
@@ -1079,7 +1126,7 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
             applyVisibility();
         });
     }
-    if (!menu.isEmpty()) menu.exec(outline_->viewport()->mapToGlobal(pos));
+    menu.exec(outline_->viewport()->mapToGlobal(pos));
 }
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
@@ -1231,8 +1278,33 @@ void MainWindow::refreshStatus() {
     statusMcp_->setText("MCP: " + server_->url());
     auto cur = session_->revisions().current();
     statusRevision_->setText(QString("revision #%1").arg(cur.id));
-    if (session_->gitMode()) statusSaved_->setText("git mode");
-    else statusSaved_->setText(session_->unsaved() ? "<b style='color:#B02020'>unsaved</b>" : "saved");
+    statusSaved_->setText(session_->unsaved() ? "<b style='color:#B02020'>unsaved</b>" : "saved");
+}
+
+// Closing with unsaved changes asks first; a call the model is running is waited for.
+void MainWindow::closeEvent(QCloseEvent* e) {
+    if (!session_->unsaved()) {
+        e->accept();
+        return;
+    }
+    auto choice = QMessageBox::question(this, "Unsaved changes",
+                                        "The design has changes that are not saved. Save them before closing?",
+                                        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (choice == QMessageBox::Cancel) {
+        e->ignore();
+        return;
+    }
+    if (choice == QMessageBox::Save) {
+        auto future = session_->submit("save", {}, "ui");
+        future.waitForFinished();   // after any running call: one worker thread
+        auto r = future.result();
+        if (r.isError) {
+            QMessageBox::warning(this, "Save", q(r.text) + "\n\nThe window stays open.");
+            e->ignore();
+            return;
+        }
+    }
+    e->accept();
 }
 
 void MainWindow::save() {
@@ -1247,18 +1319,6 @@ void MainWindow::save() {
     watcher->setFuture(session_->submit("save", {}, "ui"));
 }
 
-void MainWindow::showReadMeFirst() {
-    // [TERM-3] The caution on "part" appears early in the UI help.
-    QMessageBox::information(
-        this, "Read me first",
-        "<p><b>A Component is not a part.</b> A Component is a reusable definition, like a class. A <i>part</i> is "
-        "one body in a material layer: a real, manufactured piece.</p>"
-        "<p>The design is authored by an AI model through MCP. This window is for watching, inspecting and "
-        "verifying; it does not edit the design. Saving writes the current revision to disk.</p>"
-        "<p>Expose (make public to a parent) is not export (write a file). A mate (rigid) is not a joint "
-        "(leaves motion). An anchor is not a Bezier control point.</p>"
-        "<p>Connect your MCP client to <tt>" + server_->url() + "</tt>.</p>");
-}
 
 } // namespace rc::app
 
@@ -1377,33 +1437,10 @@ void MainWindow::setMode(View3D::Mode m) {
     mode_ = m;
     for (auto& t : tabList_) t->view->setMode(m);
     (m == View3D::Mode::Select ? selectAction_ : measureAction_)->setChecked(true);
-    referenceButton_->setEnabled(currentTab() && m == View3D::Mode::Measure);
     statusBar()->showMessage(m == View3D::Mode::Measure
-                                 ? "Measure: click two things (vertex, edge, face, anchor). CTRL+click the same spot for what is behind."
-                                 : "Select: a click selects in the outline; a double click enters an instance.",
+                                 ? "Measure: click two things (vertex, edge, face, anchor). Shift+click the same spot for what is behind; Ctrl+click sets the axes."
+                                 : "Select: a click selects in the outline (Shift+click the same spot for what is behind); a double click enters an instance.",
                              6000);
-}
-
-void MainWindow::refreshReferenceMenu() {
-    QMenu* menu = referenceButton_->menu();
-    menu->clear();
-    Tab* t = currentTab();
-    if (!t) return;
-    auto choose = [this](const std::string& id, const QString& text) {
-        if (Tab* tt = currentTab()) tt->view->setMeasureReference(id);
-        referenceButton_->setText("Axes: " + text);
-    };
-    auto* w = menu->addAction("World axes", this, [choose] { choose("", "world"); });
-    w->setCheckable(true);
-    w->setChecked(t->view->measureReference().empty());
-    menu->addSeparator();
-    for (auto& [id, label] : t->view->frameAnchors()) {
-        QString name = label.section('`', 1, 1);
-        QString path = q(id).startsWith("instance:") ? q(id).mid(9).section("/anchor:", 0, 0) + "." : QString();
-        auto* a = menu->addAction("Frame " + path + name, this, [choose, id, path, name] { choose(id, path + name); });
-        a->setCheckable(true);
-        a->setChecked(t->view->measureReference() == id);
-    }
 }
 
 // The outline row for a view id: the row itself, else the nearest row above it

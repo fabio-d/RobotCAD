@@ -8,7 +8,7 @@ What this version does not do, so you can tell the user.
   and poses), measurements, interference checks, branch retry, revisions, save, and mesh export (the export_mesh
   tool: STL, one file per part, or OBJ with material names and colours).
   Not yet: envelopes, snapshots and at_pose checks (6), libraries, import, mirroring and the free joint (7), closed
-  loops, goal-defined poses, couplings and motion tables (8), git, STEP and URDF export and drawings (9).
+  loops, goal-defined poses, couplings and motion tables (8), STEP and URDF export and drawings (9).
 - Mechanisms are open chains: a joint inside one link, or one that closes a loop, is rejected. Poses are by value.
 - A sweep labels all faces made by one profile curve alike, whichever path curve they follow (count them with
   {count: N}).

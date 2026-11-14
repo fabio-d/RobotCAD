@@ -6,6 +6,7 @@
 #include "geom/Build.h"
 #include "script/Blueprints.h"
 
+#include <QImage>
 #include <QMatrix4x4>
 #include <QOpenGLBuffer>
 #include <QOpenGLFramebufferObject>
@@ -52,7 +53,7 @@ struct Scene {
     std::vector<SceneAnchor> anchors;
 };
 
-// [UI-S1] What the cursor would pick: candidates under it, nearest first (CTRL+click on the same
+// [UI-S1] What the cursor would pick: candidates under it, nearest first (Shift+click on the same
 // spot steps to the next one, deeper).
 struct PickItem {
     enum Kind { None, Vertex, Edge, Face, Anchor, Curve } kind = None;
@@ -89,6 +90,10 @@ public:
     bool isHidden(const std::string& id) const;
     void setHighlighted(const std::set<std::string>& ids);
     void fitAll();
+    // Frames an item and everything under it ("instance:a", "layer:x", "anchor:p"); false when it
+    // has nothing drawn. "" frames everything.
+    bool fitTo(const std::string& id);
+    bool hasDrawn(const std::string& id) const;   // something in the scene is that item or under it
     void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
     QString viewName() const { return viewName_; }   // "" after orbiting
     void setOrtho(bool on);
@@ -111,21 +116,34 @@ public:
 
     void setMode(Mode m);
     Mode mode() const { return mode_; }
+    // [UI-SH1] Screenshot: the view freezes into a picture to draw on (left drag; right click for
+    // the colours and the eraser); Ctrl+C or Return copies what is visible to the clipboard. Any
+    // navigation, a new scene or Esc ends it (screenshotEnded).
+    void startScreenshot();
+    void endScreenshot();
+    bool screenshotting() const { return shot_; }
+    QImage screenshotImage() const;            // what Ctrl+C copies
+    void copyScreenshot();
     // [UI-S2] Entered instance ("a/b"; "" = the whole Component): the rest is drawn ghosted
     // and cannot be picked.
     void setContext(const std::string& instancePath);
     const std::string& context() const { return context_; }
     bool inContext(const std::string& id) const;
     void setSelected(const std::string& id);
-    // The reference for point-to-point components: "" = world axes, else a frame anchor's id.
-    void setMeasureReference(const std::string& anchorId);
-    const std::string& measureReference() const { return reference_; }
-    std::vector<std::pair<std::string, QString>> frameAnchors() const;   // id, label (in context)
+    // [UI-V5] The reference axes for point-to-point components, picked with Ctrl+click: a frame
+    // anchor (its axes), a planar face or plane anchor (two in-plane axes and the normal), or a
+    // straight edge or axis anchor (along it and two across). Nothing picked = world axes.
+    // Returns false (and keeps the reference) when the item cannot be a reference.
+    bool setMeasureReference(const PickItem& it);
+    void clearMeasureReference();
+    const QString& measureReferenceName() const { return refName_; }   // "" = world axes
     void clearMeasure();
     const Measurement& measurement() const { return measurement_; }
     // For tests and the window: candidates under a widget position; picking as a click would.
     std::vector<PickItem> candidates(const QPoint& p) const;
-    void clickAt(const QPoint& p, bool ctrl);
+    // A click: `deeper` (Shift) on the same spot steps to the next item behind; `asReference` (Ctrl)
+    // in measure mode picks the reference axes instead of a measured item.
+    void clickAt(const QPoint& p, bool deeper, bool asReference = false);
     const std::vector<PickItem>& measureItems() const { return items_; }
     QPointF toScreen(const QVector3D& w) const;   // widget position of a world point
 
@@ -135,6 +153,8 @@ signals:
     void enterRequested(const QString& id);   // select mode: a double click on something
     void measured(const QString& text);       // measure mode: the result changed ("" = cleared)
     void viewChanged();                       // the standard view or the projection changed
+    void screenshotEnded();
+    void screenshotCopied();
 
 protected:
     void initializeGL() override;
@@ -147,6 +167,7 @@ protected:
     void wheelEvent(QWheelEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
+    void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
 
 private:
@@ -205,12 +226,27 @@ private:
     QString hoverText_;
     bool isHighlighted(const std::string& id) const;
 
+    // Screenshot state: the frozen picture (logical size shotSize_), the drawing on it, the pen.
+    bool shot_ = false, capturing_ = false, drawing_ = false;
+    QImage shotImage_, ink_;
+    QSize shotSize_;
+    QColor pen_ = QColor(220, 30, 30);
+    bool eraser_ = false;
+    QPoint lastInk_;
+    QPoint shotOffset() const;                // where the picture's top left sits in the widget
+    void screenshotMenu(const QPoint& at);
+    void drawScreenshot();
+
     Mode mode_ = Mode::Select;
-    std::string context_, selected_, reference_;
+    std::string context_, selected_;
+    QVector3D refAxes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    QString refName_, refAxisNames_[3] = {"dX", "dY", "dZ"};
+    std::string refId_;                   // the scene id of the reference item, "" = world
+    PickItem refItem_;                    // drawn in green
     QPoint pressPos_;
     bool pressMoved_ = false;
     QPoint lastClick_{-1000, -1000};
-    int cycle_ = 0;                       // CTRL+click on the same spot: index into the candidates
+    int cycle_ = 0;                       // Shift+click on the same spot: index into the candidates
     std::vector<PickItem> hoverCands_;    // under the cursor (measure mode: snap)
     QPoint hoverPos_;
     std::vector<PickItem> items_;         // measure mode: the picked items (0..2)

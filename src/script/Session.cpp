@@ -73,16 +73,6 @@ std::vector<MonitorEntry> Session::monitor() const {
     return monitor_;
 }
 
-bool Session::gitMode() const {
-    auto root = revisions_.current().project->root;
-    if (root.empty()) return false;
-    QDir d(QString::fromStdString(root));
-    while (true) {
-        if (QFileInfo::exists(d.filePath(".git"))) return true;
-        if (!d.cdUp()) return false;
-    }
-}
-
 QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& args, const std::string& source,
                                    const std::string& requestKey) {
     return QtConcurrent::run(&pool_, [this, tool, args, source, requestKey] { return call(tool, args, source, requestKey); });
@@ -184,7 +174,7 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
         Revision rv = revisions_.pushEdit(std::move(*r.project), "edit", entry.callId);
         entry.revisionId = rv.id;
         reply.text += "\nrevision #" + std::to_string(rv.id);
-        if (!gitMode()) reply.text += " (unsaved)";
+        reply.text += " (unsaved)";
     }
     return reply;
 }
@@ -229,17 +219,12 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         std::string text = (tool == "undo" ? "Undone. " : "Redone. ") + std::string("The project is now as at ") +
                            r->label.substr(r->label.find('#')) + ", stored values included (revision #" +
                            std::to_string(r->id) + ").";
-        if (!revisions_.isSaved() && !gitMode()) text += " Unsaved changes exist.";
+        if (!revisions_.isSaved()) text += " Unsaved changes exist.";
         return {text, {}, false};
     }
     if (tool == "save") {
         auto cur = revisions_.current();
         if (cur.project->root.empty()) return {"This project has no directory; it cannot be saved.", {}, true};
-        if (gitMode())
-            return {"The project is inside a git repository, so it is in git mode: files are written only when a "
-                    "revision is committed [SAVE-2]. commit_revision arrives in milestone 9; until then a project "
-                    "in git mode cannot be written from here. Nothing was written.",
-                    {}, true};
         io::saveProject(*cur.project);
         revisions_.markSaved();
         return {"Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".", {}, false};

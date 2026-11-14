@@ -369,8 +369,9 @@ private slots:
         }
     }
 
-    void saveOutsideGit() {
+    void saveWritesOnlyOnSave() {
         QTemporaryDir dir;
+        QDir(dir.path()).mkdir(".git");   // a project inside a git repository saves like any other
         Project p = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
         Session ses(p, {});
         ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");"));

@@ -44,7 +44,7 @@ std::string resolvedPath(const std::string& qn);
 std::string materialPath(const std::string& qn);
 
 // All files of the project as relative path -> content. Used by save and,
-// later, to materialize git commits directly from a revision [GIT-4].
+// later.
 std::map<std::string, std::string> projectFiles(const Project& p);
 
 // Loads a project directory. A directory with no project files gives a new

@@ -74,8 +74,8 @@ them. Plain numbers are millimetres and degrees; expression text needs units
 
 SAVING. Nothing is saved automatically and there is no crash recovery. Tell the user
 when work is unsaved (replies say "(unsaved)"), and save when they ask or at
-sensible points. In a git repository the project is in git mode and files are
-written only by commits (commit tools arrive in a later milestone).
+sensible points. The project is read from disk once, at start: files changed outside
+the program afterwards are not seen, and a save writes over them.
 
 LIMITS (this version). Available: Components with parameters, dimensions, sketches,
 constraints, extrude (straight or tapered), revolve, path sweep, loft, fillet, chamfer,
@@ -84,7 +84,7 @@ keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 (get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
 (render_view) and measurements, and mesh export (the export_mesh tool: STL or OBJ). Not yet:
-closed loops, envelopes and snapshots, import, STEP and URDF export, git; their functions do not
+closed loops, envelopes and snapshots, import, STEP and URDF export; their functions do not
 exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution
 exists.

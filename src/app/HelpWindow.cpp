@@ -15,7 +15,11 @@ const char* kOverview = "overview";
 
 QString topicText(const QString& topic) {
     if (topic == kOverview)
-        return "# overview\nWhat an AI model is told when it connects (the MCP server's instructions).\n\n" +
+        return "# overview\nWhat an AI model is told when it connects (the MCP server's instructions).\n\n"
+               // [TERM-3] The caution on "part", early in the UI help.
+               "**A Component is not a part.** A Component is a reusable definition, like a class; a *part* is one "
+               "body in a material layer, a real manufactured piece. The design is written by an AI model through "
+               "MCP; this window is for watching, inspecting and checking it.\n\n---\n\n" +
                QString::fromStdString(script::Session::serverInstructions());
     return QString::fromStdString(script::Session::guide(topic.toStdString()));
 }

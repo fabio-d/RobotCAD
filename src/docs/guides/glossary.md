@@ -44,7 +44,7 @@ Numbers are right only for a long uniform series whose position is its index: ge
 - Project: a root directory. Folder: a directory, acting as a namespace.
 - Element: anything that lives in a folder, one file each: Components and materials (imports later).
 - Qualified name: folder::sub::Name. Library: a read-only directory of elements (later milestone).
-- Revision: one in-memory undo snapshot. Commit: a git commit, only on explicit request.
+- Revision: one in-memory undo snapshot, not a file on disk (save writes the current one).
 
 ## Definition and use
 - Component, Template Component (has parameters), Main (by convention the output; nothing special).

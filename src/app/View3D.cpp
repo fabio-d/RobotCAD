@@ -1,6 +1,8 @@
 #include "app/View3D.h"
 
+#include <QClipboard>
 #include <QGuiApplication>
+#include <QMenu>
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -140,8 +142,26 @@ View3D::~View3D() {
 }
 
 void View3D::setScene(Scene scene, bool keepCamera) {
+    endScreenshot();   // the design changed: the picture is out of date
     scene_ = std::move(scene);
     dirty_ = true;
+    // Picked items hold indices into the scene: keep only those still pointing at the same thing.
+    auto stillThere = [&](const PickItem& it) {
+        switch (it.kind) {
+        case PickItem::Vertex: case PickItem::Face:
+            return size_t(it.index) < scene_.bodies.size() && scene_.bodies[size_t(it.index)].id == it.id;
+        case PickItem::Edge:
+            return size_t(it.index) < scene_.bodies.size() && scene_.bodies[size_t(it.index)].id == it.id &&
+                   size_t(it.sub) < scene_.bodies[size_t(it.index)].mesh.edges.size();
+        case PickItem::Anchor: return size_t(it.index) < scene_.anchors.size() && scene_.anchors[size_t(it.index)].id == it.id;
+        case PickItem::Curve: return size_t(it.index) < scene_.curves.size() && scene_.curves[size_t(it.index)].id == it.id;
+        default: return true;
+        }
+    };
+    if (!std::all_of(items_.begin(), items_.end(), stillThere)) items_.clear();
+    if (!stillThere(refItem_)) clearMeasureReference();
+    hoverCands_.clear();
+    computeMeasurement();
     if (!keepCamera) fitAll();
     update();
 }
@@ -156,11 +176,13 @@ bool View3D::isHidden(const std::string& id) const {
 }
 
 void View3D::setHiddenKinds(const std::set<std::string>& kinds) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     hiddenKinds_ = kinds;
     update();
 }
 
 void View3D::setHidden(const std::set<std::string>& ids) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     hidden_ = ids;
     update();
 }
@@ -170,7 +192,14 @@ void View3D::setHighlighted(const std::set<std::string>& ids) {
     update();
 }
 
-void View3D::fitAll() {
+// [UI-S3] Find in 3D view: frame what an outline row stands for (the id itself, or everything under it:
+// "instance:a" covers "instance:a/b", "layer:x" covers "layer:x#2"); "" frames everything (Fit all).
+bool View3D::fitTo(const std::string& id) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
+    auto covers = [&](const std::string& x) {
+        if (id.empty() || x == id) return true;
+        return x.size() > id.size() && x.compare(0, id.size(), id) == 0 && (x[id.size()] == '/' || x[id.size()] == '#');
+    };
     QVector3D lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
     bool any = false;
     auto add = [&](const QVector3D& p) {
@@ -179,11 +208,21 @@ void View3D::fitAll() {
         any = true;
     };
     for (auto& b : scene_.bodies)
-        for (size_t i = 0; i + 2 < b.mesh.positions.size(); i += 3)
-            add({b.mesh.positions[i], b.mesh.positions[i + 1], b.mesh.positions[i + 2]});
+        if (covers(b.id))
+            for (size_t i = 0; i + 2 < b.mesh.positions.size(); i += 3)
+                add({b.mesh.positions[i], b.mesh.positions[i + 1], b.mesh.positions[i + 2]});
     for (auto& c : scene_.curves)
-        for (auto& p : c.points) add(p);
-    for (auto& a : scene_.anchors) add(a.origin);
+        if (covers(c.id))
+            for (auto& p : c.points) add(p);
+    for (auto& a : scene_.anchors)
+        if (covers(a.id)) add(a.origin);
+    if (!id.empty()) {
+        if (!any) return false;
+        target_ = (lo + hi) / 2;
+        distance_ = std::max(10.0f, (hi - lo).length() * 1.4f);
+        update();
+        return true;
+    }
     for (auto& b : blueprints_) {   // a drawing to trace counts, even before anything is built
         double r[3], u[3], k[3];
         QImage im = script::blueprintImage(b.image);
@@ -202,6 +241,19 @@ void View3D::fitAll() {
         distance_ = std::max(10.0f, (hi - lo).length() * 1.4f);
     }
     update();
+    return true;
+}
+
+void View3D::fitAll() { fitTo(""); }
+
+bool View3D::hasDrawn(const std::string& id) const {
+    auto covers = [&](const std::string& x) {
+        return x == id || (x.size() > id.size() && x.compare(0, id.size(), id) == 0 && (x[id.size()] == '/' || x[id.size()] == '#'));
+    };
+    for (auto& b : scene_.bodies) if (covers(b.id)) return true;
+    for (auto& c : scene_.curves) if (covers(c.id)) return true;
+    for (auto& a : scene_.anchors) if (covers(a.id)) return true;
+    return false;
 }
 
 namespace {
@@ -214,6 +266,7 @@ const float kHalfFov = 17.5f;   // degrees: half the vertical field of view (per
 
 // Standard views look at the scene from one side, Z up (top and bottom: Y up, as on a drawing).
 void View3D::setStandardView(const QString& name) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     const QVector3D X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1);
     if (name == "front") rot_ = cameraFrom(X, Z, -Y);
     else if (name == "back") rot_ = cameraFrom(-X, Z, Y);
@@ -229,6 +282,7 @@ void View3D::setStandardView(const QString& name) {
 
 // Yaw about Z from the front view, pitch above the XY plane.
 void View3D::setViewAngles(float yaw, float pitch) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     float y = qDegreesToRadians(yaw), p = qDegreesToRadians(std::clamp(pitch, -89.9f, 89.9f));
     QVector3D back(std::sin(y) * std::cos(p), -std::cos(y) * std::cos(p), std::sin(p));
     QVector3D right = QVector3D::crossProduct(QVector3D(0, 0, 1), back).normalized();
@@ -304,6 +358,7 @@ void View3D::drawBlueprints(const QMatrix4x4& mvp) {
 }
 
 void View3D::setOrtho(bool on) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     ortho_ = on;
     emit viewChanged();
     update();
@@ -371,6 +426,7 @@ void View3D::blendOver() { glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_AL
 void View3D::resizeGL(int, int) {}
 
 void View3D::setXRay(bool on) {
+    if (xray_ != on) endScreenshot();
     xray_ = on;
     update();
 }
@@ -541,6 +597,10 @@ void View3D::paintGL() {
     glClearColor(0.93f, 0.94f, 0.96f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (!glReady_) return;
+    if (shot_) {
+        drawScreenshot();
+        return;
+    }
     if (dirty_) upload();
     // The overlay's QPainter changes GL state: set what this pass relies on every frame.
     glEnable(GL_DEPTH_TEST);
@@ -873,18 +933,6 @@ std::vector<PickItem> View3D::selectCandidates(const QPoint& p) const {
     return out;
 }
 
-std::vector<std::pair<std::string, QString>> View3D::frameAnchors() const {
-    std::vector<std::pair<std::string, QString>> out;
-    for (auto& a : scene_.anchors)
-        if (a.type == "frame" && inContext(a.id)) out.push_back({a.id, QString::fromStdString(a.label).section('\n', 0, 0)});
-    return out;
-}
-
-void View3D::setMeasureReference(const std::string& anchorId) {
-    reference_ = anchorId;
-    computeMeasurement();
-    update();
-}
 
 void View3D::clearMeasure() {
     items_.clear();
@@ -893,6 +941,7 @@ void View3D::clearMeasure() {
 }
 
 void View3D::setMode(Mode m) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     if (mode_ == m) return;
     mode_ = m;
     hoverCands_.clear();
@@ -903,6 +952,7 @@ void View3D::setMode(Mode m) {
 }
 
 void View3D::setContext(const std::string& instancePath) {
+    endScreenshot();   // [UI-SH1] any change to what is shown ends a screenshot
     context_ = instancePath;
     hoverCands_.clear();
     hoverId_.clear();
@@ -915,69 +965,65 @@ void View3D::setSelected(const std::string& id) {
     update();
 }
 
+// What a picked item stands for in a measurement (point, line or plane).
+Prim primOf(const Scene& scene_, const PickItem& it) {
+        Prim r;
+        r.p = it.hit;
+        switch (it.kind) {
+        case PickItem::Vertex: r.what = "vertex"; break;
+        case PickItem::Edge:
+            r = curvePrim(polyline(scene_.bodies[size_t(it.index)].mesh.edges[size_t(it.sub)]), it.hit, "edge");
+            break;
+        case PickItem::Curve: r = curvePrim(scene_.curves[size_t(it.index)].points, it.hit, "sketch curve"); break;
+        case PickItem::Anchor: {
+            auto& an = scene_.anchors[size_t(it.index)];
+            QString name = QString::fromStdString(an.label).section('`', 1, 1);
+            r.p = an.origin;
+            if (an.type == "axis") { r.k = Prim::Line; r.d = an.z.normalized(); r.what = "axis `" + name + "`"; }
+            else if (an.type == "plane") { r.k = Prim::Plane; r.d = an.z.normalized(); r.what = "plane `" + name + "`"; }
+            else r.what = (an.type == "frame" ? "origin of frame `" : "point `") + name + "`";
+            break;
+        }
+        case PickItem::Face: {
+            auto& mesh = scene_.bodies[size_t(it.index)].mesh;
+            // Planar when every triangle of the face has the same normal.
+            std::vector<size_t> tris;
+            if (it.sub < 0) tris.push_back(size_t(-it.sub - 1));
+            else
+                for (size_t t = 0; t < mesh.triangleFace.size(); ++t)
+                    if (mesh.triangleFace[t] == it.sub) tris.push_back(t);
+            QVector3D n0;
+            bool planar = !tris.empty() && it.sub > 0;
+            for (size_t t : tris) {
+                QVector3D A = vtx(mesh, mesh.indices[3 * t]), B = vtx(mesh, mesh.indices[3 * t + 1]),
+                          C = vtx(mesh, mesh.indices[3 * t + 2]);
+                QVector3D n = QVector3D::crossProduct(B - A, C - A);
+                if (n.length() < 1e-9f) continue;
+                n.normalize();
+                if (n0.isNull()) n0 = n;
+                else if (QVector3D::dotProduct(n, n0) < 1 - 1e-5f) { planar = false; break; }
+            }
+            if (planar && !n0.isNull()) { r.k = Prim::Plane; r.d = n0; r.what = "planar face"; }
+            else r.what = "point on a curved face";
+            break;
+        }
+        default: break;
+        }
+        return r;
+}
+
 void View3D::computeMeasurement() {
     Measurement m;
     if (items_.size() == 2) {
-        auto prim = [&](const PickItem& it) {
-            Prim r;
-            r.p = it.hit;
-            switch (it.kind) {
-            case PickItem::Vertex: r.what = "vertex"; break;
-            case PickItem::Edge:
-                r = curvePrim(polyline(scene_.bodies[size_t(it.index)].mesh.edges[size_t(it.sub)]), it.hit, "edge");
-                break;
-            case PickItem::Curve: r = curvePrim(scene_.curves[size_t(it.index)].points, it.hit, "sketch curve"); break;
-            case PickItem::Anchor: {
-                auto& an = scene_.anchors[size_t(it.index)];
-                QString name = QString::fromStdString(an.label).section('`', 1, 1);
-                r.p = an.origin;
-                if (an.type == "axis") { r.k = Prim::Line; r.d = an.z.normalized(); r.what = "axis `" + name + "`"; }
-                else if (an.type == "plane") { r.k = Prim::Plane; r.d = an.z.normalized(); r.what = "plane `" + name + "`"; }
-                else r.what = (an.type == "frame" ? "origin of frame `" : "point `") + name + "`";
-                break;
-            }
-            case PickItem::Face: {
-                auto& mesh = scene_.bodies[size_t(it.index)].mesh;
-                // Planar when every triangle of the face has the same normal.
-                std::vector<size_t> tris;
-                if (it.sub < 0) tris.push_back(size_t(-it.sub - 1));
-                else
-                    for (size_t t = 0; t < mesh.triangleFace.size(); ++t)
-                        if (mesh.triangleFace[t] == it.sub) tris.push_back(t);
-                QVector3D n0;
-                bool planar = !tris.empty() && it.sub > 0;
-                for (size_t t : tris) {
-                    QVector3D A = vtx(mesh, mesh.indices[3 * t]), B = vtx(mesh, mesh.indices[3 * t + 1]),
-                              C = vtx(mesh, mesh.indices[3 * t + 2]);
-                    QVector3D n = QVector3D::crossProduct(B - A, C - A);
-                    if (n.length() < 1e-9f) continue;
-                    n.normalize();
-                    if (n0.isNull()) n0 = n;
-                    else if (QVector3D::dotProduct(n, n0) < 1 - 1e-5f) { planar = false; break; }
-                }
-                if (planar && !n0.isNull()) { r.k = Prim::Plane; r.d = n0; r.what = "planar face"; }
-                else r.what = "point on a curved face";
-                break;
-            }
-            default: break;
-            }
-            return r;
-        };
+        auto prim = [&](const PickItem& it) { return primOf(scene_, it); };
         Prim A = prim(items_[0]), B = prim(items_[1]);
         if (A.k > B.k) std::swap(A, B);   // point < line < plane
         QString head = A.what + " to " + B.what + ": ";
         auto par = [](const QVector3D& u, const QVector3D& v) { return std::fabs(QVector3D::dotProduct(u, v)) > 1 - 1e-6f; };
         m.valid = true;
         if (A.k == Prim::Point && B.k == Prim::Point) {
-            QVector3D axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            QString in = "world axes";
-            for (auto& an : scene_.anchors)
-                if (an.id == reference_ && an.type == "frame") {
-                    axes[0] = an.x.normalized();
-                    axes[1] = an.y.normalized();
-                    axes[2] = an.z.normalized();
-                    in = "axes of frame `" + QString::fromStdString(an.label).section('`', 1, 1) + "`";
-                }
+            const QVector3D* axes = refAxes_;
+            QString in = refName_.isEmpty() ? QString("world axes") : refName_;
             QVector3D d = B.p - A.p;
             m.a = A.p;
             m.b = B.p;
@@ -985,9 +1031,9 @@ void View3D::computeMeasurement() {
             for (int i = 0; i < 3; ++i) m.axes[i] = axes[i];
             m.label = mm(d.length()) + " mm";
             m.text = head + "distance " + mm(d.length()) + " mm\n" +
-                     QString("dX %1, dY %2, dZ %3 mm (%4)")
-                         .arg(mm(QVector3D::dotProduct(d, axes[0])), mm(QVector3D::dotProduct(d, axes[1])),
-                              mm(QVector3D::dotProduct(d, axes[2])), in);
+                     QString("%1 %2, %3 %4, %5 %6 mm (%7)")
+                         .arg(refAxisNames_[0], mm(QVector3D::dotProduct(d, axes[0])), refAxisNames_[1],
+                              mm(QVector3D::dotProduct(d, axes[1])), refAxisNames_[2], mm(QVector3D::dotProduct(d, axes[2])), in);
         } else if (A.k == Prim::Point && B.k == Prim::Line) {
             QVector3D foot = B.p + B.d * QVector3D::dotProduct(A.p - B.p, B.d);
             m.a = A.p;
@@ -1051,12 +1097,88 @@ void View3D::computeMeasurement() {
     if (before != m.text) emit measured(m.text);
 }
 
-void View3D::clickAt(const QPoint& p, bool ctrl) {
+void View3D::clearMeasureReference() {
+    refAxes_[0] = {1, 0, 0};
+    refAxes_[1] = {0, 1, 0};
+    refAxes_[2] = {0, 0, 1};
+    refAxisNames_[0] = "dX";
+    refAxisNames_[1] = "dY";
+    refAxisNames_[2] = "dZ";
+    refName_.clear();
+    refId_.clear();
+    refItem_ = PickItem{};
+    computeMeasurement();
+    update();
+}
+
+bool View3D::setMeasureReference(const PickItem& it) {
+    if (it.kind == PickItem::None) {
+        clearMeasureReference();
+        return true;
+    }
+    // Two unit axes perpendicular to n, the first as close to world X (else Y) as possible.
+    auto across = [](const QVector3D& n, QVector3D& u, QVector3D& v) {
+        QVector3D seed = std::fabs(n.x()) < 0.9f ? QVector3D(1, 0, 0) : QVector3D(0, 1, 0);
+        u = (seed - n * QVector3D::dotProduct(seed, n)).normalized();
+        v = QVector3D::crossProduct(n, u).normalized();
+    };
+    if (it.kind == PickItem::Anchor && scene_.anchors[size_t(it.index)].type == "frame") {
+        auto& an = scene_.anchors[size_t(it.index)];
+        refAxes_[0] = an.x.normalized();
+        refAxes_[1] = an.y.normalized();
+        refAxes_[2] = an.z.normalized();
+        refAxisNames_[0] = "dX";
+        refAxisNames_[1] = "dY";
+        refAxisNames_[2] = "dZ";
+        refName_ = "axes of frame `" + QString::fromStdString(an.label).section('`', 1, 1) + "`";
+    } else {
+        Prim r = primOf(scene_, it);
+        if (r.k == Prim::Plane) {
+            QVector3D n = r.d.normalized(), u, v;
+            across(n, u, v);
+            refAxes_[0] = u;
+            refAxes_[1] = v;
+            refAxes_[2] = n;
+            refAxisNames_[0] = "in plane 1";
+            refAxisNames_[1] = "in plane 2";
+            refAxisNames_[2] = "normal";
+            refName_ = "axes of the " + r.what;
+        } else if (r.k == Prim::Line) {
+            QVector3D d = r.d.normalized(), u, v;
+            across(d, u, v);
+            refAxes_[0] = d;
+            refAxes_[1] = u;
+            refAxes_[2] = v;
+            refAxisNames_[0] = "along";
+            refAxisNames_[1] = "across 1";
+            refAxisNames_[2] = "across 2";
+            refName_ = "axes of the " + r.what;
+        } else {
+            emit hovered("Not a reference: Ctrl+click a frame anchor, a planar face or a straight edge (empty space: world axes)");
+            return false;
+        }
+    }
+    refId_ = it.id;
+    refItem_ = it;
+    computeMeasurement();
+    update();
+    return true;
+}
+
+void View3D::clickAt(const QPoint& p, bool deeper, bool asReference) {
+    const bool ctrl = deeper;
     const bool same = ctrl && QLineF(QPointF(p), QPointF(lastClick_)).length() < 4;
     auto cands = mode_ == Mode::Measure ? candidates(p) : selectCandidates(p);
     cycle_ = same && !cands.empty() ? (cycle_ + 1) % int(cands.size()) : 0;
     lastClick_ = p;
     PickItem pick = cands.empty() ? PickItem{} : cands[size_t(cycle_)];
+    if (asReference && mode_ == Mode::Measure) {
+        setMeasureReference(pick);
+        hoverCands_ = cands;
+        hoverPos_ = p;
+        update();
+        return;
+    }
     if (mode_ == Mode::Select) {
         selected_ = pick.id;
         emit selected(QString::fromStdString(pick.id));
@@ -1081,7 +1203,7 @@ void View3D::updateHover(const QPoint& p) {
     hoverPos_ = p;
     const PickItem* cur = hoverCands_.empty() ? nullptr : &hoverCands_[size_t(std::min<int>(cycle_, int(hoverCands_.size()) - 1))];
     QString text = cur ? cur->text : QString();
-    if (cur && hoverCands_.size() > 1) text += QString("\n(%1 of %2 under the cursor: CTRL+click steps deeper)").arg(cycle_ + 1).arg(hoverCands_.size());
+    if (cur && hoverCands_.size() > 1) text += QString("\n(%1 of %2 under the cursor: Shift+click steps deeper)").arg(cycle_ + 1).arg(hoverCands_.size());
     std::string id = mode_ == Mode::Select && cur ? cur->id : std::string();
     bool redraw = id != hoverId_ || mode_ == Mode::Measure;
     if (id != hoverId_ || text != hoverText_) {
@@ -1124,17 +1246,19 @@ void View3D::drawPickItem(const PickItem& it, const QColor& c) {
 }
 
 void View3D::drawOverlay() {
+    if (capturing_) return;   // a screenshot shows the scene, not the help boxes
     const bool measure = mode_ == Mode::Measure;
     std::vector<std::pair<QPointF, QColor>> rings;
     QMatrix4x4 mvp = projMatrix() * viewMatrix();
     flat_.bind();
     flat_.setUniformValue("mvp", mvp);
-    glDisable(GL_DEPTH_TEST);   // a snapped item shows even when it is behind something (CTRL cycling)
+    glDisable(GL_DEPTH_TEST);   // a snapped item shows even when it is behind something (Shift cycling)
     auto ring = [&](const PickItem& it, const QColor& c) {
         if (it.kind == PickItem::Vertex || it.kind == PickItem::Anchor) rings.push_back({toScreen(it.hit), c});
     };
     if (measure) {
         const QColor picked("#E07000"), snap("#00A0E0");
+        if (refItem_.kind != PickItem::None) drawPickItem(refItem_, QColor(40, 170, 80));   // the reference axes' item
         for (auto& it : items_) { drawPickItem(it, picked); ring(it, picked); }
         if (!hoverCands_.empty()) {
             const auto& h = hoverCands_[size_t(std::min<int>(cycle_, int(hoverCands_.size()) - 1))];
@@ -1181,7 +1305,9 @@ void View3D::drawOverlay() {
         QString help = items_.empty() ? "Measure: click the first item"
                        : items_.size() == 1 ? "Measure: click the second item"
                                             : measurement_.text;
-        help += "\nCTRL+click on the same spot: the next item under it (deeper). Esc: clear.";
+        help += "\nAxes: " + (refName_.isEmpty() ? QString("world") : refName_) +
+                " (Ctrl+click a frame anchor, a planar face or a straight edge to change them; Ctrl+click empty space: world)."
+                "\nShift+click on the same spot: the next item under it (deeper). Esc: clear.";
         QRectF box = painter.boundingRect(QRectF(10, 10, width() - 20, 200), Qt::AlignLeft | Qt::TextWordWrap, help).adjusted(-6, -4, 6, 4);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(255, 255, 255, 220));
@@ -1202,6 +1328,17 @@ void View3D::drawOverlay() {
 }
 
 void View3D::mousePressEvent(QMouseEvent* e) {
+    if (shot_) {
+        if (e->button() == Qt::LeftButton) {
+            drawing_ = true;
+            lastInk_ = e->pos();
+        } else if (e->button() == Qt::RightButton) {
+            screenshotMenu(e->pos());
+        } else {
+            endScreenshot();   // middle button: navigation
+        }
+        return;
+    }
     lastPos_ = e->pos();
     pressPos_ = e->pos();
     pressMoved_ = false;
@@ -1213,10 +1350,16 @@ void View3D::mousePressEvent(QMouseEvent* e) {
 }
 
 void View3D::mouseReleaseEvent(QMouseEvent* e) {
-    if (e->button() == Qt::LeftButton && !pressMoved_) clickAt(e->pos(), e->modifiers() & Qt::ControlModifier);
+    if (shot_) {
+        drawing_ = false;
+        return;
+    }
+    if (e->button() == Qt::LeftButton && !pressMoved_)
+        clickAt(e->pos(), e->modifiers() & Qt::ShiftModifier, e->modifiers() & Qt::ControlModifier);
 }
 
 void View3D::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (shot_) return;
     if (e->button() != Qt::LeftButton || mode_ != Mode::Select) return;
     std::string id = pick(e->pos(), nullptr);
     if (!id.empty()) emit enterRequested(QString::fromStdString(id));
@@ -1231,6 +1374,23 @@ bool View3D::isHighlighted(const std::string& id) const {
 }
 
 void View3D::mouseMoveEvent(QMouseEvent* e) {
+    if (shot_) {
+        if (drawing_ && (e->buttons() & Qt::LeftButton)) {
+            QPainter p(&ink_);
+            p.setRenderHint(QPainter::Antialiasing);
+            const QPoint o = shotOffset();
+            if (eraser_) {
+                p.setCompositionMode(QPainter::CompositionMode_Clear);
+                p.setPen(QPen(Qt::transparent, 18, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            } else {
+                p.setPen(QPen(pen_, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            }
+            p.drawLine(lastInk_ - o, e->pos() - o);
+            lastInk_ = e->pos();
+            update();
+        }
+        return;
+    }
     QPoint d = e->pos() - lastPos_;
     lastPos_ = e->pos();
     if (e->buttons() && (e->pos() - pressPos_).manhattanLength() > 3) pressMoved_ = true;
@@ -1262,9 +1422,30 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
 
 // Alt isolates the hovered item in X-ray: redraw when it changes.
 void View3D::keyPressEvent(QKeyEvent* e) {
+    if (shot_) {
+        if (e->matches(QKeySequence::Copy) || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) copyScreenshot();
+        else if (e->key() == Qt::Key_Escape) endScreenshot();
+        else if (e->key() != Qt::Key_Control && e->key() != Qt::Key_Shift && e->key() != Qt::Key_Alt) {
+            endScreenshot();   // any other key (view keys, modes): leave, and let it act
+            QOpenGLWidget::keyPressEvent(e);
+        }
+        return;
+    }
     if (e->key() == Qt::Key_Escape && mode_ == Mode::Measure) clearMeasure();
     if (e->key() == Qt::Key_Alt && xray_) update();
     QOpenGLWidget::keyPressEvent(e);
+}
+
+// The cursor left the view: nothing is under it any more.
+void View3D::leaveEvent(QEvent* e) {
+    hoverCands_.clear();
+    if (!hoverId_.empty() || !hoverText_.isEmpty()) {
+        hoverId_.clear();
+        hoverText_.clear();
+        emit hovered(QString());
+    }
+    update();
+    QOpenGLWidget::leaveEvent(e);
 }
 
 void View3D::keyReleaseEvent(QKeyEvent* e) {
@@ -1274,6 +1455,10 @@ void View3D::keyReleaseEvent(QKeyEvent* e) {
 
 // Zoom toward the cursor: the point under it (at the target's depth) stays put.
 void View3D::wheelEvent(QWheelEvent* e) {
+    if (shot_) {
+        endScreenshot();
+        return;
+    }
     float f = std::pow(0.999f, float(e->angleDelta().y()));
     float nd = std::clamp(distance_ * f, 0.1f, 1e6f);
     f = nd / distance_;
@@ -1286,6 +1471,7 @@ void View3D::wheelEvent(QWheelEvent* e) {
 }
 
 bool View3D::event(QEvent* e) {
+    if (e->type() == QEvent::ToolTip && shot_) return true;
     if (e->type() == QEvent::ToolTip) {
         auto* he = static_cast<QHelpEvent*>(e);
         QString text;
@@ -1294,6 +1480,119 @@ bool View3D::event(QEvent* e) {
         return true;
     }
     return QOpenGLWidget::event(e);
+}
+
+
+// ---------------------------------------------------------------------------
+// [UI-SH1] Screenshot mode
+// ---------------------------------------------------------------------------
+
+namespace {
+QCursor pencilCursor() {
+    QPixmap pm(24, 24);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor("#202020"), 1.2));
+    p.setBrush(QColor("#F0C040"));
+    p.drawPolygon(QPolygonF({QPointF(5, 15), QPointF(17, 3), QPointF(21, 7), QPointF(9, 19)}));
+    p.setBrush(QColor("#F0D8B0"));
+    p.drawPolygon(QPolygonF({QPointF(5, 15), QPointF(9, 19), QPointF(2, 22)}));
+    p.setBrush(QColor("#202020"));
+    p.drawEllipse(QPointF(2.5, 21.5), 1.2, 1.2);
+    return QCursor(pm, 2, 22);
+}
+} // namespace
+
+void View3D::startScreenshot() {
+    if (shot_) return;
+    hoverCands_.clear();
+    hoverId_.clear();
+    hoverText_.clear();
+    capturing_ = true;
+    shotImage_ = grabFramebuffer();   // the scene as it is, without the help boxes
+    capturing_ = false;
+    shotSize_ = size();
+    ink_ = QImage(shotImage_.size(), QImage::Format_ARGB32_Premultiplied);
+    ink_.setDevicePixelRatio(shotImage_.devicePixelRatio());
+    ink_.fill(Qt::transparent);
+    shot_ = true;
+    drawing_ = false;
+    setCursor(pencilCursor());
+    emit hovered("Screenshot: draw on the picture, then Ctrl+C or Return copies it");
+    update();
+}
+
+void View3D::endScreenshot() {
+    if (!shot_) return;
+    shot_ = false;
+    drawing_ = false;
+    shotImage_ = QImage();
+    ink_ = QImage();
+    setCursor(mode_ == Mode::Measure ? Qt::CrossCursor : Qt::ArrowCursor);
+    emit screenshotEnded();
+    update();
+}
+
+// The picture keeps its size: centred in a larger view (bands around it), cropped around its centre
+// in a smaller one.
+QPoint View3D::shotOffset() const {
+    return QPoint((width() - shotSize_.width()) / 2, (height() - shotSize_.height()) / 2);
+}
+
+QImage View3D::screenshotImage() const {
+    if (!shot_) return {};
+    QImage out = shotImage_.copy();
+    {
+        QPainter p(&out);
+        p.drawImage(QPoint(0, 0), ink_);
+    }
+    // What is visible: the part of the picture inside the view.
+    QRect visible = QRect(-shotOffset(), size()).intersected(QRect(QPoint(0, 0), shotSize_));
+    const qreal dpr = out.devicePixelRatio();
+    QImage cut = out.copy(QRect(QPointF(visible.topLeft()) .toPoint() * dpr, visible.size() * dpr));
+    cut.setDevicePixelRatio(dpr);
+    return cut;
+}
+
+void View3D::copyScreenshot() {
+    if (!shot_) return;
+    QGuiApplication::clipboard()->setImage(screenshotImage());
+    emit hovered("Copied to the clipboard");
+    emit screenshotCopied();
+}
+
+void View3D::screenshotMenu(const QPoint& at) {
+    QMenu m;
+    struct C { const char* name; QColor c; };
+    for (auto& [name, c] : {C{"Red", QColor(220, 30, 30)}, C{"Blue", QColor(30, 90, 220)}, C{"Green", QColor(30, 160, 60)},
+                            C{"Black", QColor(20, 20, 20)}, C{"White", QColor(250, 250, 250)}}) {
+        QPixmap sw(14, 14);
+        sw.fill(c);
+        QAction* a = m.addAction(QIcon(sw), name);
+        QColor col = c;
+        connect(a, &QAction::triggered, this, [this, col] { pen_ = col; eraser_ = false; });
+    }
+    m.addSeparator();
+    connect(m.addAction("Eraser"), &QAction::triggered, this, [this] { eraser_ = true; });
+    m.exec(mapToGlobal(at));
+}
+
+void View3D::drawScreenshot() {
+    QPainter p(this);
+    p.fillRect(rect(), QColor::fromRgbF(0.93f, 0.94f, 0.96f));
+    const QPoint o = shotOffset();
+    p.drawImage(o, shotImage_);
+    p.drawImage(o, ink_);
+    // The help box, as in measure mode.
+    QString help = "Screenshot: the view is frozen. Draw on it with the mouse (right click: colour or eraser), then "
+                   "press Ctrl+C or Return to copy what you see to the clipboard. Esc, or moving the view, leaves.";
+    QRectF box = p.boundingRect(QRectF(10, 10, width() - 20, 200), Qt::AlignLeft | Qt::TextWordWrap, help).adjusted(-6, -4, 6, 4);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 220));
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(QColor("#202020"));
+    p.drawText(box.adjusted(6, 4, -6, -4), Qt::AlignLeft | Qt::TextWordWrap, help);
 }
 
 } // namespace rc::app

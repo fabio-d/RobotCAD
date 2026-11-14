@@ -1,5 +1,5 @@
 // The main window, modelled on an IDE in read-only mode [UI-1..3].
-// The UI does not edit the design [PRI-1]; it saves (outside git mode) and
+// The UI does not edit the design [PRI-1]; it saves and
 // shows. Everything else (camera, visibility, favourites) is view state.
 #pragma once
 
@@ -32,7 +32,7 @@ public:
     MainWindow(script::Session* session, mcp::McpServer* server, QWidget* parent = nullptr);
 
 public slots:
-    void openComponent(const QString& qn, int pinnedRevision = 0);
+    void openComponent(const QString& qn);
     void setXRay(bool on);
     void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
 
@@ -44,10 +44,12 @@ private slots:
     void onProblemClicked(QTreeWidgetItem* item);
     void save();
 
+protected:
+    void closeEvent(QCloseEvent* e) override;
+
 private:
     struct Tab {
         std::string component;
-        int pinnedRevision = 0;   // 0: follows the current revision
         View3D* view = nullptr;
         QWidget* page = nullptr;
         std::map<std::string, bool> checks;   // outline check states by row id (view state only)
@@ -96,7 +98,6 @@ private:
     void publishViewerState();
     void refreshStatus();
     void applyVisibility();
-    void showReadMeFirst();
     void showSource();
     void showMonitor();
     void exportMesh();
@@ -106,7 +107,6 @@ private:
     void goHome();
     void applyContext(Tab& t);
     void selectInOutline(const std::string& id);
-    void refreshReferenceMenu();
     void refreshSource();
 
     script::Session* session_;
@@ -132,11 +132,11 @@ private:
     MonitorWindow* monitor_ = nullptr;      // a tab, opened from File > MCP Monitor
     class MaterialPanel* materialPanel_ = nullptr;
     View3D::Mode mode_ = View3D::Mode::Select;
+    QAction* screenshotAction_ = nullptr;
     QAction* selectAction_ = nullptr;
     QAction* measureAction_ = nullptr;
     QAction* backAction_ = nullptr;
     QAction* homeAction_ = nullptr;
-    QToolButton* referenceButton_ = nullptr;
     QAction* orthoAction_ = nullptr;
     bool ortho_ = false;
     std::map<QString, QAction*> viewActions_;   // standard views, checked while the view is one

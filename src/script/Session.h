@@ -65,7 +65,6 @@ public:
     const RevisionStack& revisions() const { return revisions_; }
     std::vector<MonitorEntry> monitor() const;
     std::vector<Problem> loadProblems() const { return loadProblems_; }
-    bool gitMode() const;
     bool unsaved() const { return !revisions_.isSaved(); }
     Limits& limits() { return limits_; }
 

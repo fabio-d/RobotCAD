@@ -33,7 +33,7 @@ QPoint at(View3D& v, const QVector3D& w) { return v.toScreen(w).toPoint(); }
 class TestUi : public QObject {
     Q_OBJECT
 private slots:
-    // [UI-V5] Rulers: vertex to vertex with components; face to vertex; CTRL+click steps deeper.
+    // [UI-V5] Rulers: vertex to vertex with components; face to vertex; Shift+click steps deeper; Ctrl+click axes.
     void measure() {
         View3D v;
         v.resize(800, 600);
@@ -57,7 +57,7 @@ private slots:
         QCOMPARE(v.measureItems()[0].kind, PickItem::Face);
         v.clickAt(at(v, {0, 0, 0}), false);
         QVERIFY2(v.measurement().text.contains("vertex to planar face: distance 5.000 mm"), qPrintable(v.measurement().text));
-        // CTRL+click on the same spot: the face behind it (the bottom), then parallel planes.
+        // Shift+click on the same spot: the face behind it (the bottom), then parallel planes.
         // Near the front corner, the ray through the top leaves through the bottom.
         QPoint top = at(v, {3, 2, 5});
         v.clickAt(top, false);
@@ -85,13 +85,22 @@ private slots:
         f.z = {0, 0, 1};
         s2.anchors.push_back(f);
         v.setScene(s2, true);
-        QCOMPARE(int(v.frameAnchors().size()), 1);
         v.clearMeasure();
         v.clickAt(at(v, {0, 0, 0}), false);
         v.clickAt(at(v, {20, 0, 5}), false);
-        v.setMeasureReference("anchor:turned");
+        v.clickAt(at(v, {40, 0, 0}), false, true);   // Ctrl+click: the frame's axes
         QVERIFY2(v.measurement().text.contains("dX 0.000, dY -20.000, dZ 5.000 mm (axes of frame `turned`)"),
                  qPrintable(v.measurement().text));
+        QCOMPARE(int(v.measureItems().size()), 2);       // a reference click does not replace a measured item
+        // A planar face as the reference: the top face, normal +Z.
+        v.clickAt(at(v, {10, 5, 5}), false, true);
+        QVERIFY2(v.measurement().text.contains("normal 5.000") && v.measurement().text.contains("planar face"),
+                 qPrintable(v.measurement().text));
+        // A vertex cannot be a reference: nothing changes.
+        QVERIFY(!v.setMeasureReference(v.candidates(at(v, {0, 0, 0}))[0]));
+        // Empty space: world axes again.
+        v.clickAt(QPoint(5, 5), false, true);
+        QVERIFY2(v.measurement().text.contains("(world axes)"), qPrintable(v.measurement().text));
     }
 
     // [UI-S1, UI-S2] Selecting picks bodies; inside an entered instance the rest cannot be picked.
@@ -106,7 +115,7 @@ private slots:
         QSignalSpy sel(&v, &View3D::selected);
         v.clickAt(at(v, {13, 10, 20}), false);
         QCOMPARE(sel.last().at(0).toString(), QString("instance:arm/link"));
-        // CTRL+click on the same spot: the base behind the arm, then round to the arm again.
+        // Shift+click on the same spot: the base behind the arm, then round to the arm again.
         v.clickAt(at(v, {13, 10, 20}), true);
         QCOMPARE(sel.last().at(0).toString(), QString("layer:base"));
         v.clickAt(at(v, {13, 10, 20}), true);
@@ -123,6 +132,36 @@ private slots:
 
     // [UI-V8] Orbiting turns about the point under the cursor (it stays put on screen) and goes over
     // the top without stopping; the wheel zooms toward the cursor; ortho keeps the size at the target.
+    // [UI-SH1] Screenshot: frozen picture, drawing, copy of the visible part; any view change ends it.
+    void screenshot() {
+        View3D v;
+        v.resize(400, 300);
+        Scene s;
+        s.bodies.push_back(box("layer:block", 0, 0, 0, 20, 10, 5));
+        v.setScene(s, false);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&v));
+        QSignalSpy ended(&v, &View3D::screenshotEnded);
+        v.startScreenshot();
+        QVERIFY(v.screenshotting());
+        QImage before = v.screenshotImage();
+        if (before.isNull()) QSKIP("no OpenGL here (offscreen): run with a display");
+        QCOMPARE(before.size() / before.devicePixelRatio(), QSize(400, 300));
+        QTest::mousePress(&v, Qt::LeftButton, {}, QPoint(50, 250));
+        QTest::mouseMove(&v, QPoint(150, 250));
+        QTest::mouseRelease(&v, Qt::LeftButton, {}, QPoint(150, 250));
+        QImage after = v.screenshotImage();
+        const qreal dpr = after.devicePixelRatio();
+        QCOMPARE(after.pixelColor(QPoint(100, 250) * dpr).red() > 180 && after.pixelColor(QPoint(100, 250) * dpr).green() < 80, true);
+        // Smaller window: the picture keeps its size and only the visible middle is copied.
+        v.resize(200, 300);
+        QCOMPARE(v.screenshotImage().size() / v.screenshotImage().devicePixelRatio(), QSize(200, 300));
+        QVERIFY(v.screenshotting());   // resizing does not end it
+        v.setStandardView("top");
+        QVERIFY(!v.screenshotting());
+        QCOMPARE(ended.count(), 1);
+    }
+
     void navigation() {
         View3D v;
         v.resize(800, 600);

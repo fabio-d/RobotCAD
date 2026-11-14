@@ -126,11 +126,6 @@ void MonitorWindow::showDetails(QListWidgetItem* item) {
     }
     layout->addWidget(tabs);
     auto* row = new QHBoxLayout;
-    int rev = entry.revisionId ? entry.revisionId : entry.revisionBefore;
-    auto* open = new QPushButton(QString("Open the design at revision #%1").arg(rev));
-    open->setToolTip(entry.revisionId ? "The design as this call left it" : "This call changed nothing; the design it saw");
-    connect(open, &QPushButton::clicked, this, [this, rev] { emit openRevision(rev); });
-    row->addWidget(open);
     row->addStretch();
     auto* close = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(close, &QDialogButtonBox::rejected, dlg, &QDialog::close);

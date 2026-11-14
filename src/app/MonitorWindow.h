@@ -15,7 +15,6 @@ public:
 
 signals:
     // The user wants to see the design as it was after a call.
-    void openRevision(int revisionId);
 
 private slots:
     void refresh();
