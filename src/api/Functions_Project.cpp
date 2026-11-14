@@ -234,7 +234,7 @@ void registerProjectFunctions(Registry& r) {
                    if (!arr.toString().isEmpty()) notes.push_back(arr.toString().toStdString());
                    arr = ctx.engine->newArray(0);
                }
-               if (!arr.isArray()) throw badArgument(ctx, "notes is a string (one note) or a list of strings; [] removes them all");
+               if (!isArrayLike(arr)) throw badArgument(ctx, "notes is a string (one note) or a list of strings; [] removes them all");
                const int n = arr.property("length").toInt();
                for (int i = 0; i < n; ++i) {
                    QJSValue v = arr.property(quint32(i));

@@ -417,6 +417,15 @@ private slots:
         QVERIFY2(txt(r).contains("Fails for the same reasons, because it contains a Component above: Main"), qPrintable(txt(r)));
     }
 
+    // A list read with get_project_notes can be written back with set_notes as it is.
+    void notesRoundTrip() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("set_notes(\"project\", [\"one\", \"two\"]);\n"
+                                    "const n = get_project_notes(); n[1] = \"three\"; set_notes(\"project\", n);\n"
+                                    "return get_project_notes().join(\",\");"));
+        QVERIFY2(!r.isError && txt(r).contains("one,three"), qPrintable(txt(r)));
+    }
+
     void saveWritesOnlyOnSave() {
         QTemporaryDir dir;
         QDir(dir.path()).mkdir(".git");   // a project inside a git repository saves like any other
