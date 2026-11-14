@@ -105,7 +105,7 @@ QString q(const std::string& s) { return QString::fromStdString(s); }
 
 MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget* parent)
     : QMainWindow(parent), session_(session), server_(server) {
-    setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root));
+    setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root) + "[*]");
     resize(1400, 900);
 
     // Outline on the left; project tree and favourites on the right [UI-L1..4].
@@ -367,12 +367,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     homeAction_->setEnabled(false);
 
     statusMcp_ = new QLabel;
-    statusRevision_ = new QLabel;
-    statusSaved_ = new QLabel;
     statusBusy_ = new QLabel;
     statusBar()->addPermanentWidget(statusBusy_);
-    statusBar()->addPermanentWidget(statusSaved_);
-    statusBar()->addPermanentWidget(statusRevision_);
     statusBar()->addPermanentWidget(statusMcp_);
 
     connect(session_, &script::Session::revisionChanged, this, &MainWindow::onRevisionChanged, Qt::QueuedConnection);
@@ -1356,9 +1352,9 @@ void MainWindow::refreshInspector() {
 
 void MainWindow::refreshStatus() {
     statusMcp_->setText("MCP: " + server_->url());
-    auto cur = session_->revisions().current();
-    statusRevision_->setText(QString("revision #%1").arg(cur.id));
-    statusSaved_->setText(session_->unsaved() ? "<b style='color:#B02020'>unsaved</b>" : "saved");
+    // Unsaved changes: the usual "*" after the project in the window title.
+    setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root) + "[*]");
+    setWindowModified(session_->unsaved());
 }
 
 // Closing with unsaved changes asks first; a call the model is running is waited for.

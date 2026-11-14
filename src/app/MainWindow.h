@@ -127,8 +127,6 @@ private:
     QTimer* poseTimer_ = nullptr;           // rebuilds the view shortly after a slider moves
     QLabel* dofLabel_ = nullptr;
     QLabel* statusMcp_ = nullptr;
-    QLabel* statusRevision_ = nullptr;
-    QLabel* statusSaved_ = nullptr;
     QLabel* statusBusy_ = nullptr;
     int busy_ = 0;                          // background jobs running
     void setBusy(bool on);
