@@ -904,7 +904,8 @@ private slots:
                 "\"Right mount: the left mount mirrored about the mid-plane (left-handed)\");\n"
                 "add_constraint(\"Main\", mate_fixed(\"bracket_r.mount_frame\", \"right_mount_frame\"));\n"
                 "return JSON.stringify(list_anchors(\"Main\", {names: [\"right_mount_frame\"]}));");
-        QVERIFY2(!r.isError && txt(r).contains("\"mirrored\":true") && txt(r).contains("Main: design DOF 0"), qPrintable(txt(r)));
+        QVERIFY2(!r.isError && txt(r).contains("\"mirrored\":true") && txt(r).contains("Main: design DOF 0") &&
+                     txt(r).contains("anchor right_mount_frame (mirrored frame, left-handed)"), qPrintable(txt(r)));
         // Geometry: the right bracket is exactly the left one mirrored about y = 0 (zero symmetric difference).
         const Project& p = *ses.revisions().current().project;
         eval::ComponentSystem cs(p, *p.component("Main"), p.resolvedFor("Main"));

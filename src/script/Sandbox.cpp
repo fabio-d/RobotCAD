@@ -415,7 +415,7 @@ std::string placementReport(const Project& before, const Project& after, const s
             if (prev && prev->definition == an.definition && prev->type == an.type) continue;
             eval::Placement pl;
             try { pl = ae.anchor(an.name); } catch (const Rejection&) { continue; }
-            o << "\n  anchor " << an.name << " (" << an.type << "): ";
+            o << "\n  anchor " << an.name << " (" << (pl.mirrored ? "mirrored frame, left-handed" : an.type) << "): ";
             if (an.type == "point") o << "at " << vecText(pl.origin);
             else if (an.type == "axis") o << "through " << vecText(pl.origin) << ", direction " << dirText(pl.z);
             else if (an.type == "plane") o << "through " << vecText(pl.origin) << ", normal " << dirText(pl.z);

@@ -89,6 +89,9 @@ target_link_libraries(robotcad_ui PUBLIC robotcad_engine Qt6::Widgets Qt6::OpenG
 target_compile_options(robotcad_ui PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 add_executable(robotcad src/app/main.cpp)
 target_link_libraries(robotcad PRIVATE robotcad_ui)
+# robotcad_compare: are two versions of a design the same in results (bodies, anchors, mechanism)?
+add_executable(robotcad_compare tools/compare_designs.cpp)
+target_link_libraries(robotcad_compare PRIVATE robotcad_engine)
 add_dependencies(robotcad api_lint_check)
 
 # ---------------------------------------------------------------------------

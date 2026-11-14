@@ -215,6 +215,10 @@ private slots:
         QVERIFY2(txt(r).contains("still referred to by") && txt(r).contains("twice") &&
                      txt(r).contains("at the end of the script"), qPrintable(txt(r)));
         QVERIFY(ses.revisions().current().project->component("Main")->dimension("a"));
+        // Removed and declared again under the same name: the references stay valid.
+        r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");\n"
+                               "declare_dimension(\"Main\", \"a\", \"mm\", 3, \"A again\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
     }
 
     void jointRangeCanBeChanged() {

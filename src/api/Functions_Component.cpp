@@ -908,6 +908,14 @@ void registerComponentFunctions(Registry& r) {
                    ctx.endChecks.push_back([comp, kind, name, sketch, call](const Project& p) -> std::optional<Problem> {
                        const Component* cc = p.component(comp);
                        if (!cc) return std::nullopt;   // the Component itself went
+                       // Removed and added again under the same name: the references are valid.
+                       if (sketch.empty()) {
+                           auto kinds = cc->kindsOf(name);
+                           if (std::find(kinds.begin(), kinds.end(), kind) != kinds.end()) return std::nullopt;
+                       } else if (const Sketch* sk = cc->sketch(sketch)) {
+                           for (auto& e : sk->entities)
+                               if (e.name == name) return std::nullopt;
+                       }
                        auto refs = referrers(*cc, kind, name, sketch);
                        if (refs.empty()) return std::nullopt;
                        std::string list;
