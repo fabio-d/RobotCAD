@@ -2374,7 +2374,7 @@ std::pair<std::uint64_t, std::uint64_t> ComponentSystem::contentKey() const {
         std::set<std::string> seen;
         std::function<void(const Component&)> walk = [&](const Component& c) {
             if (!seen.insert(c.qualifiedName).second) return;
-            h.str(io::componentToXml(c));
+            h.str(io::componentGeometryText(c));
             for (auto& in : c.instances)
                 if (const Component* cc = project_.component(in.component)) walk(*cc);
         };

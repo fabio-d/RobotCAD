@@ -72,7 +72,13 @@ constraint that removes exactly the missing freedom (the rejection tells you how
 much was redundant and with what). Nothing drops a DOF for you: a spin about an
 axis is a real DOF until you constrain it. Images come back only if you attach()
 them. Plain numbers are millimetres and degrees; expression text needs units
-("3mm", "90deg").
+("3mm", "90deg"). Meshes for views and export default to a 0.05 mm tolerance, meant for
+small parts: for a Component with curved surfaces over about 1 m (a car body, a tank), set a
+coarser one first with set_mesh_tolerance (get_guide("views")); otherwise its bodies are refused.
+
+ONE CALL AT A TIME. Calls run one after another. If you send more while one is running,
+RobotCAD accepts one waiting call and refuses the rest at once ("busy ... Try again in 30
+seconds", nothing done): wait for each reply before sending the next.
 
 SAVING. Nothing is saved automatically and there is no crash recovery. Tell the user
 when work is unsaved (replies say "(unsaved)"), and save when they ask or at

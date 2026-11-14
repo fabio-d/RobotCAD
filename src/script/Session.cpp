@@ -76,6 +76,25 @@ std::vector<MonitorEntry> Session::monitor() const {
 
 QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& args, const std::string& source,
                                    const std::string& requestKey) {
+    if (source == "mcp") {
+        // [MCP-5] A bounded queue: a client that keeps sending while a long call runs is told to wait,
+        // instead of piling up calls that run minutes later.
+        const int before = pendingMcp_.fetch_add(1);
+        if (before >= kMaxPendingMcp) {
+            pendingMcp_.fetch_sub(1);
+            return QtFuture::makeReadyValueFuture(ToolReply{
+                "RobotCAD is busy: " + std::to_string(before) + " calls are already running or waiting (at most " +
+                    std::to_string(kMaxPendingMcp) + "). Nothing was done for this call. Try again in 30 seconds.",
+                {}, true});
+        }
+        return QtConcurrent::run(&pool_, [this, tool, args, source, requestKey] {
+            struct Done {
+                std::atomic<int>& n;
+                ~Done() { n.fetch_sub(1); }
+            } done{pendingMcp_};
+            return call(tool, args, source, requestKey);
+        });
+    }
     return QtConcurrent::run(&pool_, [this, tool, args, source, requestKey] { return call(tool, args, source, requestKey); });
 }
 
@@ -290,7 +309,7 @@ std::vector<Session::ToolInfo> Session::tools() {
          schema({{"component", "string", "qualified name of the Component", true},
                  {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
                  {"pose", "string", "optional: a pose name; default home", false},
-                 {"tolerance", "number", "optional: tessellation tolerance in mm (default 0.05)", false}}),
+                 {"tolerance", "number", "optional: tessellation tolerance in mm for every part; default: each part's own mesh tolerance (set_mesh_tolerance; 0.05 mm unless set)", false}}),
          false},
         {"add_blueprint", desc("add_blueprint"),
          schema({{"component", "string", "qualified name of the Component that carries it", true},

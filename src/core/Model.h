@@ -115,6 +115,7 @@ struct Layer : MemberBase {
     // Child layers this layer collects and fuses with its own geometry, e.g.
     // "cyl.solid" (an instance's exposed layer). Nothing fuses unless listed here.
     std::vector<std::string> merge;
+    double meshTolerance = 0;          // [MESH-1] mm; 0 = the Component's
 };
 
 // [MOD-*] A modifier: cuts (or intersects) target layers with an operand.
@@ -275,6 +276,9 @@ struct Component {
     std::vector<Joint> joints;             // sorted by name
     std::vector<Pose> poses;               // sorted by name
     std::vector<Blueprint> blueprints;     // sorted by name [BP-1]
+    // [MESH-1] Display and export mesh tolerance (chordal deviation), mm; 0 = the default, 0.05 mm,
+    // which suits small parts only: a body much larger than its tolerance is refused [MESH-2].
+    double meshTolerance = 0;
 
     bool isTemplate() const { return !parameters.empty(); }
     std::string shortName() const;

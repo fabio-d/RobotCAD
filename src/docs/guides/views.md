@@ -53,3 +53,11 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
   orthographic view looking straight at them: their standard view, or `view: "blueprint:<name>"`.
   `{blueprints: {scene_opacity: 0.4}}` shows the drawing through your geometry, `{opacity: 0.3}` fades it,
   `{over: true}` draws it on top, `blueprints: false` leaves it out.
+
+## Mesh tolerance (how finely bodies are drawn)
+Views, render_view and export_mesh draw bodies as triangle meshes. The mesh tolerance is how far a mesh may be from
+the true surface. The default, **0.05 mm, suits small parts only** (a few cm to a few dm). For anything bigger set a
+coarser one: `set_mesh_tolerance(C, 0.5)` for the whole Component, or `{layer: "body_shell"}` for one layer (a car body
+coarse, its badge fine). A body with a curved face more than 20000 times its tolerance across (1 m at 0.05 mm) is refused
+when the script ends, with the tolerance to set: at the default it would need millions of triangles, minutes to draw
+and gigabytes of memory. Flat faces mesh to a few triangles at any size, so big flat plates and beams are fine. Geometry, measure, check_design and check_motion are exact and never use the mesh.

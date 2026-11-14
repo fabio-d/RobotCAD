@@ -71,9 +71,17 @@ private slots:
         for (int i = 0; i < 6; ++i)
             fs.push_back(srv.handle(req(i, "tools/call", {{"name", "edit"}, {"arguments", QJsonObject{{"script",
                 QString("declare_dimension(\"Main\", \"d%1\", \"mm\", 1, \"Test %1\");").arg(i)}}}})));
-        for (auto& f : fs) QVERIFY(!wait(f)["result"].toObject()["isError"].toBool());
-        QCOMPARE(int(ses.revisions().all().size()), 7);
-        QCOMPARE(int(ses.revisions().current().project->component("Main")->dimensions.size()), 6);
+        // [MCP-5] Only two are taken (one running, one waiting); the rest are refused at once.
+        int applied = 0, busy = 0;
+        for (auto& f : fs) {
+            QJsonObject r = wait(f)["result"].toObject();
+            if (!r["isError"].toBool()) ++applied;
+            else if (r["content"].toArray()[0].toObject()["text"].toString().contains("Try again in 30 seconds")) ++busy;
+        }
+        QCOMPARE(applied, script::Session::kMaxPendingMcp);
+        QCOMPARE(busy, 6 - script::Session::kMaxPendingMcp);
+        QCOMPARE(int(ses.revisions().all().size()), 1 + script::Session::kMaxPendingMcp);
+        QCOMPARE(int(ses.revisions().current().project->component("Main")->dimensions.size()), script::Session::kMaxPendingMcp);
     }
 
     void cancellation() {

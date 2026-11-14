@@ -23,6 +23,8 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -235,6 +237,36 @@ bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
 } // namespace
 
 Mesh tessellateShape(const TopoDS_Shape& shape, const BuildOptions& opt) { return tessellate(shape, opt, nullptr); }
+
+double largestCurvedFaceSize(const TopoDS_Shape& shape) {
+    double largest = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face& f = TopoDS::Face(ex.Current());
+        if (BRepAdaptor_Surface(f, false).GetType() == GeomAbs_Plane) continue;   // flat: a few triangles at any size
+        {   // flat in fact (an extruded straight spline, a planar B-spline face)
+            TopLoc_Location loc;
+            Handle(Geom_Surface) surf = BRep_Tool::Surface(f, loc);
+            if (!surf.IsNull() && GeomLib_IsPlanarSurface(surf, 1e-6).IsPlanar()) continue;
+        }
+        Bnd_Box box;
+        BRepBndLib::Add(f, box, false);
+        if (box.IsVoid()) continue;
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        largest = std::max(largest, std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)));
+    }
+    return largest;
+}
+
+double meshToleranceOf(const Body& b, const BuildOptions& opt) {
+    return opt.overrideTolerance || !(b.meshTolerance > 0) ? opt.linearDeflection : b.meshTolerance;
+}
+
+Mesh tessellateBody(const Body& b, const BuildOptions& opt) {
+    BuildOptions o = opt;
+    o.linearDeflection = meshToleranceOf(b, opt);
+    return tessellate(*b.shape, o, b.labels.get());
+}
 
 namespace {
 
@@ -2122,9 +2154,16 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             }
         std::erase_if(res.bodies, [](const Body& b) { return b.through && !b.shape; });
     }
+    // [MESH-1] Each own body's tolerance: its layer's, else the Component's (children's bodies got
+    // theirs in their own build).
+    for (auto& b : res.bodies)
+        if (b.instance.empty()) {
+            const Layer* l = cs.component().layer(b.layer);
+            b.meshTolerance = l && l->meshTolerance > 0 ? l->meshTolerance : cs.component().meshTolerance;
+        }
     if (opt.tessellate)
         for (auto& b : res.bodies)
-            if (b.shape && b.mesh.empty()) b.mesh = tessellate(*b.shape, opt, b.labels.get());
+            if (b.shape && b.mesh.empty()) b.mesh = tessellateBody(b, opt);
     return res;
 }
 
@@ -2164,11 +2203,13 @@ BuildKey keyOf(const Project& project, const eval::ComponentSystem& cs, const Bu
     h.str("rc-build-1");
     h.num(cs.parent() ? 0 : 1);           // the top of a build sizes unused through operands
     h.num(opt.linearDeflection);
+    h.num(opt.overrideTolerance ? 1 : 0);
     h.num(opt.angularDeflection);
-    h.num(opt.tessellate ? 1 : 0);
+    // Not opt.tessellate: a build without meshes (validation, measure) serves a later one that needs
+    // them, which only tessellates what is missing (buildCached).
     const Component& comp = cs.component();
     h.str(comp.qualifiedName);
-    h.str(io::componentToXml(comp));
+    h.str(io::componentGeometryText(comp));
     for (auto& [n, v] : cs.params().numbers) { h.str(n); h.num(v); }
     for (auto& [n, v] : cs.params().enums) { h.str(n); h.str(v); }
     for (auto& [n, set] : cs.params().sets) { h.str(n); for (auto& v : set) h.str(v); }
@@ -2222,7 +2263,12 @@ struct CacheEntry {
     BuildResult result;
     size_t bytes = 0;
     uint64_t lastUse = 0;
+    BuildKey lineage{};   // the Component and its parameters: versions of "the same thing"
 };
+
+// Versions kept per Component and parameters: the current one plus a few for undo and redo. Every
+// edit of a Component makes a new version; without this limit they piled up (a car each time).
+constexpr size_t kVersionsPerLineage = 4;
 
 struct Cache {
     std::mutex mutex;
@@ -2237,17 +2283,43 @@ Cache& cache() {
     return c;
 }
 
+// What a shape really occupies: its faces' surfaces (B-spline poles dominate after lofts and
+// fillets), their edges' curves, and the triangulation the mesher leaves on each face. It used to
+// be guessed at 2 KB a face, far below a lofted car body, so the cache's limit did not hold.
+size_t shapeBytes(const TopoDS_Shape& shape) {
+    size_t n = 0;
+    TopTools_IndexedMapOfShape faces, edges;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const TopoDS_Face& f = TopoDS::Face(faces(i));
+        n += 512;
+        TopLoc_Location loc;
+        Handle(Geom_Surface) surf = BRep_Tool::Surface(f, loc);
+        if (auto bs = Handle(Geom_BSplineSurface)::DownCast(surf))
+            n += size_t(bs->NbUPoles()) * size_t(bs->NbVPoles()) * 32 + size_t(bs->NbUKnots() + bs->NbVKnots()) * 12;
+        else
+            n += 256;
+        if (Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(f, loc); !t.IsNull())
+            n += size_t(t->NbNodes()) * (24 + 16 + 12) + size_t(t->NbTriangles()) * 12;
+    }
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        n += 384;   // the edge, its 3D curve and its curves on the faces
+        double a, b;
+        Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(edges(i)), a, b);
+        if (auto bc = Handle(Geom_BSplineCurve)::DownCast(c)) n += size_t(bc->NbPoles()) * 32 * 3;
+    }
+    return n;
+}
+
 size_t approxBytes(const BuildResult& r) {
     size_t n = 1024;
     for (auto& b : r.bodies) {
-        n += 4096;   // shape and bookkeeping, rough
-        n += (b.mesh.positions.size() + b.mesh.normals.size()) * sizeof(float) + b.mesh.indices.size() * sizeof(unsigned);
+        n += 4096;   // bookkeeping and labels, rough
+        n += (b.mesh.positions.size() + b.mesh.normals.size()) * sizeof(float) + b.mesh.indices.size() * sizeof(unsigned) +
+             b.mesh.triangleFace.size() * sizeof(int);
         for (auto& e : b.mesh.edges) n += e.size() * sizeof(float);
-        if (b.shape) {
-            int faces = 0;
-            for (TopExp_Explorer ex(*b.shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
-            n += size_t(faces) * 2048;
-        }
+        if (b.shape) n += shapeBytes(*b.shape);
     }
     return n;
 }
@@ -2308,9 +2380,31 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
         }
     }
     if (hit) {
+        if (opt.tessellate) {
+            // Cached without meshes (a validation build): mesh the shapes now, once, and keep the meshes.
+            bool added = false;
+            for (auto& b : hit->bodies)
+                if (b.shape && b.mesh.empty()) {
+                    b.mesh = tessellateBody(b, opt);
+                    added = true;
+                }
+            if (added) {
+                std::lock_guard lock(c.mutex);
+                if (auto it = c.entries.find(key); it != c.entries.end()) {
+                    const size_t before = it->second.bytes, after = approxBytes(*hit);
+                    it->second.result = *hit;
+                    it->second.bytes = after;
+                    c.bytes = c.bytes - before + after;
+                }
+            }
+        }
         if (mode == CacheMode::Verify) {
             BuildResult fresh = buildUncached(project, cs, opt, memo);
-            std::string a = fingerprint(*hit), b = fingerprint(fresh);
+            BuildResult cached = *hit;
+            if (!opt.tessellate)   // either may carry meshes nobody asked for (cached children): harmless
+                for (auto* r2 : {&cached, &fresh})
+                    for (auto& b : r2->bodies) b.mesh = {};
+            std::string a = fingerprint(cached), b = fingerprint(fresh);
             if (a != b) {
                 std::fprintf(stderr, "build cache mismatch for %s\n--- cached\n%s--- fresh\n%s",
                              cs.component().qualifiedName.c_str(), a.c_str(), b.c_str());
@@ -2323,8 +2417,31 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
     size_t bytes = approxBytes(res);
     std::lock_guard lock(c.mutex);
     if (bytes <= kMaxBytes / 4 && !c.entries.count(key)) {
-        c.entries[key] = CacheEntry{res, bytes, ++c.tick};
+        BuildKey lineage;
+        {
+            Hasher h;
+            h.str(cs.component().qualifiedName);
+            h.num(cs.parent() ? 0 : 1);
+            for (auto& [n, v] : cs.params().numbers) { h.str(n); h.num(v); }
+            for (auto& [n, v] : cs.params().enums) { h.str(n); h.str(v); }
+            for (auto& [n, set] : cs.params().sets) { h.str(n); for (auto& v : set) h.str(v); }
+            lineage = BuildKey{h.a, h.b};
+        }
+        c.entries[key] = CacheEntry{res, bytes, ++c.tick, lineage};
         c.bytes += bytes;
+        // Older versions of the same thing beyond the few kept go first.
+        for (;;) {
+            std::vector<std::map<BuildKey, CacheEntry>::iterator> same;
+            for (auto it = c.entries.begin(); it != c.entries.end(); ++it)
+                if (it->second.lineage == lineage) same.push_back(it);
+            if (same.size() <= kVersionsPerLineage) break;
+            auto oldest = *std::min_element(same.begin(), same.end(), [](auto& x, auto& y) {
+                return x->second.lastUse < y->second.lastUse;
+            });
+            c.bytes -= oldest->second.bytes;
+            c.entries.erase(oldest);
+            ++c.stats.evictions;
+        }
         while (c.entries.size() > kMaxEntries || c.bytes > kMaxBytes) {   // least recently used goes first
             auto oldest = c.entries.begin();
             for (auto it = c.entries.begin(); it != c.entries.end(); ++it)

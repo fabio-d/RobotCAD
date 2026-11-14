@@ -1,4 +1,6 @@
 // Scripts and sandbox [SCR-*, SBX-*], replies and documentation tools.
+#include "eval/ComponentSystem.h"
+#include "geom/Build.h"
 #include "api/Registry.h"
 #include "io/ProjectIO.h"
 #include "script/Session.h"
@@ -355,6 +357,109 @@ private slots:
             r = ses.call("query", s("return measure(\"Main\", \"translate(origin, 200mm, 0mm, 200mm)\", {layer: \"solid\"});"));
             QVERIFY2(!r.isError && !txt(r).contains("\"inside\": true") && txt(r).contains("\"min_distance\": 100"), qPrintable(txt(r)));
         }
+    }
+
+    void renderAfterEditReusesTheBuild() {
+        // The edit's validation builds without meshes; the next render must reuse those shapes and only
+        // mesh them (the car session: the first render after an edit rebuilt everything, minutes).
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"solid\"}));"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto project = ses.revisions().current().project;
+        const Component* c = project->component("Main");
+        geom::clearBuildCache();
+        eval::ComponentSystem cs1(*project, *c, project->resolvedFor("Main"));
+        geom::BuildOptions noMesh;
+        noMesh.tessellate = false;
+        auto a = geom::build(*project, cs1, noMesh);
+        QVERIFY(!a.bodies.empty() && a.bodies[0].mesh.empty());
+        const auto before = geom::buildCacheStats();
+        eval::ComponentSystem cs2(*project, *c, project->resolvedFor("Main"));
+        auto b = geom::build(*project, cs2);
+        const auto after = geom::buildCacheStats();
+        QCOMPARE(after.misses, before.misses);   // nothing rebuilt
+        QVERIFY(after.hits > before.hits);
+        QVERIFY(!b.bodies.empty() && !b.bodies[0].mesh.empty());
+        // The meshes are kept: a third build finds them cached.
+        eval::ComponentSystem cs3(*project, *c, project->resolvedFor("Main"));
+        auto d = geom::build(*project, cs3);
+        QVERIFY(!d.bodies[0].mesh.empty());
+        QCOMPARE(geom::buildCacheStats().misses, before.misses);
+    }
+
+    void meshToleranceForBigBodies() {
+        // [MESH-1, MESH-2] A 2 m disc (a curved face 2 m across) at the default 0.05 mm is refused, with
+        // the tolerance to set; a flat 1 m plate is fine (holesDrawnEitherWay).
+        Session ses(Project::newProject(""), {});
+        const char* block =
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"outline\", {radius: 1000}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 100, layer: \"solid\"}));\n";
+        auto r = ses.call("edit", s(block));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("has a curved face 2830 mm across") && txt(r).contains("the default, meant for small parts") &&
+                     txt(r).contains("set_mesh_tolerance(\"Main\", 0.2)"),
+                 qPrintable(txt(r)));
+        r = ses.call("edit", s(std::string(block) + "set_mesh_tolerance(\"Main\", 0.2);"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("return get_component_text(\"Main\");"));
+        QVERIFY2(txt(r).contains("mesh-tolerance=\"0.2\""), qPrintable(txt(r)));
+        // A layer's own tolerance wins over the Component's, and is checked too.
+        r = ses.call("edit", s("set_mesh_tolerance(\"Main\", 0.05, {layer: \"solid\"});"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("(its layer's)"), qPrintable(txt(r)));
+        r = ses.call("edit", s("return set_mesh_tolerance(\"Main\", 1, {layer: \"solid\"});"));
+        QVERIFY2(!r.isError && txt(r).contains("\"layer\": \"solid\""), qPrintable(txt(r)));
+        // The mesh follows it: coarser layer, fewer triangles than the Component's 0.2 would give.
+        auto project = ses.revisions().current().project;
+        eval::ComponentSystem cs(*project, *project->component("Main"), project->resolvedFor("Main"));
+        auto built = geom::build(*project, cs);
+        QVERIFY(!built.bodies.empty());
+        QCOMPARE(built.bodies[0].meshTolerance, 1.0);
+    }
+
+    void docEditsRebuildNothing() {
+        // [BLD-C1] Docs and notes are not in the cache key: editing one rebuilds no geometry.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"solid\"}));"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        const auto before = geom::buildCacheStats();
+        r = ses.call("edit", s("set_doc(\"Main\", \"A different doc\"); add_note(\"Main\", \"a note\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QCOMPARE(geom::buildCacheStats().misses, before.misses);
+    }
+
+    void busyRefusesExtraMcpCalls() {
+        // [MCP-5] One MCP call running and one waiting: a third is refused at once, nothing done.
+        Session ses(Project::newProject(""), {});
+        auto slow = ses.submit("query", s("let x = 0; for (let i = 0; i < 1.5e8; ++i) x += i % 7; return x;"));
+        auto waiting = ses.submit("query", s("return 1;"));
+        auto refused = ses.submit("edit", s("declare_dimension(\"Main\", \"d\", \"mm\", 1, \"D\");"));
+        QVERIFY(refused.isFinished());
+        QVERIFY(refused.result().isError);
+        QVERIFY2(QString::fromStdString(refused.result().text).contains("Try again in 30 seconds"),
+                 refused.result().text.c_str());
+        // The window's own calls are never refused.
+        auto fromWindow = ses.submit("save", {}, "ui");
+        QVERIFY(!QString::fromStdString(fromWindow.result().text).contains("busy"));
+        QVERIFY(!slow.result().isError);
+        QVERIFY(!waiting.result().isError);
+        QVERIFY(!ses.revisions().current().project->component("Main")->dimension("d"));   // refused: not applied
+        // Free again: accepted.
+        auto later = ses.submit("query", s("return 2;"));
+        QVERIFY(!later.result().isError);
     }
 
     void jointRangeCanBeChanged() {

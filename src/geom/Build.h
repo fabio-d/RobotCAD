@@ -55,6 +55,7 @@ struct Body {
     std::vector<std::string> features;       // features that contributed
     Mesh mesh;
     double bboxMin[3] = {0, 0, 0}, bboxMax[3] = {0, 0, 0};
+    double meshTolerance = 0;                // [MESH-1] mm, from its layer or Component; 0 = the default
     std::shared_ptr<TopoDS_Shape> shape;
     FaceLabelsPtr labels;                    // provenance of every face of `shape` [LBL-*]
 };
@@ -73,14 +74,27 @@ struct BuildResult {
     std::map<std::string, StepQuery> stepQueries;   // by query name, the Component's own features only
 };
 
+// [MESH-1] The default mesh tolerance: right for small parts (a few cm to a few dm) only.
+inline constexpr double kDefaultMeshTolerance = 0.05;   // mm
+// [MESH-2] A body with a curved face larger than this many times its tolerance is refused: its mesh
+// would have millions of triangles (the car: 3 m panels at 0.05 mm, 1.1 million, minutes, gigabytes).
+inline constexpr double kMaxMeshSizeRatio = 20000;
+
 struct BuildOptions {
-    double linearDeflection = 0.05;          // mm, tessellation
-    double angularDeflection = 0.3;          // rad
+    double linearDeflection = kDefaultMeshTolerance;   // mm, for bodies without their own tolerance
+    bool overrideTolerance = false;                    // linearDeflection for every body (export_mesh's argument)
+    double angularDeflection = 0.3;                    // rad
     bool tessellate = true;
 };
 
 // A shape's display mesh (faces numbered in exploration order, edges as polylines).
 Mesh tessellateShape(const TopoDS_Shape& shape, const BuildOptions& opt = {});
+// [MESH-1] A body's mesh tolerance (its own, unless the options override it) and its mesh.
+double meshToleranceOf(const Body& b, const BuildOptions& opt = {});
+Mesh tessellateBody(const Body& b, const BuildOptions& opt = {});
+// [MESH-2] The size (box diagonal, mm) of the largest curved face: what makes a mesh big. Flat faces
+// mesh to a few triangles at any size.
+double largestCurvedFaceSize(const TopoDS_Shape& shape);
 
 // Smallest feature the engine accepts [KRN-3, KRN-4].
 inline constexpr double kMinFeatureSize = 0.01;   // mm

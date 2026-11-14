@@ -38,6 +38,9 @@ std::optional<Material> materialFromXml(const std::string& text, const std::stri
 ProjectSettings projectSettingsFromXml(const std::string& text, const std::string& file,
                                        std::vector<Problem>& problems);
 
+// [BLD-C1] The definition as the caches key it: without docs, notes and blueprints.
+std::string componentGeometryText(const Component& c);
+
 // Relative path of an element's file: "a/b/Name.component.xml".
 std::string componentPath(const std::string& qn);
 std::string resolvedPath(const std::string& qn);

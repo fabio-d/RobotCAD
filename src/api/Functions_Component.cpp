@@ -638,6 +638,52 @@ void registerComponentFunctions(Registry& r) {
                return reply(ctx, {{"ok", true}, {"order", names}});
            }});
 
+    r.add({.name = "set_mesh_tolerance",
+           .category = "layers",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"tolerance", "number", "mm: how far the mesh may be from the true surface; 0 = back to the default", false},
+                    {"options", "{ layer?: string }", "only this layer's bodies (default: the whole Component)", true}},
+           .returns = "{ ok: true, tolerance, layer? }",
+           .summary = "How finely a Component's (or one layer's) bodies are meshed for views and export",
+           .description = "Views, render_view and export_mesh show bodies as triangle meshes; the tolerance is how far a "
+                          "mesh may be from the true surface [MESH-1]. The default, 0.05 mm, suits SMALL parts only "
+                          "(a few cm to a few dm). A big body at that tolerance needs millions of triangles: minutes "
+                          "of meshing and gigabytes of memory, for detail no screen shows. So a body with a curved "
+                          "face more than 20000 times its tolerance across is refused when the script ends [MESH-2], "
+                          "and the error says which tolerance to set (flat faces mesh to a few triangles at any size). Set one for the Component, or for one layer (a car "
+                          "body coarse, its badge fine). It applies to the Component's own bodies; each instance's "
+                          "bodies use their own Component's. Geometry, measurements and checks are exact and never "
+                          "use the mesh.",
+           .reply = "{ ok: true, tolerance (mm, the value now in effect), layer? }.",
+           .errors = {"unknown layer", "tolerance below 0 or above 10 mm"},
+           .guides = {"views"},
+           .example = "return set_mesh_tolerance(\"Main\", 0.5);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               double t = argNumber(ctx, a, 1, "tolerance");
+               QJSValue opts = argObject(ctx, a, 2, "options");
+               if (t < 0 || t > 10)
+                   throw badArgument(ctx, "the tolerance is in mm, from 0 (the default, " +
+                                              expr::formatNumber(geom::kDefaultMeshTolerance) + " mm) to 10");
+               Component& c = ctx.editComponent(comp);
+               std::string layer = field(opts, "layer").value_or("");
+               QVariantMap m{{"ok", true}};
+               if (!layer.empty()) {
+                   Layer* l = nullptr;
+                   for (auto& x : c.layers)
+                       if (x.name == layer) l = &x;
+                   if (!l) requireMemberExists(ctx, c, "layer", layer);
+                   l->meshTolerance = t;
+                   m["layer"] = QString::fromStdString(layer);
+                   m["tolerance"] = t > 0 ? t : (c.meshTolerance > 0 ? c.meshTolerance : geom::kDefaultMeshTolerance);
+               } else {
+                   c.meshTolerance = t;
+                   m["tolerance"] = t > 0 ? t : geom::kDefaultMeshTolerance;
+               }
+               return reply(ctx, m);
+           }});
+
     r.add({.name = "set_material",
            .category = "layers",
            .readOnly = false,

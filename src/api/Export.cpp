@@ -109,8 +109,8 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
         path = QDir(QString::fromStdString(project.root)).absoluteFilePath(path);
     }
     path = QDir::cleanPath(path);
-    if (!(req.tolerance > 0) || req.tolerance > 10) {
-        res.text = "The tolerance must be above 0 and at most 10 mm.";
+    if (req.tolerance < 0 || req.tolerance > 10) {
+        res.text = "The tolerance must be above 0 and at most 10 mm (or left out: each part's own mesh tolerance).";
         return res;
     }
 
@@ -135,7 +135,10 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
         res.warnings.push_back(w);
     }
     geom::BuildOptions opt;
-    opt.linearDeflection = req.tolerance;
+    if (req.tolerance > 0) {
+        opt.linearDeflection = req.tolerance;
+        opt.overrideTolerance = true;
+    }
     auto built = geom::build(project, *cs, opt);
     for (auto& p : built.problems)
         if (p.severity == Severity::Error) {
@@ -231,8 +234,10 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     res.ok = true;
     std::ostringstream o;
     o << "Exported `" << req.component << "` at pose " << req.poseLabel << " (" << parts.size() << " part"
-      << (parts.size() == 1 ? "" : "s") << ", " << triangles << " triangles, tolerance " << fmt(req.tolerance)
-      << " mm, units mm) to:";
+      << (parts.size() == 1 ? "" : "s") << ", " << triangles << " triangles, "
+      << (req.tolerance > 0 ? "tolerance " + fmt(req.tolerance) + " mm for every part"
+                            : std::string("each part at its own mesh tolerance (default ") + fmt(geom::kDefaultMeshTolerance) + " mm)")
+      << ", units mm) to:";
     for (auto& f : res.files) o << "\n  " << f;
     o << "\nParts:";
     for (auto& p : parts) o << "\n  " << p.name << (p.mirrored ? " (mirrored)" : "") << (p.material.empty() ? "" : " - " + p.material);

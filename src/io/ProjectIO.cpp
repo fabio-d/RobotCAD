@@ -102,6 +102,7 @@ std::string componentToXml(const Component& c) {
     x.w.writeStartElement("component");
     x.attr("name", c.qualifiedName, true);
     x.w.writeAttribute("format", QString::number(kFormatVersion));
+    if (c.meshTolerance > 0) x.attr("mesh-tolerance", expr::formatNumber(c.meshTolerance));
     if (!c.doc.empty()) x.w.writeTextElement("doc", q(c.doc));
     x.notes(c.notes);
     for (auto& p : c.parameters) {
@@ -140,6 +141,7 @@ std::string componentToXml(const Component& c) {
         x.attr("material", l.material);
         x.attr("role", l.role);
         x.attr("merge", joinWords(l.merge));
+        if (l.meshTolerance > 0) x.attr("mesh-tolerance", expr::formatNumber(l.meshTolerance));
         x.common(l);
         x.notes(l.notes);
         x.w.writeEndElement();
@@ -315,6 +317,38 @@ std::string componentToXml(const Component& c) {
     }
     x.w.writeEndElement();
     return x.finish();
+}
+
+// [BLD-C1] What decides geometry and solving: the definition without docs, notes and blueprints, so
+// editing a doc or a note rebuilds and re-solves nothing.
+std::string componentGeometryText(const Component& c) {
+    Component g = c;
+    auto clear = [](auto& v) {
+        for (auto& m : v) {
+            m.doc.clear();
+            m.notes.clear();
+        }
+    };
+    g.doc.clear();
+    g.notes.clear();
+    clear(g.parameters);
+    clear(g.dimensions);
+    clear(g.anchors);
+    clear(g.layers);
+    clear(g.sketches);
+    for (auto& sk : g.sketches) {
+        clear(sk.entities);
+        clear(sk.constraints);
+    }
+    clear(g.instances);
+    clear(g.features);
+    clear(g.modifiers);
+    clear(g.constraints);
+    clear(g.checks);
+    clear(g.joints);
+    clear(g.poses);
+    g.blueprints.clear();
+    return componentToXml(g);
 }
 
 std::string resolvedToXml(const std::string& qn, const ResolvedValues& r) {
@@ -500,8 +534,13 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         x.problem("the root element must be <component>");
         return std::nullopt;
     }
-    x.attrs({"name", "format"}, {});
+    x.attrs({"name", "format"}, {"mesh-tolerance"});
     c.qualifiedName = x.get("name");
+    if (!x.get("mesh-tolerance").empty()) {
+        auto t = x.numbers(x.get("mesh-tolerance"));
+        if (t.size() == 1 && t[0] > 0) c.meshTolerance = t[0];
+        else x.problem("mesh-tolerance is one number above 0 (mm)");
+    }
     if (!isValidQualifiedName(c.qualifiedName)) x.problem("`" + c.qualifiedName + "` is not a valid qualified name");
     if (x.get("format") != std::to_string(kFormatVersion))
         x.problem("unsupported format version `" + x.get("format") + "`");
@@ -543,12 +582,17 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.anchors.push_back(a);
         } else if (el == "layer") {
             Layer l;
-            x.attrs({"name", "kind"}, {"material", "role", "merge", "requires", "doc"});
+            x.attrs({"name", "kind"}, {"material", "role", "merge", "mesh-tolerance", "requires", "doc"});
             x.readMemberCommon(l);
             l.kind = x.get("kind");
             l.material = x.get("material");
             l.role = x.get("role");
             l.merge = splitWords(x.get("merge"));
+            if (!x.get("mesh-tolerance").empty()) {
+                auto t = x.numbers(x.get("mesh-tolerance"));
+                if (t.size() == 1 && t[0] > 0) l.meshTolerance = t[0];
+                else x.problem("layer `" + l.name + "`: mesh-tolerance is one number above 0 (mm)");
+            }
             if (l.kind != "material" && l.kind != "construction")
                 x.problem("layer `" + l.name + "` has unknown kind `" + l.kind + "`");
             x.readNotes(l.notes, "layer");

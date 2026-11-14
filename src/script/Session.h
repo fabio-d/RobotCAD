@@ -16,6 +16,7 @@
 #include <QObject>
 #include <QVariantMap>
 #include <QThreadPool>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
@@ -47,6 +48,10 @@ class Session : public QObject {
 public:
     Session(Project initial, std::vector<Problem> loadProblems, QObject* parent = nullptr);
     ~Session() override;
+
+    // [MCP-5] At most this many MCP calls running or waiting at once; more are refused at once with
+    // "busy, try again in 30 seconds" (nothing done). Calls from the window (save) are never refused.
+    static constexpr int kMaxPendingMcp = 2;
 
     // Runs a tool call on the session thread; the future completes with the reply.
     // `requestKey` identifies the MCP request so that a later cancellation can find it.
@@ -97,6 +102,7 @@ private:
     std::vector<MonitorEntry> monitor_;
     int nextCallId_ = 1;
     QThreadPool pool_;
+    std::atomic<int> pendingMcp_{0};   // MCP calls running or waiting [MCP-5]
     Limits limits_;
 
     std::mutex cancelMutex_;

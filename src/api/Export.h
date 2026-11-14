@@ -13,7 +13,7 @@ namespace rc::api {
 struct MeshExportRequest {
     std::string component;
     std::string path;                        // .stl or .obj; relative to the project directory
-    double tolerance = 0.05;                 // mm, chordal deviation of the tessellation [EXM-3]
+    double tolerance = 0;                    // mm, chordal deviation for every part [EXM-3]; 0 = each part's own [MESH-1]
     std::map<std::string, double> pose;      // canonical path -> internal value; empty = home [EXM-6]
     std::string poseLabel = "home";          // for the reply
 };

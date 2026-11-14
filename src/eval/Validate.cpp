@@ -718,6 +718,32 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         bo.tessellate = false;
         auto built = geom::build(project, cs, bo);
         for (auto& p : built.problems) withComponent(p);
+        // [MESH-2] A curved face far larger than the body's mesh tolerance: its mesh would be enormous
+        // (flat faces never are). Refused, with the tolerance to set (the default suits small parts only).
+        for (auto& b : built.bodies) {
+            if (!b.instance.empty() || !b.shape) continue;   // an instance's bodies: its own Component's check
+            const double size = geom::largestCurvedFaceSize(*b.shape);
+            const double tol = geom::meshToleranceOf(b);
+            if (size <= tol * geom::kMaxMeshSizeRatio) continue;
+            // The smallest tolerance that passes, rounded up to a friendly value.
+            double need = size / geom::kMaxMeshSizeRatio, nice = 0.01;
+            for (double step : {0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0})
+                if (step >= need) { nice = step; break; }
+            const bool fromLayer = [&] { const Layer* l = comp->layer(b.layer); return l && l->meshTolerance > 0; }();
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%.0f", size);
+            Problem p{Severity::Error, "mesh_too_fine",
+                      "body `" + b.name + "` has a curved face " + buf + " mm across: at a mesh tolerance of " + expr::formatNumber(tol) +
+                          " mm" + (b.meshTolerance > 0 ? (fromLayer ? " (its layer's)" : " (the Component's)")
+                                                       : " (the default, meant for small parts)") +
+                          " its mesh would have millions of triangles (minutes to draw, gigabytes of memory)",
+                      {},
+                      "set_mesh_tolerance(\"" + qn + "\", " + expr::formatNumber(nice) + ") (or only for this layer: {layer: \"" +
+                          b.layer + "\"}); views and export get coarser, geometry and measurements stay exact",
+                      "views"};
+            p.members = {b.layer};
+            withComponent(p);
+        }
         // [REF-1] Query anchors still find what they expect.
         if (std::none_of(built.problems.begin(), built.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; }))
             for (auto& p : geom::checkQueries(*comp, built)) withComponent(p);
