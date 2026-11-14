@@ -123,6 +123,11 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         double spanR = std::max(maxR - minR, 1e-3), spanU = std::max(maxU - minU, 1e-3);
         pr.scale = std::min(W * 0.8 / spanR, (H - 60) * 0.8 / spanU);
         pr.centre = Eigen::Vector2d((minR + maxR) / 2, (minU + maxU) / 2);
+        if (auto& w = pr.cam.window) {   // [BP-7] an explicit window (a region of a blueprint)
+            const double wr = std::max((*w)[1] - (*w)[0], 1e-3), wu = std::max((*w)[3] - (*w)[2], 1e-3);
+            pr.scale = std::min(W / wr, (H - 60) / wu);
+            pr.centre = Eigen::Vector2d(((*w)[0] + (*w)[1]) / 2, ((*w)[2] + (*w)[3]) / 2);
+        }
     } else {
         pr.focal = (H / 2.0) / std::tan(pr.cam.fovDeg * M_PI / 360.0);
     }

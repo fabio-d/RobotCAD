@@ -4,6 +4,8 @@
 // hand the drawing to the GUI thread.
 #pragma once
 
+#include <array>
+#include <optional>
 #include "core/Model.h"
 #include "geom/Build.h"
 
@@ -55,6 +57,9 @@ struct Camera {
     Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
     Eigen::Vector3d eye = Eigen::Vector3d::Zero();   // perspective only
     double fovDeg = 50.0;
+    // Orthographic only: frame exactly this window (along right: min, max; along up: min, max, in mm) instead of
+    // fitting the scene [BP-7].
+    std::optional<std::array<double, 4>> window;
 };
 
 // Standard views: iso, front, back, top, bottom, left, right. nullopt if unknown.

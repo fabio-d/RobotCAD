@@ -2,6 +2,8 @@
 // render_view and for candidate previews [RV-*, AMB-3].
 #pragma once
 
+#include <array>
+#include <optional>
 #include <optional>
 
 #include "core/Problem.h"
@@ -44,6 +46,7 @@ struct HighlightInfo {
 struct ViewRequest {
     std::vector<HighlightSpec> highlights;
     std::vector<CameraSpec> cameras;
+    std::optional<std::array<double, 4>> region;   // [BP-7] blueprint views: [u0, v0, u1, v1] of the image to frame
     int width = 640, height = 480;
     std::map<std::string, ItemStyle> items;   // by instance path, layer, or "instance/layer"
     std::vector<std::string> anchors;         // anchors to draw (with labels)

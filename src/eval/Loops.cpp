@@ -134,7 +134,10 @@ LoopResult findLoops(const std::vector<EntityGeometry>& entities) {
             l.reversed.push_back(rev);
             auto pts = samplePolyline(*e.g);
             if (rev) std::reverse(pts.begin(), pts.end());
-            for (size_t i = 0; i + 1 < pts.size(); ++i) l.polygon.push_back(pts[i]);
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                l.polygon.push_back(pts[i]);
+                l.segmentEntity.push_back(int(l.entities.size()) - 1);
+            }
             vertex = rev ? e.a : e.b;
             if (vertex == edges[start].a) { closed = true; break; }
             int next = -1;

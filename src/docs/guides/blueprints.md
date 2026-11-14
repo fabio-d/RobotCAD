@@ -49,6 +49,10 @@ used.
   straight at any blueprint (for one on a frame anchor). Options: `blueprints: {scene_opacity: 0.4}` shows the drawing
   through your geometry to compare edges, `{opacity: 0.3}` fades the drawing, `{over: true}` draws it on top,
   `blueprints: false` leaves it out. The reply's `blueprints` lists the ones drawn.
+- Zoom on part of it: `render_view(C, {view: "blueprint:side_drawing", region: [0.6, 0.1, 0.9, 0.4]})` frames
+  exactly that part of the image ([u0, v0, u1, v1], normalised like `crop`, (0, 0) top-left), with the Component
+  drawn over it at the same scale: read a small dimension, or compare a detail edge for edge. Every view of the call
+  must then be a "blueprint:<name>" view; a larger width and height show more of the image's pixels.
 - The window draws it behind the model in an orthographic view looking straight at it; double-clicking its outline
   row turns the view there.
 - list_blueprints(C) gives each one's plane, pixels, size in mm, mm per pixel, origin, crop and the corners of the

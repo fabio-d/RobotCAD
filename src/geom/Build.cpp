@@ -3,6 +3,7 @@
 
 #include "eval/Loops.h"
 
+#include <cctype>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -902,6 +903,47 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
     return out;
 }
 
+namespace {
+// The layer path that names a body's layer in the built Component, and what has to be exposed for it.
+std::string layerPathOf(const Body& b, std::string& needs) {
+    if (b.instance.empty()) return b.layer;
+    const auto slash = b.instance.find('/');
+    if (slash == std::string::npos) {
+        needs = "`" + b.instance + "` must expose its layer `" + b.layer + "` (expose_layer)";
+        return b.instance + "." + b.layer;
+    }
+    needs = "layer `" + b.layer + "` of `" + b.instance + "` must be exposed up to this level (expose_layer in each "
+            "Component between), under the name used here";
+    return b.instance.substr(0, slash) + "." + b.layer;
+}
+
+std::string identifierFrom(const std::string& s) {
+    std::string out;
+    for (char ch : s) out += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
+    return out;
+}
+
+// [CD-1] The modifier that makes room for the smaller part in the larger one (the larger is usually the one with
+// the pocket), written out: the operand is the smaller part's own (material) layer, which stays as it is.
+std::string roomForHint(const std::string& component, const Body& a, const Body& b) {
+    auto vol = [](const Body& x) {
+        return (x.bboxMax[0] - x.bboxMin[0]) * (x.bboxMax[1] - x.bboxMin[1]) * (x.bboxMax[2] - x.bboxMin[2]);
+    };
+    const Body& inner = vol(a) <= vol(b) ? a : b;
+    const Body& outer = &inner == &a ? b : a;
+    std::string needsIn, needsOut;
+    const std::string op = layerPathOf(inner, needsIn), target = layerPathOf(outer, needsOut);
+    std::string t = "add_modifier(\"" + component + "\", \"room_for_" + identifierFrom(op) + "\", \"cut\", \"" + op +
+                    "\", [\"" + target + "\"], \"Pocket in " + target + " for " + op + "\")";
+    if (op == target)
+        return "they are in one layer `" + op + "` but did not fuse; give one of them its own layer";
+    t += " (it cuts all of `" + op + "` out of `" + target + "`; for the other way round, swap the two layers)";
+    for (auto* n : {&needsIn, &needsOut})
+        if (!n->empty()) t += "; " + *n;
+    return t + " (guide \"layers\", Parts that overlap)";
+}
+} // namespace
+
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
                                       const std::function<bool(const Body&, const Body&)>& includePair) {
     solver::profile::Scope ps(solver::profile::InterferenceChecks);
@@ -971,9 +1013,10 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                             num(centre.Z()) + "), spanning " + num(x1 - x0) + " x " + num(y1 - y0) + " x " +
                             num(z1 - z0) + " mm";
                 p.hint = "move one of them; if they are meant to be one part, give them one layer (or merge the "
-                         "instance layers with declare_layer {merge}); if one should make room for the other, cut it "
-                         "with a modifier";
-                p.guide = "checks";
+                         "instance layers with declare_layer {merge}); if one should make room for the other (a part "
+                         "sitting in a pocket of another), cut it out with its own layer as the operand: " +
+                         roomForHint(component, a, b);
+                p.guide = "layers";
                 p.members = {bodyKey(a), bodyKey(b)};
                 out.push_back(p);
             } catch (const Standard_Failure&) {
@@ -1858,7 +1901,49 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     const double eps = 1e-9;
                     return ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps));
                 };
+                // Within one loop, non-neighbouring segments must not even touch (a crossing exactly at a sample
+                // point is still a crossing). Collinear segments are left to the kernel.
+                auto touches = [](std::pair<double, double> a, std::pair<double, double> b, std::pair<double, double> c,
+                                  std::pair<double, double> d) {
+                    auto o = [](auto p, auto q2, auto r) {
+                        return (q2.first - p.first) * (r.second - p.second) - (q2.second - p.second) * (r.first - p.first);
+                    };
+                    const double eps = 1e-9;
+                    double d1 = o(a, b, c), d2 = o(a, b, d), d3 = o(c, d, a), d4 = o(c, d, b);
+                    if (std::fabs(d1) <= eps && std::fabs(d2) <= eps) return false;
+                    return !((d1 > eps && d2 > eps) || (d1 < -eps && d2 < -eps)) && !((d3 > eps && d4 > eps) || (d3 < -eps && d4 < -eps));
+                };
                 bool overlap = false;
+                // A loop whose outline crosses itself (a figure eight drawn with four lines) bounds no face: name
+                // the two curves and where they cross.
+                for (size_t i = 0; i < selected.size() && !overlap; ++i) {
+                    auto& P = selected[i]->polygon;
+                    auto& E = selected[i]->segmentEntity;
+                    const size_t n = P.size();
+                    for (size_t a = 0; a < n && !overlap; ++a)
+                        for (size_t b = a + 2; b < n && !overlap; ++b) {
+                            if (a == 0 && b == n - 1) continue;   // neighbours through the closing vertex
+                            auto p0 = P[a], p1 = P[(a + 1) % n], p2 = P[b], p3 = P[(b + 1) % n];
+                            if (!touches(p0, p1, p2, p3)) continue;
+                            overlap = true;
+                            const double dx = p1.first - p0.first, dy = p1.second - p0.second;
+                            const double ex = p3.first - p2.first, ey = p3.second - p2.second;
+                            const double den = dx * ey - dy * ex;
+                            const double t = den != 0 ? ((p2.first - p0.first) * ey - (p2.second - p0.second) * ex) / den : 0;
+                            char at[80];
+                            std::snprintf(at, sizeof at, "(%.4g, %.4g)", p0.first + t * dx, p0.second + t * dy);
+                            const std::string ea = E.size() == n ? selected[i]->entities[size_t(E[a])] : selected[i]->entities[0];
+                            const std::string eb = E.size() == n ? selected[i]->entities[size_t(E[b])] : selected[i]->entities[0];
+                            designProblem("profile_self_crossing",
+                                          fname + ": the loop through " + q(selected[i]->entities[0]) + " crosses itself: " +
+                                              (ea == eb ? q(ea) + " crosses itself" : q(ea) + " and " + q(eb) + " cross") +
+                                              " at " + at + " (sketch coordinates), so it bounds no face",
+                                          "a profile's outline must not cross itself; check where its points are placed (two "
+                                          "corners swapped make a bow tie) and the constraints that place them; render_view "
+                                          "of the sketch shows the loop",
+                                          "sketches", {f.name, ea, eb});
+                        }
+                }
                 for (size_t i = 0; i < selected.size() && !overlap; ++i)
                     for (size_t j = i + 1; j < selected.size() && !overlap; ++j) {
                         auto& A = selected[i]->polygon;

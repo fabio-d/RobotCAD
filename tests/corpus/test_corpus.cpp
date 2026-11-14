@@ -890,6 +890,11 @@ private slots:
         QVERIFY2(ghost.green() < body.green() - 50, qPrintable(body.name() + " " + ghost.name()));
         QColor faint = pixelAt("{view: \"front\", blueprints: {opacity: 0.2}}", 0.2, 0.5, &rep);
         QVERIFY2(faint.green() > 150, qPrintable(faint.name()));
+        // [BP-7] region zooms on part of the image: its top-left corner holds only the drawing, no cylinder.
+        c = pixelAt("{view: \"blueprint:front_drawing\", region: [0, 0, 0.1, 0.1]}", 0.5, 0.5, &rep);
+        QVERIFY2(c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {view: \"front\", region: [0, 0, 0.5, 0.5]}).handle;");
+        QVERIFY2(r.isError && txt(r).contains("blueprint:<name>"), r.text.c_str());
         // On a frame anchor, scaled from two points, cropped; seen with view "blueprint:<name>".
         r = run(ses, "edit", "declare_anchor(\"shapes::Cylinder\", \"side_frame\", \"frame\", "
                              "\"rotate(translate(origin, 50mm, 0mm, 0mm), y, 90deg)\", \"Beside the cylinder, Z along +X\");");
@@ -933,6 +938,14 @@ private slots:
         ses.call("undo", {});
         r = run(ses, "query", "return list_blueprints(\"shapes::Cylinder\").length;");
         QVERIFY2(txt(r).contains("2"), r.text.c_str());
+        // Saved again after the undo: the image file is written back.
+        r = ses.call("save", {});
+        QVERIFY2(!r.isError, r.text.c_str());
+        QFile again(dir.filePath("shapes/Cylinder.blueprint.front_drawing.png"));
+        QVERIFY(again.open(QIODevice::ReadOnly));
+        QFile original(png);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(again.readAll(), original.readAll());
     }
 
 

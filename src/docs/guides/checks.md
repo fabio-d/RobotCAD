@@ -16,7 +16,8 @@ states what it does not check yet: clearance, containment and floating bodies (l
 Two different parts (bodies in material layers) must not share volume. Touching is fine. Each overlap is reported
 with both body paths, the common volume, its centre and its extent, so you can see which way to move. Bodies of one
 layer are fused into one part, so parts that are meant to be one piece belong in one layer (merge instance layers
-with declare_layer {merge}). Construction layers and reference instances never count. Run check_design after placing
+with declare_layer {merge}). A part meant to sit in a pocket of another makes its own pocket: cut it out with its
+layer as the operand (guide "layers", Parts that overlap); the hint writes the modifier out. Construction layers and reference instances never count. Run check_design after placing
 anything next to something else: a part sketched on the wrong plane shows up here first.
 Interference and keep-out problems are reported, not rejected: the edit is applied, and check_design (and the
 Problems panel) list them until you fix them. Only declared checks and errors (broken references, invalid bodies)

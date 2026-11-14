@@ -14,6 +14,7 @@ The catalogue of problems and what to do about each.
 | unit_mismatch / invalid_expression / syntax_error | The expression is wrong | guide "expressions" |
 | not_free | You tried to move a determined value | Change a constraint instead |
 | profile_needed / profile_invalid | The extrude does not know which loops, or a loop is open | Name loops in `profile`; close loops with coincident |
+| profile_self_crossing | A loop's outline crosses itself (a bow tie); the two curves and the point are named | Move the points (often two corners swapped) or fix the constraints that place them |
 | unknown_layer / unknown_material | A feature or layer refers to something missing | declare_layer / create_material |
 | geometry_invalid | The kernel produced no valid solid; likely a design error | Check the profile and the values that size it |
 | kernel_failure | A kernel operation failed; likely a kernel limitation | Try a slightly different construction; report it |

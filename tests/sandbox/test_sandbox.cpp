@@ -120,6 +120,15 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         r = ses.call("query", s("return check_design(\"Main\").problems.filter(p => p.code == \"interference\");"));
         QVERIFY2(txt(r).contains("parts `lower` and `upper` overlap") && txt(r).contains("157.1 mm3"), qPrintable(txt(r)));
+        // The hint writes out the modifier that makes room for one in the other; applying it clears the overlap.
+        const QString modifier = "add_modifier(\\\"Main\\\", \\\"room_for_lower\\\", \\\"cut\\\", \\\"lower\\\", [\\\"upper\\\"]";
+        QVERIFY2(txt(r).contains(modifier), qPrintable(txt(r)));
+        r = ses.call("edit", s("add_modifier(\"Main\", \"room_for_lower\", \"cut\", \"lower\", [\"upper\"], \"Pocket in upper for lower\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("query", s("return check_design(\"Main\").problems.filter(p => p.code == \"interference\").length;"));
+        QCOMPARE(txt(r), QString("0"));
+        r = ses.call("edit", s("remove_member(\"Main\", \"modifier\", \"room_for_lower\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
         r = ses.call("edit", s("set_constraint_value(\"Main\", \"fix_lift\", \"lift = 5mm\");"));
         if (r.isError) r = ses.call("edit", s("remove_member(\"Main\", \"constraint\", \"fix_lift\");\n"
                                               "add_constraint(\"Main\", equation(\"lift = 5mm\", {name: \"fix_lift\"}));"));
@@ -357,6 +366,23 @@ private slots:
             r = ses.call("query", s("return measure(\"Main\", \"translate(origin, 200mm, 0mm, 200mm)\", {layer: \"solid\"});"));
             QVERIFY2(!r.isError && !txt(r).contains("\"inside\": true") && txt(r).contains("\"min_distance\": 100"), qPrintable(txt(r)));
         }
+    }
+
+    void selfCrossingLoopIsNamed() {
+        // A bow tie (two corners swapped) is reported as a loop crossing itself, with the two curves and the point.
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"Plate\");\n"
+            "create_sketch(\"Main\", \"s\", \"origin.xy\");\n"
+            "const line = (n, a, b) => add_sketch_entity(\"Main\", \"s\", expression_curve(n, {x: `${a[0]}mm + t * ${b[0] - a[0]}mm`, "
+            "y: `${a[1]}mm + t * ${b[1] - a[1]}mm`, t_from: \"0\", t_to: \"1\"}));\n"
+            "const o = [[0,0],[100,100],[100,0],[0,100],[0,0]];\n"
+            "for (let i = 0; i < 4; ++i) line(\"o\" + (i + 1), o[i], o[i + 1]);\n"
+            "add_feature(\"Main\", extrude(\"v\", {sketch: \"s\", profile: [\"o1\"], distance: 10, layer: \"solid\"}));"));
+        QVERIFY(r.isError);
+        QVERIFY2(txt(r).contains("crosses itself: `o1` and `o3` cross at (50, 50)"), qPrintable(txt(r)));
+        QVERIFY2(txt(r).contains("do not undo"), qPrintable(txt(r)));   // a refused edit changed nothing
     }
 
     void renderAfterEditReusesTheBuild() {

@@ -766,7 +766,8 @@ void registerInstanceFunctions(Registry& r) {
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
                      "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
-                     "poses?: (string | object)[], construction?: boolean, blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean } }",
+                     "poses?: (string | object)[], construction?: boolean, blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean }, "
+                     "region?: number[] }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
                      "orientation, e.g. bottom keeps X to the right), or \"blueprint:<name>\" (straight at a blueprint); several give one tiled image; construction: true "
                      "shows construction layers (hidden by default; naming one in items shows it too)", true}},
@@ -787,7 +788,9 @@ void registerInstanceFunctions(Registry& r) {
                           "which query and lists the labels it found [QRY-6]. `pose` draws a named pose or joint values; `poses` draws several, "
                           "the first normally and the others ghosted over it [RV-7]. Blueprints (the Component's reference images, "
                           "list_blueprints) appear behind the Component in an orthographic view looking straight at them: "
-                          "their standard view, or view \"blueprint:<name>\" for any blueprint; `blueprints` "
+                          "their standard view, or view \"blueprint:<name>\" for any blueprint; `region` [u0, v0, u1, v1] (normalised image "
+                          "coordinates, like add_blueprint's crop) zooms a blueprint view onto that part of the image, to read "
+                          "small print or check a detail [BP-7]; `blueprints` "
                           "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
                           "drawing through the model) and over: true to draw them on top of the scene [BP-4]. A query used by a fillet or chamfer is shown as found at "
                           "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
@@ -910,6 +913,21 @@ void registerInstanceFunctions(Registry& r) {
                }
                req.section = field(o, "section").value_or("");
                req.title = comp;
+               // [BP-7] Zoom on a region of a blueprint: [u0, v0, u1, v1], normalised like add_blueprint's crop.
+               if (QJSValue rg = o.isUndefined() ? QJSValue() : o.property("region"); !rg.isUndefined()) {
+                   if (!isArrayLike(rg) || rg.property("length").toInt() != 4)
+                       throw badArgument(ctx, "region is [u0, v0, u1, v1]: the top-left and bottom-right corners, from 0 to 1, "
+                                              "of the part of the blueprint image to show");
+                   std::array<double, 4> g{};
+                   for (int i = 0; i < 4; ++i) {
+                       QJSValue x = rg.property(quint32(i));
+                       g[size_t(i)] = x.isNumber() ? x.toNumber() : -1;
+                       if (g[size_t(i)] < 0 || g[size_t(i)] > 1)
+                           throw badArgument(ctx, "region values are normalised image coordinates, from 0 to 1, not pixels or mm");
+                   }
+                   if (g[2] <= g[0] || g[3] <= g[1]) throw badArgument(ctx, "region: u1 must be greater than u0, and v1 greater than v0");
+                   req.region = g;
+               }
                // [BP-4] Blueprints: on by default; false, or how to blend them.
                if (QJSValue bp = o.isUndefined() ? QJSValue() : o.property("blueprints"); !bp.isUndefined()) {
                    if (bp.isBool()) req.blueprints = bp.toBool();

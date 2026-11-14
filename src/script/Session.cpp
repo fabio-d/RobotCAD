@@ -195,6 +195,12 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
     entry.trace = r.trace;
     ToolReply reply;
     reply.text = r.text;
+    {   // A refused edit changed nothing: say that undo is not needed (it would revert the previous, good edit).
+        const std::string head = "SCRIPT ABORTED, nothing applied.";
+        if (edit && !r.ok && reply.text.compare(0, head.size(), head) == 0)
+            reply.text.replace(0, head.size(), head + " The design is as it was before this call: do not undo (undo "
+                                                      "would revert the previous edit, which was applied).");
+    }
     reply.images = r.images;
     reply.isError = !r.ok;
     if (r.ok) reply.show = r.show;

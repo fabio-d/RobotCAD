@@ -15,6 +15,7 @@ struct Loop {
     std::vector<std::string> entities;   // in traversal order
     std::vector<bool> reversed;          // traversed end -> start
     std::vector<std::pair<double, double>> polygon; // sampled outline, for area and containment
+    std::vector<int> segmentEntity;      // for each polygon segment (polygon[k] -> polygon[k+1]), its entity
     double signedArea = 0.0;             // > 0 counter-clockwise
     bool contains(double x, double y) const;
 };

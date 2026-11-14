@@ -63,6 +63,19 @@ touch are still two parts. To make one body, the parent declares a layer that co
 - Problems are named: a cut that misses its target (warning), a cut that leaves nothing, a sliver thinner than 0.01 mm,
   a kernel failure (classified as a likely design error or a kernel limitation).
 
+## Parts that overlap
+A part that sits in a pocket of another (a battery in its holder, a bearing in a housing, a servo in a frame) is
+best modelled whole and in place, and the pocket cut with the part itself: a material layer can be the operand of a
+cut, and stays as it is.
+    add_modifier(M, "room_for_battery", "cut", "battery.solid", ["holder.solid"], "Pocket in the holder for the battery");
+- The pocket then has exactly the part's shape and follows it when the part moves or changes size.
+- The operand is the whole layer. To cut a looser pocket (clearance), or only part of the shape, draw a construction
+  operand instead.
+- An instance's layer is named `instance.layer`; the instance must expose it (expose_layer), up through every level.
+- check_design reports overlapping parts as `interference`; its hint writes out this modifier for the two parts it
+  found, cutting the smaller from the larger (swap the layers for the other way round).
+- The cut is a step like any other: put it after both parts exist (the default: at the end).
+
 ## Through extent
 An operand extruded with `extent: "through"` has a profile and a direction but no length: the engine sizes it to pass
 right through the targets of the modifier that uses it. It starts at its sketch plane and goes forward along the

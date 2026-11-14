@@ -195,6 +195,12 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
     std::vector<QImage> images;
     auto cams = req.cameras;
     if (cams.empty()) cams.push_back(CameraSpec{"iso"});
+    if (req.region)
+        for (auto& spec : cams)
+            if (spec.view.rfind("blueprint:", 0) != 0)
+                throw reject("invalid_view", "render_view: `region` zooms on part of a blueprint, so every view must be "
+                                             "\"blueprint:<name>\"; " + q(spec.anchor.empty() ? spec.view : spec.anchor) + " is not",
+                             "render the other views in a separate call", "views");
     for (auto& spec : cams) {
         Camera cam;
         if (!spec.anchor.empty()) {
@@ -223,6 +229,15 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             cam.forward = -it->back;
             cam.up = it->up;
             cam.name = "blueprint " + name;
+            if (req.region) {   // [BP-7] zoom on a region of the image (normalised coordinates of the whole file)
+                const Blueprint* b = cs.component().blueprint(name);
+                const BlueprintPlane pl = blueprintPlane(*b, ae);
+                const auto& g = *req.region;
+                const Eigen::Vector3d p0 = blueprintPoint(*b, pl, g[0], g[1]), p1 = blueprintPoint(*b, pl, g[2], g[3]);
+                const double r0 = p0.dot(it->right), r1 = p1.dot(it->right), u0 = p0.dot(it->up), u1 = p1.dot(it->up);
+                cam.window = std::array<double, 4>{std::min(r0, r1), std::max(r0, r1), std::min(u0, u1), std::max(u0, u1)};
+                cam.name += " (region)";
+            }
         } else {
             auto c = standardCamera(spec.view);
             if (!c) {
