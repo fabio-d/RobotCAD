@@ -1168,29 +1168,27 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
     QTreeWidgetItem* it = outline_->itemAt(pos);
     if (!it) return;
     QMenu menu;
-    // [UI-S3] Every row: find what it stands for in the 3D view (selected and framed).
+    // [UI-S3] A row with something drawn: find it in the 3D view (selected and framed).
     {
         const std::string id = it->data(0, Qt::UserRole).toString().toStdString();
-        QAction* find = menu.addAction("Find in 3D view", this, [this, id] {
-            Tab* t = currentTab();
-            if (!t) return;
-            if (id == "root") {
-                t->view->fitAll();
-                return;
-            }
-            t->view->setSelected(id);
-            t->view->fitTo(id);
-        });
         Tab* t = currentTab();
-        bool drawn = t && !id.empty() && (id == "root" || t->view->hasDrawn(id));
-        find->setEnabled(drawn);
-        if (!drawn) find->setText("Find in 3D view (nothing drawn for this row)");
+        if (t && !id.empty() && (id == "root" || t->view->hasDrawn(id)))
+            menu.addAction("Find in 3D view", this, [this, id] {
+                Tab* t = currentTab();
+                if (!t) return;
+                if (id == "root") {
+                    t->view->fitAll();
+                    return;
+                }
+                t->view->setSelected(id);
+                t->view->fitTo(id);
+            });
     }
     if (it->data(0, Qt::UserRole + 1).toString() != "instance") {
-        menu.exec(outline_->viewport()->mapToGlobal(pos));
+        if (!menu.isEmpty()) menu.exec(outline_->viewport()->mapToGlobal(pos));
         return;
     }
-    menu.addSeparator();
+    if (!menu.isEmpty()) menu.addSeparator();
     // "Hide all X" / "Show all X" below this Component, recursively.
     std::map<std::string, std::pair<int, int>> counts;   // kind -> (rows, checked rows)
     std::function<void(QTreeWidgetItem*)> count = [&](QTreeWidgetItem* x) {
@@ -1228,7 +1226,7 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
             applyVisibility();
         });
     }
-    menu.exec(outline_->viewport()->mapToGlobal(pos));
+    if (!menu.isEmpty()) menu.exec(outline_->viewport()->mapToGlobal(pos));
 }
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
