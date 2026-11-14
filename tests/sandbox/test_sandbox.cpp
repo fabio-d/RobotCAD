@@ -3,6 +3,7 @@
 #include "io/ProjectIO.h"
 #include "script/Session.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QtTest>
 
@@ -367,6 +368,34 @@ private slots:
                 QVERIFY2(std::find(topics.begin(), topics.end(), g) != topics.end(), (f.fileName().toStdString() + ": " + g).c_str());
             }
         }
+    }
+
+    // [PRJ-9, UI-X5] Folders: an empty one is kept and saved; renaming rewrites references; removing needs empty.
+    void folders() {
+        QTemporaryDir dir;
+        Project p = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
+        Session ses(p, {});
+        auto r = ses.call("edit", s("create_folder(\"parts::fasteners\");\n"
+                                    "create_component(\"parts::Plate\", \"A plate\");\n"
+                                    "add_instance(\"Main\", \"plate\", \"parts::Plate\", {doc: \"The plate\"});"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        ses.call("save", {});
+        QVERIFY(QDir(dir.filePath("parts/fasteners")).exists());   // empty, still there
+        Project again = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
+        QVERIFY(std::count(again.folders.begin(), again.folders.end(), "parts::fasteners") == 1);
+        r = ses.call("edit", s("remove_folder(\"parts\");"));
+        QVERIFY(r.isError && txt(r).contains("not empty") && txt(r).contains("parts::Plate"));
+        r = ses.call("edit", s("return rename_folder(\"parts\", \"hardware\").renamed;"));
+        QVERIFY2(!r.isError && txt(r).contains("hardware::Plate"), r.text.c_str());
+        auto cur = ses.revisions().current().project;
+        QCOMPARE(QString::fromStdString(cur->component("Main")->instances[0].component), QString("hardware::Plate"));
+        QVERIFY(std::count(cur->folders.begin(), cur->folders.end(), "hardware::fasteners") == 1);
+        r = ses.call("edit", s("remove_folder(\"hardware::fasteners\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        ses.call("save", {});
+        QVERIFY(!QDir(dir.filePath("parts")).exists());               // emptied, gone
+        QVERIFY(!QDir(dir.filePath("hardware/fasteners")).exists());
+        QVERIFY(QFile::exists(dir.filePath("hardware/Plate.component.xml")));
     }
 
     void saveWritesOnlyOnSave() {

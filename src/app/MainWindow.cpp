@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "app/Icons.h"
 
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
@@ -13,6 +14,8 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QJsonObject>
+#include <QInputDialog>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QComboBox>
@@ -43,49 +46,58 @@ namespace rc::app {
 
 namespace {
 
-QIcon swatch(const QString& colour) {
-    QPixmap pm(14, 14);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setBrush(QColor(colour));
-    p.setPen(QColor("#404040"));
-    p.drawRect(1, 1, 12, 12);
-    return QIcon(pm);
-}
-
 // The kinds of member the outline shows, in display order. Geometric kinds are
 // drawn in the 3D view and are checkable; the others are listed only.
 struct KindInfo {
     const char* key;
     const char* label;
     bool geometric;
+    const char* explain;   // what the category is, for the filter button's tooltip
 };
 const KindInfo kKinds[] = {
-    {"instance", "Instances", true},           {"material", "Material layers (parts)", true},
-    {"construction", "Construction layers (operands, keep-outs)", true},
-    {"anchor", "Anchors", true},               {"sketch", "Sketches", true},
-    {"query", "Query anchors", false},         {"parameter", "Parameters", false},
-    {"dimension", "Dimensions", false},        {"feature", "Features", false},
-    {"modifier", "Modifiers", false},          {"constraint", "Constraints and mates", false},
-    {"check", "Checks", false},                {"joint", "Joints", true},
-    {"pose", "Poses", false}};
+    {"instance", "Instances", true, "Uses of other Components inside this one, each placed by mates."},
+    {"material", "Material layers (parts)", true,
+     "Layers made of a material: each body in one is a real, manufactured part."},
+    {"construction", "Construction layers (operands, keep-outs)", true,
+     "Helper volumes that are not parts: shapes used to cut others, and keep-out zones."},
+    {"anchor", "Anchors", true, "Named points, axes, planes and frames that other members and Components refer to."},
+    {"sketch", "Sketches", true, "2D profiles on a plane, with their entities; features turn them into solids."},
+    {"query", "Query anchors", false, "Faces or edges found by a rule (e.g. the top faces of a feature), named for reuse."},
+    {"parameter", "Parameters", false,
+     "Values a template Component takes from each instance (shown first, in bold): Bolt<length, diameter>."},
+    {"dimension", "Dimensions", false, "Sizes and angles with units, found by the solver from the constraints."},
+    {"feature", "Features", false, "Steps that make solids: extrude, revolve, sweep, loft, fillet, chamfer, bevel."},
+    {"modifier", "Modifiers", false, "Steps that cut (or intersect) layers with another layer's shape."},
+    {"constraint", "Constraints and mates", false,
+     "Relations the solver keeps true: sketch constraints, equations, and mates that place instances."},
+    {"check", "Checks", false, "Tests the design must pass, re-evaluated after every edit."},
+    {"joint", "Joints", true, "Deliberate motion between two parts: revolute, prismatic and others, with ranges."},
+    {"pose", "Poses", false, "Named sets of joint values, such as home or raised."}};
 
 
-QIcon letterIcon(const QString& letter, const QColor& colour) {
-    QPixmap pm(16, 16);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(colour);
-    p.setPen(Qt::NoPen);
-    p.drawRoundedRect(0, 0, 16, 16, 3, 3);
-    p.setPen(Qt::white);
-    QFont f;
-    f.setPixelSize(11);
-    f.setBold(true);
-    p.setFont(f);
-    p.drawText(QRect(0, 0, 16, 16), Qt::AlignCenter, letter);
-    return QIcon(pm);
+// [UI-L1] A template Component shows its parameters as C++ does: "Bolt<length, diameter>", or with
+// the defaults "Bolt<length = 30mm, diameter = 6mm>".
+std::string signature(const std::string& name, const Component& c, bool withDefaults) {
+    if (c.parameters.empty()) return name;
+    std::string s = name + "<";
+    for (size_t i = 0; i < c.parameters.size(); ++i) {
+        const auto& p = c.parameters[i];
+        s += (i ? ", " : "") + p.name + (withDefaults && !p.defaultText.empty() ? " = " + p.defaultText : "");
+    }
+    return s + ">";
+}
+
+// An instance's arguments: "Bolt<length = 40mm, diameter = 6mm (default)>".
+std::string instanceCall(const Instance& in, const Component* cc) {
+    std::string name = in.component;
+    if (!cc || cc->parameters.empty()) return name;
+    std::string s = name + "<";
+    for (size_t i = 0; i < cc->parameters.size(); ++i) {
+        const auto& p = cc->parameters[i];
+        auto b = in.bindings.find(p.name);
+        s += (i ? ", " : "") + p.name + " = " + (b != in.bindings.end() ? b->second : p.defaultText + " (default)");
+    }
+    return s + ">";
 }
 
 QString q(const std::string& s) { return QString::fromStdString(s); }
@@ -114,8 +126,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         b->setCheckable(true);
         b->setAutoRaise(true);
         b->setChecked(shownKinds_.count(k.key) > 0);
-        b->setToolTip(QString("Show %1 in the outline%2").arg(QString(k.label).toLower(),
-                                                              k.geometric ? QString(" and the 3D view") : QString()));
+        b->setToolTip(QString("<b>%1</b><br>%2<br><i>Click to show or hide them in the outline%3.</i>")
+                          .arg(QString(k.label), QString(k.explain),
+                               k.geometric ? QString(" (and in the 3D view)") : QString()));
         std::string key = k.key;
         connect(b, &QToolButton::toggled, this, [this, key](bool on) {
             if (on) shownKinds_.insert(key);
@@ -145,13 +158,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     favouritesDock->setWidget(favourites_);
     splitDockWidget(projectDock, favouritesDock, Qt::Vertical);
     resizeDocks({projectDock, favouritesDock}, {660, 330}, Qt::Vertical);
-    materialPanel_ = new MaterialPanel;
-    auto* materialDock = new QDockWidget("Material");
-    materialDock->setObjectName("material");
-    materialDock->setWidget(materialPanel_);
-    addDockWidget(Qt::RightDockWidgetArea, materialDock);
-    tabifyDockWidget(favouritesDock, materialDock);
-    favouritesDock->raise();
     resizeDocks({outlineDock, projectDock}, {340, 300}, Qt::Horizontal);
 
     // Centre: one tab per opened Component (a 3D view beside the XML).
@@ -342,6 +348,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     vb->setToolButtonStyle(Qt::ToolButtonTextOnly);
     vb->addAction(selectAction_);
     vb->addAction(measureAction_);
+    vb->addAction(screenshotAction_);
     selectAction_->setIconText("Select");
     measureAction_->setIconText("Measure");
     xrayAction_->setIconText("X-ray");
@@ -396,30 +403,50 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         }
         tabList_.erase(std::remove_if(tabList_.begin(), tabList_.end(), [page](auto& t) { return t->page == page; }),
                        tabList_.end());
+        for (auto it = materialTabs_.begin(); it != materialTabs_.end(); ++it)
+            if (it->second == page) { materialTabs_.erase(it); break; }
         page->deleteLater();
     });
+    // Every element opens in a tab: a Component in a 3D view, a material in its panel [UI-MAT1].
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
-        if (it->data(0, Qt::UserRole + 1).toString() == "component") openComponent(it->data(0, Qt::UserRole).toString());
+        openElement(it->data(0, Qt::UserRole).toString(), it->data(0, Qt::UserRole + 1).toString());
     });
     connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
         auto* it = tree_->itemAt(p);
-        if (!it || it->data(0, Qt::UserRole + 1).toString() != "component") return;
+        if (!it) return;
+        const QString kind = it->data(0, Qt::UserRole + 1).toString(), qn = it->data(0, Qt::UserRole).toString();
         QMenu m;
-        m.addAction("Open", this, [this, it] { openComponent(it->data(0, Qt::UserRole).toString()); });
-        m.addAction("Add to favourites", this, [this, it] {
-            QString qn = it->data(0, Qt::UserRole).toString();
-            if (favourites_->findItems(qn, Qt::MatchExactly).isEmpty()) favourites_->addItem(qn);
-        });
-        m.exec(tree_->viewport()->mapToGlobal(p));
-    });
-    // A material selected in the project tree: its properties and a preview.
-    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
-        if (!it || it->data(0, Qt::UserRole + 1).toString() != "material") return;
-        materialPanel_->showMaterial(session_->revisions().current().project, it->data(0, Qt::UserRole).toString().toStdString());
-        if (auto* d = findChild<QDockWidget*>("material")) {
-            d->show();
-            d->raise();
+        if (kind == "component" || kind == "material") {
+            m.addAction("Open", this, [this, qn, kind] { openElement(qn, kind); });
+            m.addAction("Add to favourites", this, [this, qn, kind] { addFavourite(qn, kind); });
         }
+        // [PRJ-9] Folders: run as an edit from the UI (a revision, in the monitor, undoable) [UI-X5].
+        const QString parent = kind == "folder" ? qn : QString();
+        if (!m.isEmpty()) m.addSeparator();
+        m.addAction(style()->standardIcon(QStyle::SP_FileDialogNewFolder),
+                    parent.isEmpty() ? "New folder..." : "New folder in " + parent + "...", this, [this, parent] {
+            bool ok = false;
+            QString name = QInputDialog::getText(this, "New folder", "Folder name (letters, digits, _):", QLineEdit::Normal, "", &ok);
+            if (!ok || name.trimmed().isEmpty()) return;
+            QString full = parent.isEmpty() ? name.trimmed() : parent + "::" + name.trimmed();
+            runUiEdit("create_folder(" + jsString(full) + ");", "New folder");
+        });
+        if (kind == "folder") {
+            m.addAction("Rename folder...", this, [this, qn] {
+                bool ok = false;
+                QString name = QInputDialog::getText(this, "Rename folder",
+                                                     "New full name (elements inside are renamed and every reference rewritten):",
+                                                     QLineEdit::Normal, qn, &ok);
+                if (!ok || name.trimmed().isEmpty() || name.trimmed() == qn) return;
+                runUiEdit("return rename_folder(" + jsString(qn) + ", " + jsString(name.trimmed()) + ").renamed;", "Rename folder");
+            });
+            bool empty = it->childCount() == 0;
+            QAction* rm = m.addAction(empty ? "Remove folder" : "Remove folder (only when empty)", this, [this, qn] {
+                runUiEdit("remove_folder(" + jsString(qn) + ");", "Remove folder");
+            });
+            rm->setEnabled(empty);
+        }
+        m.exec(tree_->viewport()->mapToGlobal(p));
     });
     // [UI-S1] Clicking a row selects what it stands for in the view.
     connect(outline_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
@@ -436,7 +463,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         t->contextStack.push_back(id.mid(9).toStdString());   // "instance:a/b" -> "a/b"
         applyContext(*t);
     });
-    connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) { openComponent(it->text()); });
+    connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
+        openElement(it->data(Qt::UserRole).toString(), it->data(Qt::UserRole + 1).toString());
+    });
     connect(outline_, &QTreeWidget::itemChanged, this, &MainWindow::onOutlineChanged);
     outline_->setContextMenuPolicy(Qt::CustomContextMenu);
     // Hovering a row highlights what it stands for in the 3D view, as hovering in the view does.
@@ -524,6 +553,79 @@ void MainWindow::openComponent(const QString& qn) {
     onTabChanged();
 }
 
+void MainWindow::openElement(const QString& qn, const QString& kind) {
+    if (kind == "component") openComponent(qn);
+    else if (kind == "material") openMaterial(qn);
+}
+
+// [UI-MAT1] A material in a tab of its own: properties, where it is used, a preview.
+void MainWindow::openMaterial(const QString& qn) {
+    auto found = materialTabs_.find(qn.toStdString());
+    if (found != materialTabs_.end()) {
+        tabs_->setCurrentWidget(found->second);
+        return;
+    }
+    auto* panel = new MaterialPanel;
+    panel->showMaterial(session_->revisions().current().project, qn.toStdString());
+    materialTabs_[qn.toStdString()] = panel;
+    auto project = session_->revisions().current().project;
+    const Material* m = project->material(qn.toStdString());
+    tabs_->addTab(panel, m ? icons::material(QColor(q(m->colour))) : QIcon(), qn);
+    tabs_->setCurrentWidget(panel);
+}
+
+// [UI-L4] A favourite shows the element's icon and short name; the full name is the tooltip.
+void MainWindow::addFavourite(const QString& qn, const QString& kind) {
+    for (int i = 0; i < favourites_->count(); ++i)
+        if (favourites_->item(i)->data(Qt::UserRole).toString() == qn) return;
+    auto* it = new QListWidgetItem;
+    it->setData(Qt::UserRole, qn);
+    it->setData(Qt::UserRole + 1, kind);
+    favourites_->addItem(it);
+    refreshFavourites();
+}
+
+void MainWindow::refreshFavourites() {
+    auto project = session_->revisions().current().project;
+    for (int i = favourites_->count() - 1; i >= 0; --i) {
+        QListWidgetItem* it = favourites_->item(i);
+        const std::string qn = it->data(Qt::UserRole).toString().toStdString();
+        if (const Component* c = project->component(qn)) {
+            it->setIcon(icons::component(c->isTemplate()));
+            it->setText(q(signature(leafOf(qn), *c, false)));
+            it->setToolTip(q(signature(qn, *c, true) + (c->doc.empty() ? "" : "\n" + c->doc)));
+        } else if (const Material* m = project->material(qn)) {
+            it->setIcon(icons::material(QColor(q(m->colour))));
+            it->setText(q(leafOf(qn)));
+            it->setToolTip(q(qn + " (material)" + (m->doc.empty() ? "" : "\n" + m->doc)));
+        } else {
+            delete favourites_->takeItem(i);   // deleted or renamed
+        }
+    }
+}
+
+// A JavaScript string literal.
+QString MainWindow::jsString(const QString& s) {
+    QString o = "\"";
+    for (QChar c : s) {
+        if (c == '"' || c == '\\') o += '\\';
+        o += c;
+    }
+    return o + "\"";
+}
+
+// [UI-X5] A project change made from the UI (folders): an edit like any other, labelled "ui".
+void MainWindow::runUiEdit(const QString& script, const QString& what) {
+    auto* watcher = new QFutureWatcher<script::ToolReply>(this);
+    connect(watcher, &QFutureWatcher<script::ToolReply>::finished, this, [this, watcher, what] {
+        auto r = watcher->result();
+        watcher->deleteLater();
+        if (r.isError) QMessageBox::warning(this, what, q(r.text));
+        else statusBar()->showMessage(what + ": done", 5000);
+    });
+    watcher->setFuture(session_->submit("edit", QJsonObject{{"script", script}}, "ui"));
+}
+
 void MainWindow::setBusy(bool on) {
     busy_ += on ? 1 : -1;
     if (busy_ < 0) busy_ = 0;
@@ -594,8 +696,20 @@ void MainWindow::onRevisionChanged() {
             tabList_.erase(tabList_.begin() + long(i));
             page->deleteLater();
         }
+        for (auto it = materialTabs_.begin(); it != materialTabs_.end();) {
+            if (project->material(it->first)) {
+                it->second->showMaterial(project, it->first);
+                ++it;
+                continue;
+            }
+            closed << q(it->first);
+            tabs_->removeTab(tabs_->indexOf(it->second));
+            it->second->deleteLater();
+            it = materialTabs_.erase(it);
+        }
         if (!closed.isEmpty())
             statusBar()->showMessage("Closed " + closed.join(", ") + ": no longer in the project (deleted or renamed)", 8000);
+        refreshFavourites();
     }
     for (auto& t : tabList_) {   // a pose that no longer resolves falls back to home
         auto project = projectFor(*t);
@@ -827,28 +941,32 @@ void MainWindow::refreshTree() {
         QTreeWidgetItem* parent = folderItem(k < 0 ? QString() : path.left(k));
         auto* it = new QTreeWidgetItem({k < 0 ? path : path.mid(k + 2)});
         it->setIcon(0, style()->standardIcon(QStyle::SP_DirIcon));
+        it->setData(0, Qt::UserRole, path);
+        it->setData(0, Qt::UserRole + 1, "folder");
+        it->setToolTip(0, "Folder " + path);
         if (parent) parent->addChild(it);
         else tree_->addTopLevelItem(it);
         folders[path] = it;
         return it;
     };
+    for (auto& f : project->folders) folderItem(q(f));   // [PRJ-9] empty folders too
     auto add = [&](const std::string& qn, QTreeWidgetItem* it) {
         QTreeWidgetItem* parent = folderItem(q(folderOf(qn)));
         if (parent) parent->addChild(it);
         else tree_->addTopLevelItem(it);
     };
     for (auto& [qn, c] : project->components) {
-        auto* it = new QTreeWidgetItem({q(leafOf(qn))});
-        // Template Components look different from non-template ones [UI-L1, US-23].
-        it->setIcon(0, c->isTemplate() ? letterIcon("T", QColor("#8050C0")) : letterIcon("C", QColor("#3070C0")));
-        it->setToolTip(0, q(qn + (c->isTemplate() ? " (template Component)" : " (Component)") + "\n" + c->doc));
+        auto* it = new QTreeWidgetItem({q(signature(leafOf(qn), *c, false))});
+        // Template Components look different from non-template ones and list their parameters [UI-L1, US-23].
+        it->setIcon(0, icons::component(c->isTemplate()));
+        it->setToolTip(0, q(signature(qn, *c, true) + (c->isTemplate() ? "\nA template Component: each instance gives its parameters." : "\nA Component.") + "\n" + c->doc));
         it->setData(0, Qt::UserRole, q(qn));
         it->setData(0, Qt::UserRole + 1, "component");
         add(qn, it);
     }
     for (auto& [qn, m] : project->materials) {
         auto* it = new QTreeWidgetItem({q(leafOf(qn))});
-        it->setIcon(0, swatch(q(m->colour)));
+        it->setIcon(0, icons::material(QColor(q(m->colour))));
         it->setToolTip(0, q(qn + " (material " + m->colour + ")\n" + m->doc));
         it->setData(0, Qt::UserRole, q(qn));
         it->setData(0, Qt::UserRole + 1, "material");
@@ -856,7 +974,7 @@ void MainWindow::refreshTree() {
     }
     for (auto& f : project->unknownFiles) {
         auto* it = new QTreeWidgetItem({q(f)});
-        it->setIcon(0, letterIcon("?", QColor("#A08020")));
+        it->setIcon(0, icons::unknownFile());
         it->setToolTip(0, "A file the program does not know. It belongs to the project directory and is kept.");
         tree_->addTopLevelItem(it);
     }
@@ -864,45 +982,7 @@ void MainWindow::refreshTree() {
 }
 
 
-QIcon MainWindow::kindIcon(const std::string& kind) {
-    QPixmap pm(16, 16);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    if (kind == "instance") return letterIcon("C", QColor("#3070C0"));
-    if (kind == "material") {
-        p.setBrush(QColor("#8FA8C8"));
-        p.setPen(QPen(QColor("#303848"), 1.2));
-        p.drawRect(QRectF(2, 4, 9, 9));
-        p.drawLine(QPointF(2, 4), QPointF(5, 1.5));
-        p.drawLine(QPointF(11, 4), QPointF(14, 1.5));
-        p.drawLine(QPointF(14, 1.5), QPointF(5, 1.5));
-        p.drawLine(QPointF(11, 13), QPointF(14, 10.5));
-        p.drawLine(QPointF(14, 10.5), QPointF(14, 1.5));
-    } else if (kind == "construction") {
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor("#5070E0"), 1.4, Qt::DashLine));
-        p.drawRect(QRectF(2.5, 2.5, 11, 11));
-    } else if (kind == "anchor") {
-        p.setPen(QPen(QColor(210, 40, 40), 2));
-        p.drawLine(QPointF(4, 12), QPointF(14, 12));
-        p.setPen(QPen(QColor(40, 160, 40), 2));
-        p.drawLine(QPointF(4, 12), QPointF(10, 6));
-        p.setPen(QPen(QColor(40, 70, 220), 2));
-        p.drawLine(QPointF(4, 12), QPointF(4, 1));
-    } else if (kind == "sketch") {
-        p.setPen(QPen(QColor("#C07020"), 1.8));
-        p.drawPolyline(QPolygonF({QPointF(1, 13), QPointF(5, 5), QPointF(10, 11), QPointF(15, 2)}));
-    } else {
-        static const std::map<std::string, std::pair<const char*, const char*>> letters = {
-            {"query", {"Q", "#A04090"}},     {"parameter", {"P", "#8050C0"}}, {"dimension", {"D", "#2E8B57"}},
-            {"feature", {"F", "#B8860B"}},   {"modifier", {"M", "#B04040"}},  {"constraint", {"=", "#606060"}},
-            {"check", {"✓", "#207070"}},     {"joint", {"J", "#C05010"}},     {"pose", {"⚑", "#4060A0"}}};
-        auto it = letters.find(kind);
-        if (it != letters.end()) return letterIcon(it->second.first, QColor(it->second.second));
-    }
-    return QIcon(pm);
-}
+QIcon MainWindow::kindIcon(const std::string& kind) { return icons::kind(kind); }
 
 void MainWindow::refreshOutline() {
     updatingOutline_ = true;
@@ -955,11 +1035,23 @@ void MainWindow::refreshOutline() {
                     if (e.kind == kind && e.member == n) s += (s.empty() ? "  exposed as " : ", ") + e.as;
                 return q(s);
             };
+            // [UI-L2] A template's parameters come first, in bold, whatever the filter: they are what an
+            // instance chooses.
+            if (top)
+                for (auto& p2 : comp.parameters) {
+                    std::string what = p2.type == "number" ? "default " + p2.defaultText + (p2.unit.empty() ? "" : " (" + p2.unit + ")")
+                                                           : p2.type + ", default " + p2.defaultText;
+                    auto* pi = item(parent, "parameter", p2.name, q(what), p2.doc, "", top);
+                    QFont bf = pi->font(0);
+                    bf.setBold(true);
+                    pi->setFont(0, bf);
+                }
             for (auto& in : comp.instances) {
                 std::string ipath = top ? in.name : path + "/" + in.name;
-                QString detail = q(in.component) + (in.reference ? " (reference)" : "");
-                auto* it = item(parent, "instance", in.name, detail, in.doc, "instance:" + ipath, top);
                 const Component* cc = project->component(in.component);
+                QString detail = q(instanceCall(in, cc)) + (in.reference ? " (reference)" : "");
+                auto* it = item(parent, "instance", in.name, detail, in.doc, "instance:" + ipath, top);
+                it->setIcon(0, icons::instance(cc && cc->isTemplate(), false));
                 if (cc && depth < 8) addMembers(it, *cc, ipath, &comp, depth + 1);
             }
             for (const char* kind : {"material", "construction"}) {
@@ -1003,8 +1095,6 @@ void MainWindow::refreshOutline() {
                 for (auto& a : comp.anchors)
                     if (a.type == "faces" || a.type == "edges")
                         item(parent, "query", a.name, q(a.type + " " + a.definition) + exposed("anchor", a.name), a.doc, "", top);
-            if (shown("parameter"))
-                for (auto& p2 : comp.parameters) item(parent, "parameter", p2.name, q(p2.type + " = " + p2.defaultText), p2.doc, "", top);
             if (shown("dimension"))
                 for (auto& d : comp.dimensions) {
                     auto u = expr::parseUnitSpec(d.unit);
@@ -1037,8 +1127,8 @@ void MainWindow::refreshOutline() {
         };
 
     // The single root: the Component itself.
-    auto* root = new QTreeWidgetItem({q(t->component), q(c->isTemplate() ? "template Component" : "Component")});
-    root->setIcon(0, letterIcon(c->isTemplate() ? "T" : "C", c->isTemplate() ? QColor("#8050C0") : QColor("#3070C0")));
+    auto* root = new QTreeWidgetItem({q(signature(t->component, *c, true)), q(c->isTemplate() ? "template Component" : "Component")});
+    root->setIcon(0, icons::component(c->isTemplate()));
     root->setToolTip(0, q(t->component + "\n" + c->doc));
     root->setData(0, Qt::UserRole, "root");
     root->setData(0, Qt::UserRole + 1, "instance");

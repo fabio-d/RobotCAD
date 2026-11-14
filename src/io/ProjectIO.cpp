@@ -862,7 +862,6 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     for (auto& rel : rels) {
         if (rel.startsWith(".git/") || rel == ".git" || rel == ".gitignore") continue;
         std::string relS = rel.toStdString();
-        if (rel.contains('/')) folders.insert(rel.section('/', 0, -2).toStdString());
         if (!isOwnedFile(rel)) {
             p.unknownFiles.push_back(relS);
             continue;
@@ -938,6 +937,19 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             it2 = p.resolved.erase(it2);
         } else ++it2;
     }
+    // [PRJ-9] Explicit folders (as "a::b"): empty directories, i.e. folders made with create_folder that
+    // hold nothing yet. Folders that hold elements follow from the elements' names. A directory holding
+    // only unknown files (exports, notes) is not a folder.
+    {
+        QDirIterator di(dir.absolutePath(), QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (di.hasNext()) {
+            QString abs = di.next();
+            QString rel = dir.relativeFilePath(abs);
+            if (rel.startsWith('.') || rel.contains("/.")) continue;
+            if (!QDirIterator(abs, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDirIterator::Subdirectories).hasNext())
+                folders.insert(rel.replace('/', "::").toStdString());
+        }
+    }
     p.folders.assign(folders.begin(), folders.end());
     if (!anyFile) {
         auto fresh = Project::newProject(p.root);
@@ -964,6 +976,21 @@ void saveProject(const Project& p) {
         QString rel = dir.relativeFilePath(it.next());
         if (rel.startsWith(".git/")) continue;
         if (isOwnedFile(rel) && !files.count(rel.toStdString())) QFile::remove(dir.filePath(rel));
+    }
+    // [PRJ-9] Folders: every folder exists as a directory (an empty one too); a directory left empty
+    // that is no longer a folder goes (deepest first; never one holding other files).
+    std::set<QString> keep;
+    for (auto& f : p.folders) keep.insert(q(f).replace("::", "/"));
+    for (auto& k : keep) dir.mkpath(k);
+    std::vector<QString> dirs;
+    QDirIterator di(dir.absolutePath(), QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (di.hasNext()) dirs.push_back(dir.relativeFilePath(di.next()));
+    std::sort(dirs.begin(), dirs.end(), [](const QString& a, const QString& b) { return a.count('/') > b.count('/'); });
+    for (auto& d : dirs) {
+        if (d.startsWith('.') || d.contains("/.") || keep.count(d)) continue;
+        bool holdsKept = false;
+        for (auto& k : keep) holdsKept |= k.startsWith(d + "/");
+        if (!holdsKept) dir.rmdir(d);   // only succeeds when empty
     }
 }
 

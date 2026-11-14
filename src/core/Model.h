@@ -272,7 +272,7 @@ public:
     std::map<std::string, std::shared_ptr<const Component>> components;
     std::map<std::string, std::shared_ptr<const Material>> materials;
     std::map<std::string, std::shared_ptr<const ResolvedValues>> resolved; // by Component
-    std::vector<std::string> folders;          // explicit (possibly empty) folders
+    std::vector<std::string> folders;          // [PRJ-9] explicit folders "a::b" (create_folder), kept even when empty
     std::vector<std::string> unknownFiles;     // adopted unknown files, relative paths
 
     const Component* component(const std::string& qn) const;

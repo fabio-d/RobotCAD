@@ -33,6 +33,12 @@ public:
 
 public slots:
     void openComponent(const QString& qn);
+    void openMaterial(const QString& qn);
+    void openElement(const QString& qn, const QString& kind);   // "component" or "material"
+    void addFavourite(const QString& qn, const QString& kind);
+    void refreshFavourites();
+    void runUiEdit(const QString& script, const QString& what);
+    static QString jsString(const QString& s);
     void setXRay(bool on);
     void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
 
@@ -130,7 +136,7 @@ private:
     std::unique_ptr<LatestJob<PanesResult>> panesJob_;
     void applyPanes(const PanesResult& r);
     MonitorWindow* monitor_ = nullptr;      // a tab, opened from File > MCP Monitor
-    class MaterialPanel* materialPanel_ = nullptr;
+    std::map<std::string, class MaterialPanel*> materialTabs_;   // open material tabs, by qualified name
     View3D::Mode mode_ = View3D::Mode::Select;
     QAction* screenshotAction_ = nullptr;
     QAction* selectAction_ = nullptr;

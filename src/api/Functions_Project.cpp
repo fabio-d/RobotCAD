@@ -383,6 +383,121 @@ void registerProjectFunctions(Registry& r) {
                return ctx.toJS(toVariant(users));
            }});
 
+    // [PRJ-9] Folders: made, renamed and removed explicitly. A folder that holds elements exists anyway
+    // (it is part of their names); create_folder keeps an empty one.
+    auto isFolder = [](const Project& p, const std::string& f) {
+        if (std::find(p.folders.begin(), p.folders.end(), f) != p.folders.end()) return true;
+        for (auto& n : p.elementNames())
+            if (n.rfind(f + "::", 0) == 0) return true;
+        for (auto& x : p.folders)
+            if (x.rfind(f + "::", 0) == 0) return true;
+        return false;
+    };
+    auto requireFolderName = [](script::CallContext& ctx, const std::string& f) {
+        if (!isValidQualifiedName(f))
+            throw reject("invalid_name", ctx.currentFunction + ": " + q(f) + " is not a valid folder name; write "
+                         "folder or folder::sub with identifiers", {}, "glossary");
+    };
+
+    r.add({.name = "create_folder",
+           .category = "project",
+           .readOnly = false,
+           .args = {{"folder", "string", "the folder, e.g. \"parts\" or \"parts::fasteners\"", false}},
+           .returns = "{ ok: true }",
+           .summary = "Create an empty folder (kept on disk even while empty)",
+           .description = "Folders are namespaces: an element named parts::Bolt is in folder `parts`. A folder that holds "
+                          "elements needs no creating; create_folder makes one that stays while empty. Saving writes it as "
+                          "a directory.",
+           .reply = "{ ok: true }.",
+           .errors = {"invalid name", "the folder already exists", "an element has that name"},
+           .guides = {"glossary"},
+           .example = "create_folder(\"parts::fasteners\");",
+           .impl = [isFolder, requireFolderName](script::CallContext& ctx, const Args& a) {
+               std::string f = argString(ctx, a, 0, "folder");
+               requireFolderName(ctx, f);
+               if (isFolder(ctx.project, f))
+                   throw reject("duplicate_name", ctx.currentFunction + ": the folder " + q(f) + " already exists", {}, "glossary");
+               if (ctx.project.elementExists(f))
+                   throw reject("duplicate_name", ctx.currentFunction + ": " + q(f) + " is an element (a " +
+                                ctx.project.elementType(f) + "), not a folder", "choose another name", "glossary");
+               ctx.project.folders.push_back(f);
+               std::sort(ctx.project.folders.begin(), ctx.project.folders.end());
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "rename_folder",
+           .category = "project",
+           .readOnly = false,
+           .args = {{"folder", "string", "the folder, e.g. \"parts\"", false},
+                    {"new_name", "string", "its new name, e.g. \"hardware\" or \"robot::parts\"", false}},
+           .returns = "{ ok: true, renamed: string[], rewritten: string[] }",
+           .summary = "Rename a folder: every element in it is renamed and every reference rewritten",
+           .description = "Renames each element in the folder and its sub-folders, as rename does for one element, in "
+                          "one revision: parts::Bolt becomes hardware::Bolt and every Component that uses it is "
+                          "rewritten.",
+           .reply = "{ ok: true, renamed: the elements' new names, rewritten: the members whose text was changed }.",
+           .errors = {"no such folder", "invalid name", "a new name is already used"},
+           .guides = {"glossary"},
+           .setup = "create_component(\"parts::Plate\", \"A plate\");",
+           .example = "return rename_folder(\"parts\", \"hardware\").renamed;",
+           .impl = [isFolder, requireFolderName](script::CallContext& ctx, const Args& a) {
+               std::string from = argString(ctx, a, 0, "folder"), to = argString(ctx, a, 1, "new_name");
+               requireFolderName(ctx, to);
+               if (!isFolder(ctx.project, from))
+                   throw reject("unknown_folder", ctx.currentFunction + ": there is no folder " + q(from), {}, "glossary");
+               if (to == from || to.rfind(from + "::", 0) == 0)
+                   throw badArgument(ctx, "a folder cannot be renamed into itself");
+               if (isFolder(ctx.project, to))
+                   throw reject("duplicate_name", ctx.currentFunction + ": the folder " + q(to) + " already exists",
+                                "rename the elements one by one with rename to merge folders", "glossary");
+               const auto* renameFn = Registry::instance().find("rename");
+               QVariantList renamed, rewritten;
+               for (auto& n : ctx.project.elementNames()) {
+                   if (n.rfind(from + "::", 0) != 0) continue;
+                   std::string nn = to + n.substr(from.size());
+                   QJSValue res = renameFn->impl(ctx, {QJSValue(QString::fromStdString(n)), QJSValue(QString::fromStdString(nn))});
+                   renamed.push_back(QString::fromStdString(nn));
+                   for (auto& w : res.property("rewritten").toVariant().toList())
+                       if (!rewritten.contains(w)) rewritten.push_back(w);
+               }
+               for (auto& f : ctx.project.folders)
+                   if (f == from || f.rfind(from + "::", 0) == 0) f = to + f.substr(from.size());
+               if (std::find(ctx.project.folders.begin(), ctx.project.folders.end(), to) == ctx.project.folders.end() &&
+                   renamed.isEmpty())
+                   ctx.project.folders.push_back(to);
+               std::sort(ctx.project.folders.begin(), ctx.project.folders.end());
+               return reply(ctx, {{"ok", true}, {"renamed", renamed}, {"rewritten", rewritten}});
+           }});
+
+    r.add({.name = "remove_folder",
+           .category = "project",
+           .readOnly = false,
+           .args = {{"folder", "string", "the folder, e.g. \"old_parts\"", false}},
+           .returns = "{ ok: true }",
+           .summary = "Remove an empty folder",
+           .description = "Removes a folder that holds no element (its empty sub-folders go with it). Delete or move "
+                          "the elements first; the refusal lists them.",
+           .reply = "{ ok: true }.",
+           .errors = {"no such folder", "the folder is not empty (the elements are named)"},
+           .guides = {"glossary"},
+           .setup = "create_folder(\"old_parts\");",
+           .example = "remove_folder(\"old_parts\");",
+           .impl = [isFolder](script::CallContext& ctx, const Args& a) {
+               std::string f = argString(ctx, a, 0, "folder");
+               if (!isFolder(ctx.project, f))
+                   throw reject("unknown_folder", ctx.currentFunction + ": there is no folder " + q(f), {}, "glossary");
+               std::string inside;
+               for (auto& n : ctx.project.elementNames())
+                   if (n.rfind(f + "::", 0) == 0) inside += (inside.empty() ? "" : ", ") + q(n);
+               if (!inside.empty())
+                   throw reject("folder_not_empty", ctx.currentFunction + ": the folder " + q(f) + " is not empty: " + inside,
+                                "delete the elements or move them with rename (or rename_folder) first", "glossary");
+               auto& v = ctx.project.folders;
+               v.erase(std::remove_if(v.begin(), v.end(), [&](const std::string& x) { return x == f || x.rfind(f + "::", 0) == 0; }),
+                       v.end());
+               return reply(ctx, {{"ok", true}});
+           }});
+
     r.add({.name = "rename",
            .category = "project",
            .readOnly = false,
