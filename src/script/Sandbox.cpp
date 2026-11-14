@@ -592,6 +592,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         // A Component that only contains a broken one fails for the same reason: name it once instead of
         // repeating every problem for each containing Component.
         std::vector<std::string> alsoBroken;
+        std::set<std::string> failed;   // Components whose errors are already listed
         for (auto& qn : order) {
             if (!ctx.project.component(qn)) continue;
             const bool dependent = !touchedSet.count(qn);
@@ -667,7 +668,20 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 if (p.severity == Severity::Error) continue;
                 warnings.push_back("[" + qn + "] " + p.message);
             }
-            for (auto& p : compErrors) errors.push_back(asDependent(p));
+            // An error inside an instance of a Component that already failed above is the same problem
+            // again ("in instance `plate` (parts::Plate): ..."): name the instance once instead.
+            for (auto& p : compErrors) {
+                bool repeat = false;
+                for (auto& f : failed)
+                    if (p.message.rfind("in instance `", 0) == 0 && p.message.find("(" + f + "): ") != std::string::npos)
+                        repeat = true;
+                if (repeat) {
+                    alsoBroken.push_back(qn);
+                    continue;
+                }
+                errors.push_back(asDependent(p));
+            }
+            if (!compErrors.empty()) failed.insert(qn);
             if (dependent) ctx.touched.insert(qn);
         }
         if (!errors.empty()) {
@@ -675,8 +689,10 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
             std::ostringstream o;
             o << "SCRIPT ABORTED, nothing applied.\nThe script ran to the end, but the final validation failed:\n";
             for (auto& e : errors) o << "- " << e.text() << "\n";
+            std::sort(alsoBroken.begin(), alsoBroken.end());
+            alsoBroken.erase(std::unique(alsoBroken.begin(), alsoBroken.end()), alsoBroken.end());
             if (!alsoBroken.empty()) {
-                o << "- Not validated, because they contain a Component above:";
+                o << "- Fails for the same reasons, because it contains a Component above:";
                 for (size_t i = 0; i < alsoBroken.size(); ++i) o << (i ? ", " : " ") << alsoBroken[i];
                 o << "\n";
             }

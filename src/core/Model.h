@@ -139,9 +139,49 @@ struct Check : MemberBase {
 
 // [INS-*] An instance of another Component: an object of that class. Its
 // placement (six unknowns) is solved in this Component from the mates.
+// [PAR-*] An instance's parameter values, in the template's declaration order (as the template lists
+// its parameters: Bolt<length, diameter>), so they read the same everywhere.
+class Bindings {
+public:
+    using Entry = std::pair<std::string, std::string>;   // parameter -> expression over the parent's parameters
+    const std::string* find(const std::string& param) const {
+        for (auto& e : entries_)
+            if (e.first == param) return &e.second;
+        return nullptr;
+    }
+    // Sets one, placed by `order` (the template's parameter names, in declaration order).
+    void set(const std::string& param, const std::string& value, const std::vector<std::string>& order = {}) {
+        for (auto& e : entries_)
+            if (e.first == param) { e.second = value; return; }
+        auto rank = [&](const std::string& p) {
+            for (size_t i = 0; i < order.size(); ++i)
+                if (order[i] == p) return i;
+            return order.size();
+        };
+        auto at = entries_.begin();
+        while (at != entries_.end() && rank(at->first) <= rank(param)) ++at;
+        entries_.insert(at, {param, value});
+    }
+    bool erase(const std::string& param) {
+        for (auto it = entries_.begin(); it != entries_.end(); ++it)
+            if (it->first == param) { entries_.erase(it); return true; }
+        return false;
+    }
+    bool empty() const { return entries_.empty(); }
+    size_t size() const { return entries_.size(); }
+    auto begin() const { return entries_.begin(); }
+    auto end() const { return entries_.end(); }
+    auto begin() { return entries_.begin(); }
+    auto end() { return entries_.end(); }
+    bool operator==(const Bindings&) const = default;
+
+private:
+    std::vector<Entry> entries_;
+};
+
 struct Instance : MemberBase {
     std::string component;                         // qualified name of the instantiated Component
-    std::map<std::string, std::string> bindings;   // parameter -> expression over this Component's parameters
+    Bindings bindings;                             // parameter -> expression over this Component's parameters
     bool reference = false;                        // [INS-4] shown and measurable, never part of the product
     std::string pose;                              // [JX-4] pinned to this pose of the child: rigid here
 };

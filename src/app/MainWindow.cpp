@@ -76,26 +76,26 @@ const KindInfo kKinds[] = {
 
 
 // [UI-L1] A template Component shows its parameters as C++ does: "Bolt<length, diameter>", or with
-// the defaults "Bolt<length = 30mm, diameter = 6mm>".
+// the defaults "Bolt<length=30mm, diameter=6mm>".
 std::string signature(const std::string& name, const Component& c, bool withDefaults) {
     if (c.parameters.empty()) return name;
     std::string s = name + "<";
     for (size_t i = 0; i < c.parameters.size(); ++i) {
         const auto& p = c.parameters[i];
-        s += (i ? ", " : "") + p.name + (withDefaults && !p.defaultText.empty() ? " = " + p.defaultText : "");
+        s += (i ? ", " : "") + p.name + (withDefaults && !p.defaultText.empty() ? "=" + p.defaultText : "");
     }
     return s + ">";
 }
 
-// An instance's arguments: "Bolt<length = 40mm, diameter = 6mm (default)>".
+// An instance's arguments, defaults included: "Bolt<length=40mm, diameter=6mm>".
 std::string instanceCall(const Instance& in, const Component* cc) {
     std::string name = in.component;
     if (!cc || cc->parameters.empty()) return name;
     std::string s = name + "<";
     for (size_t i = 0; i < cc->parameters.size(); ++i) {
         const auto& p = cc->parameters[i];
-        auto b = in.bindings.find(p.name);
-        s += (i ? ", " : "") + p.name + " = " + (b != in.bindings.end() ? b->second : p.defaultText + " (default)");
+        const std::string* b = in.bindings.find(p.name);
+        s += (i ? ", " : "") + p.name + "=" + (b ? *b : p.defaultText);
     }
     return s + ">";
 }
@@ -462,6 +462,17 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (id == "root") return goHome();
         t->contextStack.push_back(id.mid(9).toStdString());   // "instance:a/b" -> "a/b"
         applyContext(*t);
+    });
+    // [UI-L4] A favourite's menu: open it, or take it off the list.
+    favourites_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(favourites_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
+        QListWidgetItem* it = favourites_->itemAt(p);
+        if (!it) return;
+        const QString qn = it->data(Qt::UserRole).toString(), kind = it->data(Qt::UserRole + 1).toString();
+        QMenu m;
+        m.addAction("Open", this, [this, qn, kind] { openElement(qn, kind); });
+        m.addAction("Remove from favourites", this, [this, it] { delete favourites_->takeItem(favourites_->row(it)); });
+        m.exec(favourites_->viewport()->mapToGlobal(p));
     });
     connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
         openElement(it->data(Qt::UserRole).toString(), it->data(Qt::UserRole + 1).toString());

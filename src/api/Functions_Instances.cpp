@@ -273,12 +273,14 @@ void registerInstanceFunctions(Registry& r) {
                if (!in.pose.empty() && !eval::poseExists(ctx.project, child, in.pose))
                    throw reject("unknown_pose", "add_instance: " + eval::unknownPoseMessage(ctx.project, child, in.pose), {}, "joints");
                QJSValue bind = opts.property("bind");
+               std::vector<std::string> order;
+               for (auto& p : child.parameters) order.push_back(p.name);
                if (bind.isObject()) {
                    QJSValueIterator it(bind);
                    while (it.hasNext()) {
                        it.next();
                        std::string p = it.name().toStdString();
-                       in.bindings[p] = bindingText(ctx, child, p, it.value());
+                       in.bindings.set(p, bindingText(ctx, child, p, it.value()), order);
                    }
                }
                insertSorted(c.instances, in);
@@ -316,8 +318,10 @@ void registerInstanceFunctions(Registry& r) {
                if (!in) throw reject("unknown_instance", "set_binding: " + q(comp) + " has no instance " + q(inst), {}, "instances");
                const Component& child = ctx.component(in->component);
                if (a.size() < 4) throw badArgument(ctx, "argument `value` is missing");
+               std::vector<std::string> order;
+               for (auto& p : child.parameters) order.push_back(p.name);
                if (a[3].isNull()) in->bindings.erase(param);
-               else in->bindings[param] = bindingText(ctx, child, param, a[3]);
+               else in->bindings.set(param, bindingText(ctx, child, param, a[3]), order);
                return reply(ctx, {{"ok", true}});
            }});
 

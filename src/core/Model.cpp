@@ -119,7 +119,7 @@ std::vector<std::string> Component::kindsOf(const std::string& n) const {
 }
 
 void Component::sortMembers() {
-    sortByName(parameters);
+    // Parameters keep their declaration order: it is the template's signature, Bolt<length, diameter>.
     sortByName(dimensions);
     sortByName(anchors);
     sortByName(layers);

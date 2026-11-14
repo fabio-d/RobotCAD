@@ -398,6 +398,21 @@ private slots:
         QVERIFY(QFile::exists(dir.filePath("hardware/Plate.component.xml")));
     }
 
+    // A child's error is listed once, not again for the Component that contains it (both edited).
+    void childErrorsListedOnce() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"m::Al\", \"#C0C0C0\", \"Aluminium\");\n"
+            "create_component(\"p::Plate\", \"A plate\");\n"
+            "declare_layer(\"p::Plate\", \"plate\", \"material\", \"m::Al\", \"The plate\");\n"
+            "declare_layer(\"p::Plate\", \"holes\", \"construction\", {role: \"operand\"}, \"Holes\");\n"
+            "add_modifier(\"p::Plate\", \"drill\", \"cut\", \"holes\", [\"plate\"], \"Holes\");\n"
+            "add_instance(\"Main\", \"plate\", \"p::Plate\", {doc: \"The plate\"});"));
+        QVERIFY(r.isError);
+        QCOMPARE(txt(r).count("drill"), 1);
+        QVERIFY2(txt(r).contains("Fails for the same reasons, because it contains a Component above: Main"), qPrintable(txt(r)));
+    }
+
     void saveWritesOnlyOnSave() {
         QTemporaryDir dir;
         QDir(dir.path()).mkdir(".git");   // a project inside a git repository saves like any other

@@ -584,7 +584,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             while (x.nextChild()) {
                 if (x.r.name() == QLatin1String("bind")) {
                     x.attrs({"parameter", "value"}, {});
-                    in.bindings[x.get("parameter")] = x.get("value");
+                    in.bindings.set(x.get("parameter"), x.get("value"), {});   // file order kept
                     x.r.skipCurrentElement();
                 } else if (x.r.name() == QLatin1String("note")) in.notes.push_back(x.text());
                 else x.unknownElement("instance");

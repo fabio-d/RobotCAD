@@ -305,7 +305,7 @@ void registerComponentFunctions(Registry& r) {
                if (!p.unit.empty() && !expr::parseUnitSpec(p.unit)) throw badArgument(ctx, "unknown unit " + q(p.unit));
                if ((type == "enum" || type == "enum_set") && p.values.empty())
                    throw badArgument(ctx, "an enum needs options.values");
-               insertSorted(c.parameters, p);
+               c.parameters.push_back(p);   // declaration order: Bolt<length, diameter> as declared
                eval::bindParameters(c);   // cheap check: rejects bad defaults now, at the right line [SCR-4]
                return reply(ctx, {{"ok", true}});
            }});
