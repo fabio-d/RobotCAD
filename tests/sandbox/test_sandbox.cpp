@@ -334,6 +334,29 @@ private slots:
         QVERIFY2(!r.isError, qPrintable(txt(r)));
     }
 
+    void holesDrawnEitherWay() {
+        // A hole inside an outline is a hole whichever way it was drawn (the car session's window openings).
+        for (bool clockwise : {true, false}) {
+            Session ses(Project::newProject(""), {});
+            const char* hole = clockwise ? "[[100,100],[100,300],[300,300],[300,100],[100,100]]"
+                                         : "[[100,100],[300,100],[300,300],[100,300],[100,100]]";
+            std::string script = std::string(
+                "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"Plate\");\n"
+                "create_sketch(\"Main\", \"s\", \"origin.xz\");\n"
+                "const line = (n, a, b) => add_sketch_entity(\"Main\", \"s\", expression_curve(n, {x: `${a[0]}mm + t * ${b[0] - a[0]}mm`, "
+                "y: `${a[1]}mm + t * ${b[1] - a[1]}mm`, t_from: \"0\", t_to: \"1\"}));\n"
+                "const o = [[0,0],[1000,0],[1000,500],[0,500],[0,0]], h = ") + hole + ";\n"
+                "for (let i = 0; i < 4; ++i) { line(\"o\" + (i + 1), o[i], o[i + 1]); line(\"h\" + (i + 1), h[i], h[i + 1]); }\n"
+                "add_feature(\"Main\", extrude(\"v\", {sketch: \"s\", profile: [\"o1\", \"h1\"], distance: 100, layer: \"solid\"}));";
+            auto r = ses.call("edit", s(script));
+            QVERIFY2(!r.isError, qPrintable(txt(r)));
+            // The hole's centre is not in the material.
+            r = ses.call("query", s("return measure(\"Main\", \"translate(origin, 200mm, 0mm, 200mm)\", {layer: \"solid\"});"));
+            QVERIFY2(!r.isError && !txt(r).contains("\"inside\": true") && txt(r).contains("\"min_distance\": 100"), qPrintable(txt(r)));
+        }
+    }
+
     void jointRangeCanBeChanged() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(

@@ -1919,7 +1919,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     if (!outer->contains(inner->polygon[0].first, inner->polygon[0].second)) continue;
                     TopoDS_Wire iw;
                     if (!makeWire(inner, iw)) { broken = true; break; }
-                    mf.Add(TopoDS::Wire(iw.Reversed()));
+                    // A hole must run against its outline. The wires follow the loops as drawn, so a hole
+                    // drawn the other way round already does; reverse it only when it runs the same way.
+                    const bool sameWay = (inner->signedArea > 0) == (outer->signedArea > 0);
+                    mf.Add(sameWay ? TopoDS::Wire(iw.Reversed()) : iw);
                 }
                 if (broken) break;
                 ShapeFix_Face fix(mf.Face());
