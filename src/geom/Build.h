@@ -149,6 +149,8 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFram
 bool buildVerifyMode();
 std::string compareMovedBuild(const BuildResult& moved, const BuildResult& rebuilt);
 
+// [PERF-13] Display meshes reused by shape identity, since the start (tests).
+std::uint64_t meshCacheHits();
 // [PERF-12] Pairs whose common volume came from the cache, since the start (tests).
 std::uint64_t interferenceCacheHits();
 

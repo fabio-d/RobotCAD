@@ -302,6 +302,25 @@ private slots:
         QVERIFY(movedBodies > 0);
     }
 
+    // [PERF-13] Children are placed by location, so an edit that leaves the parts alone reuses their meshes
+    // (verify mode meshes again and compares every reused mesh).
+    void meshesSurviveAnEdit() {
+        script::Session ses(Project::newProject(""), {});
+        QFile f(QString(ROBOTCAD_SOURCE_DIR) + "/tests/corpus/scripts/pan_tilt.edit.js");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        auto r = ses.call("edit", {{"script", QString::fromUtf8(f.readAll())}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        const std::string qn = "pantilt::PanTiltHead";
+        std::vector<Problem> problems;
+        Scene before = buildScene(*ses.revisions().current().project, qn, problems);
+        r = ses.call("edit", {{"script", "set_doc(\"pantilt::PanTiltHead\", get_outline(\"pantilt::PanTiltHead\").doc + \" \");"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        const auto hits = geom::meshCacheHits();
+        Scene after = buildScene(*ses.revisions().current().project, qn, problems);
+        QCOMPARE(after.bodies.size(), before.bodies.size());
+        QVERIFY2(geom::meshCacheHits() > hits, "no mesh was reused");
+    }
+
     void screenshots() {
         QString dir = qEnvironmentVariable("ROBOTCAD_UI_SHOTS");
         if (dir.isEmpty() || QGuiApplication::platformName() == "offscreen") QSKIP("set ROBOTCAD_UI_SHOTS and use xcb");

@@ -284,6 +284,114 @@ Mesh tessellateBody(const Body& b, const BuildOptions& opt) {
 }
 
 namespace {
+// [PERF-13] Meshes by shape identity. A part whose shape an edit did not change keeps its TShape (build
+// cache, step nodes), so its display mesh is reused even when a key above it changed (any edit of the
+// Component that places it). Keyed by the shape (TShape, orientation, location), the tolerances, and
+// whether face labels number the triangles. Entries hold their shape and are dropped once nothing else
+// holds it. ROBOTCAD_MESH_CACHE=off; verify mode meshes again and compares.
+struct MeshKey {
+    const void* tshape = nullptr;
+    int orientation = 0;
+    std::array<double, 12> trsf{};
+    double linear = 0, angular = 0;
+    bool labelled = false;
+    auto operator<=>(const MeshKey&) const = default;
+};
+struct MeshEntry {
+    Mesh mesh;
+    TopoDS_Shape shape;   // held, so that the address behind the key cannot be reused
+    size_t bytes = 0;
+};
+struct MeshCache {
+    std::mutex mutex;
+    std::map<MeshKey, MeshEntry> entries;
+    size_t bytes = 0;
+};
+MeshCache& meshCache() {
+    static MeshCache c;
+    return c;
+}
+bool meshCacheOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("ROBOTCAD_MESH_CACHE");
+        return !(e && std::string(e) == "off");
+    }();
+    return on;
+}
+size_t meshBytes(const Mesh& m) {
+    size_t n = (m.positions.size() + m.normals.size()) * sizeof(float) + m.indices.size() * sizeof(unsigned) +
+               m.triangleFace.size() * sizeof(int);
+    for (auto& e : m.edges) n += e.size() * sizeof(float);
+    return n;
+}
+bool verifyMode();
+} // namespace
+
+std::atomic<std::uint64_t> meshHits{0};
+std::uint64_t meshCacheHits() { return meshHits.load(); }
+
+// Drops the meshes of shapes that nothing but the mesh cache holds any more.
+void sweepMeshCache() {
+    if (!meshCacheOn()) return;
+    MeshCache& c = meshCache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+    std::map<const void*, int> held;
+    for (auto& [k, e] : c.entries) ++held[e.shape.TShape().get()];
+    for (auto it = c.entries.begin(); it != c.entries.end();) {
+        const bool dead = it->second.shape.TShape()->GetRefCount() <= held[it->second.shape.TShape().get()];
+        if (dead) {
+            c.bytes -= it->second.bytes;
+            it = c.entries.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+Mesh meshOfBody(const Body& b, const BuildOptions& opt) {
+    if (!meshCacheOn() || !b.shape) return tessellateBody(b, opt);
+    MeshKey k;
+    k.tshape = b.shape->TShape().get();
+    k.orientation = int(b.shape->Orientation());
+    const gp_Trsf t = b.shape->Location().Transformation();
+    for (int r = 1; r <= 3; ++r)
+        for (int col = 1; col <= 4; ++col) k.trsf[size_t((r - 1) * 4 + col - 1)] = t.Value(r, col);
+    k.linear = meshToleranceOf(b, opt);
+    k.angular = opt.angularDeflection;
+    k.labelled = b.labels != nullptr;
+    MeshCache& c = meshCache();
+    std::optional<Mesh> hit;
+    {
+        std::lock_guard<std::mutex> lock(c.mutex);
+        if (auto it = c.entries.find(k); it != c.entries.end()) hit = it->second.mesh;
+    }
+    if (hit) {
+        solver::profile::add(solver::profile::MeshCacheHits);
+        meshHits.fetch_add(1, std::memory_order_relaxed);
+        if (verifyMode()) {
+            const Mesh fresh = tessellateBody(b, opt);
+            if (fresh.positions != hit->positions || fresh.indices != hit->indices || fresh.triangleFace != hit->triangleFace) {
+                std::fprintf(stderr, "mesh cache mismatch for %s/%s: %zu triangles cached, %zu fresh\n", b.instance.c_str(), b.name.c_str(),
+                             hit->indices.size() / 3, fresh.indices.size() / 3);
+                std::abort();
+            }
+        }
+        return std::move(*hit);
+    }
+    Mesh m = tessellateBody(b, opt);
+    std::lock_guard<std::mutex> lock(c.mutex);
+    constexpr size_t kMaxMeshCacheBytes = size_t(1) << 30;   // a bound only; the sweep keeps it to live shapes
+    if (c.bytes > kMaxMeshCacheBytes) {
+        c.entries.clear();
+        c.bytes = 0;
+    }
+    MeshEntry e{m, *b.shape, meshBytes(m)};
+    c.bytes += e.bytes;
+    if (auto [it, fresh] = c.entries.emplace(k, std::move(e)); !fresh) c.bytes -= meshBytes(m);
+    return m;
+}
+
+namespace {
 
 constexpr double kFuzzy = 1e-5;   // [KRN-3] kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
 
@@ -306,6 +414,9 @@ void setUpBoolean(BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& argument
     op.SetTools(tools);
     op.SetFuzzyValue(kFuzzy);
     op.SetRunParallel(parallelBooleans());
+    // [PERF-13] Children are placed by location, so their shapes are shared with the build cache (and
+    // between instances of one Component): a boolean must never change its inputs.
+    op.SetNonDestructive(true);
 }
 
 void setShape(Body& b, const TopoDS_Shape& s, FaceLabelsPtr labels) {
@@ -496,6 +607,7 @@ std::optional<LabelledShape> fuseAll(const std::vector<LabelledShape>& shapes, s
     fuse.SetTools(tools);
     fuse.SetFuzzyValue(kFuzzy);
     fuse.SetRunParallel(parallelBooleans());
+    fuse.SetNonDestructive(true);   // the inputs may be shared (children placed by location)
     fuse.Build();
     if (!fuse.IsDone() || fuse.HasErrors()) {
         err = "the boolean operation did not complete";
@@ -1222,6 +1334,7 @@ PairKey pairKey(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 struct OverlapEntry {
     double vol = 0;
+    PairOverlap world;        // as computed, with A where it was then (`a`): reused while A has not moved
     TopoDS_Shape commonInA;   // the common shape in A's frame (when it has volume): centre and box follow A
     TopoDS_Shape a, b;        // held, so that the shape behind a key cannot be freed and its address reused
 };
@@ -1249,6 +1362,7 @@ std::optional<PairOverlap> cachedOverlap(const TopoDS_Shape& a, const TopoDS_Sha
         auto it = overlapCache().find(pairKey(a, b));
         if (it == overlapCache().end()) return std::nullopt;
         o.vol = it->second.vol;
+        if (it->second.a.Location() == a.Location()) return it->second.world;   // A where it was: as computed
         commonInA = it->second.commonInA;
     }
     if (o.vol > std::pow(kMinFeatureSize, 3) && !commonInA.IsNull()) {
@@ -1269,7 +1383,7 @@ std::optional<PairOverlap> cachedOverlap(const TopoDS_Shape& a, const TopoDS_Sha
 }
 void storeOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, const PairOverlap& o, const TopoDS_Shape& common) {
     if (!overlapCacheOn()) return;
-    OverlapEntry e{o.vol, {}, a, b};
+    OverlapEntry e{o.vol, o, {}, a, b};
     if (!common.IsNull()) e.commonInA = common.Moved(TopLoc_Location(a.Location().Transformation().Inverted()));
     std::lock_guard<std::mutex> lock(overlapMutex());
     if (overlapCache().size() >= 100000) overlapCache().clear();   // a long random motion check: start over
@@ -1515,7 +1629,12 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     b.through = t2;
                 }
                 if (b.shape) {
-                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, tr, true).Shape());
+                    // [PERF-13] Placed by location: the child's shape (from the build cache) keeps its
+                    // identity, so meshes and interference results of unchanged parts are reused after
+                    // any edit above them, and instances of one Component share their geometry. A mirrored
+                    // instance is copied (a location cannot reflect).
+                    b.shape = std::make_shared<TopoDS_Shape>(mirrored ? BRepBuilderAPI_Transform(*b.shape, tr, true).Shape()
+                                                                      : b.shape->Moved(TopLoc_Location(tr)));
                     if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
                     // The child's box, transformed: exact for axis-aligned placements, a little loose
                     // otherwise; recomputing a tight box over curved faces is slow.
@@ -2715,7 +2834,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
     if (opt.tessellate)
         for (auto& b : res.bodies)
-            if (b.shape && b.mesh.empty()) b.mesh = tessellateBody(b, opt);
+            if (b.shape && b.mesh.empty()) b.mesh = meshOfBody(b, opt);
     if (restored && verifyMode()) {
         // [BLD-C4, BLD-C8] A restored node must give exactly what building every step gives.
         noStepNodes() = true;
@@ -3198,7 +3317,7 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
             bool added = false;
             for (auto& b : hit->bodies)
                 if (b.shape && b.mesh.empty()) {
-                    b.mesh = tessellateBody(b, opt);
+                    b.mesh = meshOfBody(b, opt);
                     added = true;
                     if (solver::profile::enabled())
                         std::fprintf(stderr, "[profile] cache hit meshed %s/%s: %zu triangles\n", cs.component().qualifiedName.c_str(),
@@ -3274,6 +3393,7 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
 
 BuildResult build(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt) {
     solver::profile::Scope ps(solver::profile::GeometryBuilds);
+    if (opt.tessellate) sweepMeshCache();
     KeyMemo memo;
     return buildCached(project, cs, opt, memo);
 }
