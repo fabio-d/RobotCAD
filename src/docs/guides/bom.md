@@ -121,3 +121,10 @@ The **export_print_plan tool** writes a product's print plan for PrusaSlicer [PL
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the
   template's settings. Without a template, PrusaSlicer may ask whether the objects are one multi-part object
   ("positioned at multiple heights"): the answer is **No**.
+
+## Export for a laser cutter
+The **export_laser tool** writes each laser part of a product (`manufacturing_process: "laser"`) as DXF (R12: lines,
+arcs, circles on layer CUT) and SVG, `<part id>_x<quantity>`, in `exports/<Product>/laser` [LASER-1]: the outline
+of the face it lies on (its print face, or its largest planar face), holes included, in mm. A part that is not a plain
+plate (pockets, steps, bevels) is reported: only its outline is cut. Needs an up-to-date BOM. Laser parts are not in
+print plans. The window's Bill of Materials has an Export laser parts button.

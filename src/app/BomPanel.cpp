@@ -1,8 +1,11 @@
 #include "app/BomPanel.h"
 
+#include "api/PrintExport.h"
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
 
+#include <QDir>
+#include <QFileDialog>
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
@@ -57,6 +60,9 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
     roots_->setMinimumContentsLength(20);
     top->addWidget(roots_);
     top->addStretch();
+    laser_ = new QPushButton("Export laser parts...");
+    laser_->setToolTip("Write each laser part's outline as DXF and SVG, for a laser cutter");
+    top->addWidget(laser_);
     l->addLayout(top);
 
     // [BOM-9] The banner: no snapshot yet, or one that no longer matches the design.
@@ -151,6 +157,26 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
         });
         w->setFuture(session_->submitInternal("update_bom", QJsonObject{{"root", q(r)}}));
     });
+    // [LASER-1] The laser parts as DXF and SVG: a folder, then the window's own job.
+    connect(laser_, &QPushButton::clicked, this, [this] {
+        const std::string r = root();
+        if (r.empty()) return;
+        auto project = session_->revisions().current().project;
+        const QString dir = QFileDialog::getExistingDirectory(this, "Export the laser parts of " + q(r),
+                                                              q(bom::defaultExportDirectory(*project, r) + "/laser"));
+        if (dir.isEmpty()) return;
+        QDir().mkpath(dir);
+        laser_->setEnabled(false);
+        auto* w = new QFutureWatcher<script::ToolReply>(this);
+        connect(w, &QFutureWatcher<script::ToolReply>::finished, this, [this, w] {
+            auto reply = w->result();
+            w->deleteLater();
+            laser_->setEnabled(true);
+            if (reply.isError) QMessageBox::warning(this, "Export laser parts", q(reply.text));
+            else QMessageBox::information(this, "Export laser parts", q(reply.text));
+        });
+        w->setFuture(session_->submitInternal("export_laser", QJsonObject{{"root", q(r)}, {"directory", dir}}));
+    });
     connect(session_, &script::Session::bomChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
     connect(session_, &script::Session::revisionChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
     refresh();
@@ -216,11 +242,17 @@ void BomPanel::fillTree() {
     variantNames_.clear();
     if (!data_ || !data_->snapshot) {
         tree_->setSortingEnabled(true);
+        laser_->setEnabled(false);
         clearDetail();
         return;
     }
     std::map<std::string, std::vector<const bom::Part*>> byComponent;
-    for (auto& p : data_->snapshot->parts) byComponent[p.component].push_back(&p);
+    bool laser = false;
+    for (auto& p : data_->snapshot->parts) {
+        byComponent[p.component].push_back(&p);
+        laser |= !p.purchased && p.process == "laser";
+    }
+    laser_->setEnabled(laser);
     QTreeWidgetItem* reselect = nullptr;
     auto fill = [&](QTreeWidgetItem* it, const bom::Part& p, const QString& label, int quantity) {
         it->setText(0, QString::number(quantity));

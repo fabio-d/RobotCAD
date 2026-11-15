@@ -1,0 +1,5 @@
+Write a product's laser parts (Components manufactured with `manufacturing_process: "laser"`) as files for a laser cutter [LASER-1]: for each part, `<part id>_x<quantity>.dxf` and `.svg` in `directory` (default `exports/<Product>/laser` in the project directory). Each file holds the outline of the face the part lies on, its print face (`set_print_face`) or by default its largest planar face: the outer loop and every hole, with the sheet's corner at (0, 0), in mm. DXF is R12 (LINE, ARC and CIRCLE on layer `CUT`), which every laser program reads; curves other than lines and arcs become short straight pieces (0.01 mm from the curve). SVG has the same loops as red hairlines, with the size in mm. `format`: "dxf", "svg" or "both" (default).
+
+Refused when the product has no bill of materials or it is out of date (call `update_bom`). Writing files is not an edit: no revision, nothing to save. Cannot be called from scripts.
+
+Reply: per part its quantity, thickness, material and size, the face it lies on, and the files; a warning for a part that is not a plain plate (pockets, steps or bevels: only its outline is cut).

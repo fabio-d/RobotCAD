@@ -11,6 +11,7 @@
 #include <QtTest>
 #include <QFile>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include "api/PrintExport.h"
@@ -480,6 +481,104 @@ private slots:
         r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", "out"}, {"fresh", true}});
         QVERIFY2(!r.isError, qPrintable(txt(r)));
         QVERIFY(entry(file, "Metadata/Slic3r_PE_model.config").empty());
+    }
+
+    // [LASER-1] Laser parts as DXF and SVG: the outline of the face a part lies on, holes included; arcs as ARC
+    // (counter-clockwise, bulging the right way), a stepped part reported.
+    void laserExport() {
+        QTemporaryDir dir;
+        Session ses(Project::newProject(dir.path().toStdString()), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::Acrylic\", \"#80C0FF\", \"3 mm acrylic\");\n"
+            "create_component(\"p::D\", \"A D-shaped plate. Origin at the flat edge's middle.\", {supply_method: \"manufactured\", manufacturing_process: \"laser\"});\n"
+            "declare_layer(\"p::D\", \"sheet\", \"material\", \"materials::Acrylic\", \"The plate\");\n"
+            "create_sketch(\"p::D\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::D\", \"base\", arc(\"round\", {centre: [0, 0], radius: 20, start_angle: 0, end_angle: 180}));\n"
+            "add_sketch_entity(\"p::D\", \"base\", line(\"flat\", {from: [-20, 0], to: [20, 0]}));\n"
+            "add_sketch_entity(\"p::D\", \"base\", circle(\"hole\", {centre: [0, 8], radius: 3}));\n"
+            "add_feature(\"p::D\", extrude(\"plate\", {sketch: \"base\", profile: [\"round\", \"flat\", \"hole\"], distance: 3, layer: \"sheet\"}), {doc: \"The plate\"});\n"
+            "create_component(\"p::Step\", \"A stepped block. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"laser\"});\n"
+            "declare_layer(\"p::Step\", \"sheet\", \"material\", \"materials::Acrylic\", \"The block\");\n"
+            "create_sketch(\"p::Step\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Step\", \"base\", rectangle(\"outline\", {width: 30, height: 20, centre: [0, 0]}));\n"
+            "add_sketch_entity(\"p::Step\", \"base\", rectangle(\"boss\", {width: 6, height: 6, centre: [0, 0]}));\n"
+            "add_feature(\"p::Step\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 3, layer: \"sheet\"}), {doc: \"The slab\"});\n"
+            "add_feature(\"p::Step\", extrude(\"pin\", {sketch: \"base\", profile: [\"boss\"], distance: 6, layer: \"sheet\"}), {doc: \"The boss\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (let i = 0; i < 2; ++i) add_instance(\"Main\", \"d\" + i, \"p::D\", {doc: \"A plate\"});\n"
+            "add_instance(\"Main\", \"step\", \"p::Step\", {doc: \"The block\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("export_laser", {{"root", "Main"}});
+        QVERIFY2(r.isError && txt(r).contains("update_bom"), qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("export_laser", {{"root", "Main"}, {"directory", "laser"}});
+        QVERIFY2(!r.isError && txt(r).contains("p::D.sheet x2, 3.00 mm thick") && txt(r).contains("not a plain plate") &&
+                     txt(r).contains("p::Step.sheet"),
+                 qPrintable(txt(r)));
+        auto read = [&](const QString& name) {
+            QFile f(dir.filePath("laser/" + name));
+            f.open(QIODevice::ReadOnly);
+            return QString::fromUtf8(f.readAll());
+        };
+        // DXF: one ARC, one LINE, one CIRCLE; group code / value pairs.
+        const QStringList dx = read("p__D.sheet_x2.dxf").split('\n');
+        QVERIFY(dx.size() > 10);
+        std::vector<std::map<int, double>> ents;
+        std::vector<QString> kinds;
+        for (int i = 0; i + 1 < dx.size(); i += 2) {
+            const int code = dx[i].trimmed().toInt();
+            if (code == 0 && (dx[i + 1] == "LINE" || dx[i + 1] == "ARC" || dx[i + 1] == "CIRCLE")) {
+                kinds.push_back(dx[i + 1]);
+                ents.emplace_back();
+            } else if (!ents.empty() && code != 0) {
+                ents.back()[code] = dx[i + 1].toDouble();
+            } else if (code == 0) {
+                ents.emplace_back();   // ENDSEC etc.: stop filling the last entity
+                kinds.push_back(dx[i + 1]);
+            }
+        }
+        int nArc = 0, nLine = 0, nCircle = 0;
+        std::map<int, double> arc, line, circ;
+        for (size_t i = 0; i < kinds.size(); ++i) {
+            if (kinds[i] == "ARC") ++nArc, arc = ents[i];
+            if (kinds[i] == "LINE") ++nLine, line = ents[i];
+            if (kinds[i] == "CIRCLE") ++nCircle, circ = ents[i];
+        }
+        QCOMPARE(nArc, 1);
+        QCOMPARE(nLine, 1);
+        QCOMPARE(nCircle, 1);
+        QVERIFY(std::abs(arc[40] - 20) < 1e-6 && std::abs(circ[40] - 3) < 1e-6);
+        // The arc's ends are the line's ends; its middle (counter-clockwise from 50 to 51) is on the hole's side.
+        const double cx = arc[10], cy = arc[20], a1 = arc[50] * M_PI / 180, a2 = arc[51] * M_PI / 180;
+        auto near = [](double x, double y, double u, double v) { return std::hypot(x - u, y - v) < 1e-4; };
+        const double sx = cx + 20 * std::cos(a1), sy = cy + 20 * std::sin(a1), ex = cx + 20 * std::cos(a2), ey = cy + 20 * std::sin(a2);
+        QVERIFY((near(sx, sy, line[10], line[20]) && near(ex, ey, line[11], line[21])) ||
+                (near(sx, sy, line[11], line[21]) && near(ex, ey, line[10], line[20])));
+        double mid = a1 + std::fmod(a2 - a1 + 4 * M_PI, 2 * M_PI) / 2;
+        const double mx = cx + 20 * std::cos(mid), my = cy + 20 * std::sin(mid);
+        QVERIFY2(std::hypot(mx - circ[10], my - circ[20]) < 20 - 8 + 1e-3, "the arc bulges away from the hole");
+        // SVG: the same loops, its size in mm, the arc's sweep the DXF's direction seen on the y-down page.
+        const QString svg = read("p__D.sheet_x2.svg");
+        QVERIFY2(svg.contains("<circle") && svg.contains("mm\" height="), qPrintable(svg));
+        {   // The arc on the page: from its start to its end with the sweep flag, its middle on the hole's side.
+            const QRegularExpression pathRe("M ([-0-9.]+) ([-0-9.]+) L ([-0-9.]+) ([-0-9.]+) A 20.0000 20.0000 0 0 ([01]) ([-0-9.]+) ([-0-9.]+)");
+            const QRegularExpression circleRe("cx=\"([-0-9.]+)\" cy=\"([-0-9.]+)\"");
+            auto pm = pathRe.match(svg), cm = circleRe.match(svg);
+            QVERIFY2(pm.hasMatch() && cm.hasMatch(), qPrintable(svg));
+            const double x0 = pm.captured(3).toDouble(), y0 = pm.captured(4).toDouble(), x1 = pm.captured(6).toDouble(),
+                         y1 = pm.captured(7).toDouble(), hx = cm.captured(1).toDouble(), hy = cm.captured(2).toDouble();
+            const bool clockwise = pm.captured(5) == "1";   // on the page (y down)
+            // Centre: the chord's middle (a half circle); the middle of the arc is a quarter turn from the start.
+            const double ccx = (x0 + x1) / 2, ccy = (y0 + y1) / 2, a0 = std::atan2(y0 - ccy, x0 - ccx);
+            const double am = a0 + (clockwise ? 1 : -1) * M_PI / 2;   // y down: clockwise is increasing angle
+            const double mx = ccx + 20 * std::cos(am), my = ccy + 20 * std::sin(am);
+            QVERIFY2(std::hypot(mx - hx, my - hy) < 12 + 1e-3, qPrintable(svg));
+        }
+        QVERIFY(QFileInfo::exists(dir.filePath("laser/p__Step.sheet_x1.dxf")));
+        r = ses.call("export_laser", {{"root", "Main"}, {"directory", "laser"}, {"format", "pdf"}});
+        QVERIFY(r.isError);
     }
 
     // [BOM-5..8] The bill of materials: identical copies grouped, a copy cut by a containing Component is a

@@ -3,15 +3,27 @@
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <Bnd_Box.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Wire.hxx>
 
 #include <QDir>
 #include <QColor>
+#include <QFile>
 #include <QFileInfo>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -669,6 +681,113 @@ std::string updateExport(const std::string& file, const std::vector<GroupPart>& 
     return line;
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// The product built at home, and which way down each part goes (shared by the 3MF and laser exports).
+struct ProductAtHome {
+    const Project& project;
+    std::optional<eval::ComponentSystem> cs;
+    geom::BuildResult built;
+    geom::HomeFrames frames;
+    std::map<std::string, std::optional<geom::BuildResult>> ownBuilds;   // a Component alone, for its print face
+    std::vector<std::string> warnings;
+    std::string error;
+
+    ProductAtHome(const Project& p, const Component& rootC, const std::string& root) : project(p) {
+        cs.emplace(p, rootC, p.resolvedFor(root));
+        if (!cs->solve().converged) {
+            error = "The product " + q(root) + " does not solve: check_design shows why.";
+            return;
+        }
+        built = geom::build(p, *cs);
+        for (auto& pr : built.problems)
+            if (pr.severity == Severity::Error) {
+                error = "The product does not build: " + pr.message;
+                return;
+            }
+        frames = geom::homeFrames(built, *cs);
+    }
+
+    // The first copy's body as built in the product.
+    const geom::Body* bodyOf(const Part& p) {
+        const std::string inst = p.copies.empty() ? "" : p.copies.front();
+        for (auto& b : built.bodies)
+            if (!b.construction && !b.reference && b.shape && b.instance == inst && b.name == p.body && !b.mesh.empty()) return &b;
+        warnings.push_back("part " + q(p.id) + " was not found in the product as built now: left out");
+        return nullptr;
+    }
+
+    // Which way down (an outward normal, world): the layer's print face, else the largest planar face it can
+    // stand on. `face` says which; `verb` is for the messages ("printed", "cut").
+    Eigen::Vector3d downOf(const Part& p, const geom::Body& body, const std::vector<std::array<float, 3>>& vertices,
+                           std::string& face, const std::string& verb) {
+        const std::string inst = p.copies.empty() ? "" : p.copies.front();
+        const std::vector<Planar> faces = planarFaces(*body.shape);
+        double size = 0;
+        for (int k = 0; k < 3; ++k) size = std::max(size, body.bboxMax[k] - body.bboxMin[k]);
+        const double tol = 0.02 + 1e-5 * size;
+        const Component* pc = project.component(p.component);
+        const Layer* layer = pc ? pc->layer(p.layer) : nullptr;
+        if (layer && !layer->printFace.empty()) {
+            try {
+                auto& own = ownBuilds[p.component];
+                if (!own) {
+                    eval::ComponentSystem ocs(project, *pc, project.resolvedFor(p.component));
+                    if (ocs.solve().converged) {
+                        geom::BuildOptions bo;
+                        bo.tessellate = false;
+                        own = geom::build(project, ocs, bo);
+                    }
+                }
+                std::vector<geom::QueryBody> qb;
+                auto found = own ? geom::queryMatches(*pc, layer->printFace, *own, qb) : std::vector<geom::QueryMatch>{};
+                std::vector<Planar> pf = found.size() == 1 ? planarFaces(found[0].shape) : std::vector<Planar>{};
+                if (pf.size() == 1) {
+                    geom::HomeFrames::Frame fr;
+                    if (auto it = frames.frames.find(inst); it != frames.frames.end()) fr = it->second;
+                    const Eigen::Vector3d c = fr.R * pf[0].c + fr.t, n = (fr.R * pf[0].n).normalized();
+                    // The face in the product (cuts may have changed it): nearest centroid, same direction.
+                    const Planar* best = nullptr;
+                    double bestD = 1e300;
+                    for (auto& f : faces)
+                        if (std::abs(f.n.dot(n)) > 0.999 && (f.c - c).norm() < bestD) bestD = (f.c - c).norm(), best = &f;
+                    std::optional<Eigen::Vector3d> outward = best ? supportNormal(*best, vertices, tol) : std::nullopt;
+                    if (best && !outward) {
+                        warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) +
+                                           " is not one it can stand on (part of it is beyond that plane): " + verb +
+                                           " on it anyway" + (verb == "printed" ? ", supports needed" : ""));
+                        outward = n.dot(best->n) > 0 ? best->n : Eigen::Vector3d(-best->n);
+                    }
+                    face = layer->printFace;
+                    return outward ? *outward : n;
+                }
+                warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) +
+                                   " does not find one planar face; its largest planar face is used instead");
+            } catch (const std::exception& e) {
+                warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) + " failed (" + e.what() +
+                                   "); its largest planar face is used instead");
+            }
+        }
+        const Planar* best = nullptr;
+        Eigen::Vector3d bestN;
+        for (auto& f : faces) {
+            auto n = supportNormal(f, vertices, tol);
+            if (n && (!best || f.area > best->area * 1.0001 || (f.area > best->area * 0.9999 && n->z() < bestN.z()))) {
+                best = &f;
+                bestN = *n;
+            }
+        }
+        if (best) {
+            face = "largest planar face";
+            return bestN;
+        }
+        face = "as modelled";
+        warnings.push_back("part " + q(p.id) + " has no planar face to lie on: left as modelled" +
+                           (verb == "printed" ? " (supports needed)" : ""));
+        return -Eigen::Vector3d::UnitZ();
+    }
+};
+
 std::string defaultExportDirectory(const Project& project, const std::string& root) {
     const QString base = project.root.empty() ? QDir::currentPath() : QString::fromStdString(project.root);
     return QDir(base).filePath("exports/" + QString::fromStdString(leafOf(root))).toStdString();
@@ -701,103 +820,22 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
     }
 
     // The product at home, and where each instance is.
-    eval::ComponentSystem cs(project, *rootC, project.resolvedFor(root));
-    if (!cs.solve().converged) {
-        r.text = "The product " + q(root) + " does not solve: check_design shows why.";
+    ProductAtHome home(project, *rootC, root);
+    if (!home.error.empty()) {
+        r.text = home.error;
         return r;
     }
-    const geom::BuildResult built = geom::build(project, cs);
-    for (auto& p : built.problems)
-        if (p.severity == Severity::Error) {
-            r.text = "The product does not build: " + p.message;
-            return r;
-        }
-    const geom::HomeFrames frames = geom::homeFrames(built, cs);
-    std::map<std::string, std::optional<geom::BuildResult>> ownBuilds;   // a Component alone, for its print face
+    std::vector<std::string>& warnings = home.warnings;
 
     // One printable mesh per part (the first copy's body as built in the product).
     std::map<std::string, PrintMesh> meshes;
-    std::vector<std::string> warnings;
     auto meshOf = [&](const Part& p) -> const PrintMesh* {
         if (auto it = meshes.find(p.id); it != meshes.end()) return &it->second;
-        const std::string inst = p.copies.empty() ? "" : p.copies.front();
-        const geom::Body* body = nullptr;
-        for (auto& b : built.bodies)
-            if (!b.construction && !b.reference && b.shape && b.instance == inst && b.name == p.body) body = &b;
-        if (!body || body->mesh.empty()) {
-            warnings.push_back("part " + q(p.id) + " was not found in the product as built now: left out");
-            return nullptr;
-        }
+        const geom::Body* body = home.bodyOf(p);
+        if (!body) return nullptr;
         PrintMesh m = weldMesh(body->mesh.positions, body->mesh.indices);
-        // Which way down: the layer's print face, else the largest planar face it can stand on.
-        const std::vector<Planar> faces = planarFaces(*body->shape);
-        double size = 0;
-        for (int k = 0; k < 3; ++k) size = std::max(size, body->bboxMax[k] - body->bboxMin[k]);
-        const double tol = 0.02 + 1e-5 * size;
-        std::optional<Eigen::Vector3d> down;
-        const Component* pc = project.component(p.component);
-        const Layer* layer = pc ? pc->layer(p.layer) : nullptr;
-        if (layer && !layer->printFace.empty()) {
-            try {
-                auto& own = ownBuilds[p.component];
-                if (!own) {
-                    eval::ComponentSystem ocs(project, *pc, project.resolvedFor(p.component));
-                    if (ocs.solve().converged) {
-                        geom::BuildOptions bo;
-                        bo.tessellate = false;
-                        own = geom::build(project, ocs, bo);
-                    }
-                }
-                std::vector<geom::QueryBody> qb;
-                auto found = own ? geom::queryMatches(*pc, layer->printFace, *own, qb) : std::vector<geom::QueryMatch>{};
-                std::vector<Planar> pf = found.size() == 1 ? planarFaces(found[0].shape) : std::vector<Planar>{};
-                if (pf.size() == 1) {
-                    geom::HomeFrames::Frame fr;
-                    if (auto it = frames.frames.find(inst); it != frames.frames.end()) fr = it->second;
-                    const Eigen::Vector3d c = fr.R * pf[0].c + fr.t, n = (fr.R * pf[0].n).normalized();
-                    // The face in the product (cuts may have changed it): nearest centroid, same direction.
-                    const Planar* best = nullptr;
-                    double bestD = 1e300;
-                    for (auto& f : faces)
-                        if (std::abs(f.n.dot(n)) > 0.999 && (f.c - c).norm() < bestD) bestD = (f.c - c).norm(), best = &f;
-                    std::optional<Eigen::Vector3d> outward = best ? supportNormal(*best, m.vertices, tol) : std::nullopt;
-                    if (best && !outward) {
-                        warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) +
-                                           " is not one it can stand on (part of it is beyond that plane): printed on it anyway, "
-                                           "supports needed");
-                        outward = n.dot(best->n) > 0 ? best->n : Eigen::Vector3d(-best->n);
-                    }
-                    down = outward ? *outward : n;
-                    m.face = layer->printFace;
-                } else {
-                    warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) +
-                                       " does not find one planar face; turned onto its largest planar face instead");
-                }
-            } catch (const std::exception& e) {
-                warnings.push_back("part " + q(p.id) + ": its print face " + q(layer->printFace) + " failed (" + e.what() +
-                                   "); turned onto its largest planar face instead");
-            }
-        }
-        if (!down) {
-            const Planar* best = nullptr;
-            Eigen::Vector3d bestN;
-            for (auto& f : faces) {
-                auto n = supportNormal(f, m.vertices, tol);
-                if (n && (!best || f.area > best->area * 1.0001 || (f.area > best->area * 0.9999 && n->z() < bestN.z()))) {
-                    best = &f;
-                    bestN = *n;
-                }
-            }
-            if (best) {
-                down = bestN;
-                m.face = "largest planar face";
-            } else {
-                down = -Eigen::Vector3d::UnitZ();
-                m.face = "as modelled";
-                warnings.push_back("part " + q(p.id) + " has no planar face to stand on: left as modelled (supports needed)");
-            }
-        }
-        const auto R = restOn({down->x(), down->y(), down->z()}, m.vertices);
+        const Eigen::Vector3d down = home.downOf(p, *body, m.vertices, m.face, "printed");
+        const auto R = restOn({down.x(), down.y(), down.z()}, m.vertices);
         double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
         for (auto& v : m.vertices) {
             const std::array<float, 3> p0 = v;
@@ -957,6 +995,262 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
         text += "In PrusaSlicer, open the file and choose \"Open as project\" (\"Open as models only\" drops the template's "
                 "printer, filament and print settings); a file without a template may make it ask whether the objects are "
                 "one multi-part object: answer No. Writing files is not an edit: nothing to undo or save.";
+    r.text = text;
+    return r;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// [LASER-1] Laser parts as DXF (R12: LINE, ARC, CIRCLE) and SVG: the outline of the face the part lies on.
+
+namespace {
+
+struct Seg2 {
+    enum Kind { Line, Arc, Circle } kind = Line;
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;   // from, to (traversal order)
+    double cx = 0, cy = 0, r = 0;
+    bool ccw = true;                         // arcs: counter-clockwise from (x1, y1) to (x2, y2), Z up
+};
+using Loop = std::vector<Seg2>;
+
+// The loops (outer first) of a planar face lying in z = const, viewed from +Z.
+std::vector<Loop> faceLoops(const TopoDS_Face& face) {
+    std::vector<Loop> loops;
+    const TopoDS_Wire outer = BRepTools::OuterWire(face);
+    std::vector<TopoDS_Wire> wires{outer};
+    for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+        if (!ex.Current().IsSame(outer)) wires.push_back(TopoDS::Wire(ex.Current()));
+    for (auto& w : wires) {
+        Loop loop;
+        for (BRepTools_WireExplorer we(w, face); we.More(); we.Next()) {
+            const TopoDS_Edge& e = we.Current();
+            BRepAdaptor_Curve c(e);
+            const bool rev = we.Orientation() == TopAbs_REVERSED;
+            const double u1 = c.FirstParameter(), u2 = c.LastParameter();
+            const gp_Pnt a = c.Value(rev ? u2 : u1), b = c.Value(rev ? u1 : u2);
+            Seg2 sg;
+            sg.x1 = a.X(), sg.y1 = a.Y(), sg.x2 = b.X(), sg.y2 = b.Y();
+            if (c.GetType() == GeomAbs_Line) {
+                loop.push_back(sg);
+            } else if (c.GetType() == GeomAbs_Circle) {
+                const gp_Circ ci = c.Circle();
+                sg.cx = ci.Location().X(), sg.cy = ci.Location().Y(), sg.r = ci.Radius();
+                sg.ccw = (ci.Axis().Direction().Z() > 0) != rev;
+                sg.kind = std::abs(std::abs(u2 - u1) - 2 * M_PI) < 1e-9 ? Seg2::Circle : Seg2::Arc;
+                loop.push_back(sg);
+            } else {   // anything else: short straight pieces (0.01 mm from the curve)
+                GCPnts_TangentialDeflection d(c, u1, u2, 0.1, 0.01);
+                std::vector<gp_Pnt> pts;
+                for (int i = 1; i <= d.NbPoints(); ++i) pts.push_back(d.Value(i));
+                if (rev) std::reverse(pts.begin(), pts.end());
+                for (size_t i = 0; i + 1 < pts.size(); ++i) loop.push_back({Seg2::Line, pts[i].X(), pts[i].Y(), pts[i + 1].X(), pts[i + 1].Y()});
+            }
+        }
+        if (!loop.empty()) loops.push_back(std::move(loop));
+    }
+    return loops;
+}
+
+double degrees(double y, double x) {
+    double a = std::atan2(y, x) * 180 / M_PI;
+    return a < 0 ? a + 360 : a;
+}
+
+std::string dxfOf(const std::vector<Loop>& loops, const std::string& comment) {
+    std::string o;
+    auto g = [&](int code, const std::string& v) { o += std::to_string(code) + "\n" + v + "\n"; };
+    auto n = [](double v) { return QString::number(v, 'f', 6).toStdString(); };
+    g(999, comment);
+    g(0, "SECTION");
+    g(2, "HEADER");
+    g(9, "$ACADVER");
+    g(1, "AC1009");
+    g(0, "ENDSEC");
+    g(0, "SECTION");
+    g(2, "ENTITIES");
+    for (auto& loop : loops)
+        for (auto& sg : loop) {
+            if (sg.kind == Seg2::Line) {
+                g(0, "LINE"), g(8, "CUT");
+                g(10, n(sg.x1)), g(20, n(sg.y1)), g(30, "0");
+                g(11, n(sg.x2)), g(21, n(sg.y2)), g(31, "0");
+            } else if (sg.kind == Seg2::Circle) {
+                g(0, "CIRCLE"), g(8, "CUT");
+                g(10, n(sg.cx)), g(20, n(sg.cy)), g(30, "0"), g(40, n(sg.r));
+            } else {   // ARC: counter-clockwise from the start angle to the end angle
+                const double a1 = degrees(sg.y1 - sg.cy, sg.x1 - sg.cx), a2 = degrees(sg.y2 - sg.cy, sg.x2 - sg.cx);
+                g(0, "ARC"), g(8, "CUT");
+                g(10, n(sg.cx)), g(20, n(sg.cy)), g(30, "0"), g(40, n(sg.r));
+                g(50, n(sg.ccw ? a1 : a2)), g(51, n(sg.ccw ? a2 : a1));
+            }
+        }
+    g(0, "ENDSEC");
+    g(0, "EOF");
+    return o;
+}
+
+std::string svgOf(const std::vector<Loop>& loops, double w, double h, const std::string& title) {
+    auto n = [](double v) { return QString::number(v, 'f', 4).toStdString(); };
+    auto Y = [&](double y) { return h - y; };   // SVG's y goes down
+    std::string o = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + n(w) +
+                    "mm\" height=\"" + n(h) + "mm\" viewBox=\"0 0 " + n(w) + " " + n(h) + "\">\n<title>" +
+                    QString::fromStdString(title).toHtmlEscaped().toStdString() + "</title>\n";
+    const std::string style = " fill=\"none\" stroke=\"#FF0000\" stroke-width=\"0.1\"";
+    for (auto& loop : loops) {
+        if (loop.size() == 1 && loop[0].kind == Seg2::Circle) {
+            o += "<circle cx=\"" + n(loop[0].cx) + "\" cy=\"" + n(Y(loop[0].cy)) + "\" r=\"" + n(loop[0].r) + "\"" + style + "/>\n";
+            continue;
+        }
+        std::string d = "M " + n(loop[0].x1) + " " + n(Y(loop[0].y1));
+        for (auto& sg : loop) {
+            if (sg.kind == Seg2::Line) {
+                d += " L " + n(sg.x2) + " " + n(Y(sg.y2));
+            } else if (sg.kind == Seg2::Circle) {   // a full circle inside a loop: two halves
+                const double mx = 2 * sg.cx - sg.x1, my = 2 * sg.cy - sg.y1;
+                const std::string sweep = sg.ccw ? "0" : "1";
+                d += " A " + n(sg.r) + " " + n(sg.r) + " 0 0 " + sweep + " " + n(mx) + " " + n(Y(my));
+                d += " A " + n(sg.r) + " " + n(sg.r) + " 0 0 " + sweep + " " + n(sg.x2) + " " + n(Y(sg.y2));
+            } else {
+                double a1 = std::atan2(sg.y1 - sg.cy, sg.x1 - sg.cx), a2 = std::atan2(sg.y2 - sg.cy, sg.x2 - sg.cx);
+                double span = sg.ccw ? a2 - a1 : a1 - a2;
+                while (span <= 0) span += 2 * M_PI;
+                // Flipping y keeps the picture as seen: counter-clockwise stays counter-clockwise on the page, and
+                // SVG's sweep flag 1 is clockwise there.
+                d += " A " + n(sg.r) + " " + n(sg.r) + " 0 " + (span > M_PI ? "1" : "0") + " " + (sg.ccw ? "0" : "1") + " " +
+                     n(sg.x2) + " " + n(Y(sg.y2));
+            }
+        }
+        o += "<path d=\"" + d + " Z\"" + style + "/>\n";
+    }
+    return o + "</svg>\n";
+}
+
+} // namespace
+
+PrintExportResult exportLaser(const Project& project, const RootData& data, const std::string& root,
+                              const std::string& directory, const std::string& format) {
+    PrintExportResult r;
+    if (!data.snapshot) {
+        r.text = "There is no bill of materials of " + q(root) + " yet: update_bom(\"" + root + "\") first.";
+        return r;
+    }
+    if (std::string why = staleReason(*data.snapshot, stalenessKeys(project, root)); !why.empty()) {
+        r.text = "The bill of materials of " + q(root) + " is out of date (" + why + "): update_bom(\"" + root + "\") first.";
+        return r;
+    }
+    const bool dxf = format.empty() || format == "both" || format == "dxf", svg = format.empty() || format == "both" || format == "svg";
+    if (!dxf && !svg) {
+        r.text = "format is \"dxf\", \"svg\" or \"both\" (the default), not " + q(format) + ".";
+        return r;
+    }
+    std::vector<const Part*> parts;
+    for (auto& p : data.snapshot->parts)
+        if (!p.purchased && p.process == "laser") parts.push_back(&p);
+    if (parts.empty()) {
+        r.text = "The product " + q(root) + " has no laser parts (Components manufactured with manufacturing_process "
+                 "\"laser\"; set_supply_method in an edit).";
+        return r;
+    }
+    const Component* rootC = project.component(root);
+    if (!rootC) {
+        r.text = "There is no Component " + q(root) + ".";
+        return r;
+    }
+    ProductAtHome home(project, *rootC, root);
+    if (!home.error.empty()) {
+        r.text = home.error;
+        return r;
+    }
+    const QString dir = QString::fromStdString(directory.empty() ? defaultExportDirectory(project, root) + "/laser" : directory);
+    if (!QDir().mkpath(dir)) {
+        r.text = "Could not make the directory " + q(dir.toStdString()) + ".";
+        return r;
+    }
+    std::vector<std::string> lines;
+    for (const Part* p : parts) {
+        const geom::Body* body = home.bodyOf(*p);
+        if (!body) continue;
+        PrintMesh m = weldMesh(body->mesh.positions, body->mesh.indices);
+        std::string faceName;
+        const Eigen::Vector3d down = home.downOf(*p, *body, m.vertices, faceName, "cut");
+        const auto R = restOn({down.x(), down.y(), down.z()}, m.vertices);
+        gp_Trsf t;
+        t.SetValues(R[0], R[1], R[2], 0, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0);
+        TopoDS_Shape lying;
+        try {
+            lying = BRepBuilderAPI_Transform(*body->shape, t, true).Shape();
+        } catch (const Standard_Failure& e) {
+            home.warnings.push_back("part " + q(p->id) + " could not be turned onto its face: left out");
+            continue;
+        }
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(lying, box, false, false);
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const double tol = 0.02 + 1e-5 * std::max({x1 - x0, y1 - y0, z1 - z0});
+        // The bottom face (the sheet's), and what else is flat: a top of the same area, nothing in between.
+        TopoDS_Face bottom;
+        double bottomArea = 0, topArea = 0;
+        bool steps = false;
+        for (TopExp_Explorer ex(lying, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face f = TopoDS::Face(ex.Current());
+            BRepAdaptor_Surface su(f);
+            if (su.GetType() != GeomAbs_Plane) continue;
+            if (std::abs(su.Plane().Axis().Direction().Z()) < 0.9999) continue;
+            GProp_GProps g;
+            BRepGProp::SurfaceProperties(f, g);
+            const double z = g.CentreOfMass().Z();
+            if (std::abs(z - z0) < tol) {
+                if (g.Mass() > bottomArea) bottomArea = g.Mass(), bottom = f;
+            } else if (std::abs(z - z1) < tol) {
+                topArea += g.Mass();
+            } else {
+                steps = true;
+            }
+        }
+        if (bottom.IsNull()) {
+            home.warnings.push_back("part " + q(p->id) + " has no flat face to cut it from a sheet: left out");
+            continue;
+        }
+        if (steps || std::abs(topArea - bottomArea) > 0.01 * bottomArea)
+            home.warnings.push_back("part " + q(p->id) + " is not a plain plate (pockets, steps or bevels): only its outline is cut");
+        std::vector<Loop> loops = faceLoops(bottom);
+        for (auto& loop : loops)   // the sheet's corner at (0, 0)
+            for (auto& sg : loop) {
+                sg.x1 -= x0, sg.x2 -= x0, sg.cx -= x0;
+                sg.y1 -= y0, sg.y2 -= y0, sg.cy -= y0;
+            }
+        const double w = x1 - x0, h = y1 - y0, thickness = z1 - z0;
+        QString base = QString::fromStdString(p->id);
+        for (QChar& ch : base)
+            if (!ch.isLetterOrNumber() && ch != '-' && ch != '_' && ch != '.') ch = '_';
+        base += QString("_x%1").arg(p->quantity);
+        char info[200];
+        std::snprintf(info, sizeof info, "%s x%d, %.2f mm thick, %s, %.1f x %.1f mm", p->id.c_str(), p->quantity, thickness,
+                      p->material.empty() ? "no material" : p->material.c_str(), w, h);
+        std::vector<std::string> written;
+        auto write = [&](const QString& name, const std::string& text) {
+            QFile f(QDir(dir).filePath(name));
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(text.data(), qint64(text.size())) != qint64(text.size())) {
+                home.warnings.push_back("could not write " + f.fileName().toStdString());
+                return;
+            }
+            r.files.push_back(f.fileName().toStdString());
+            written.push_back(name.toStdString());
+        };
+        if (dxf) write(base + ".dxf", dxfOf(loops, std::string("RobotCAD: ") + info + ", mm"));
+        if (svg) write(base + ".svg", svgOf(loops, w, h, std::string("RobotCAD: ") + info));
+        std::string files;
+        for (auto& x : written) files += (files.empty() ? "" : ", ") + x;
+        lines.push_back(std::string(info) + " (lying on its " + faceName + "): " + files);
+    }
+    r.ok = !r.files.empty();
+    std::string text = r.ok ? "Exported " + std::to_string(lines.size()) + " laser part" + (lines.size() == 1 ? "" : "s") + " to " +
+                                  dir.toStdString() + " (mm; DXF R12 with LINE, ARC and CIRCLE on layer CUT; SVG):\n"
+                            : "Nothing exported:\n";
+    for (auto& l : lines) text += "- " + l + "\n";
+    for (auto& w : home.warnings) text += "warning: " + w + "\n";
+    if (r.ok) text += "The quantity is in each file's name. Writing files is not an edit: nothing to undo or save.";
     r.text = text;
     return r;
 }

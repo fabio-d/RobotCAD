@@ -401,6 +401,20 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
                                         args.value("fresh").toBool());
         return {r.text, {}, !r.ok};
     }
+    if (tool == "export_laser") {
+        // [LASER-1] A direct tool: writes DXF and SVG files of the product's laser parts.
+        const std::string root = args.value("root").toString().toStdString();
+        auto cur = revisions_.current();
+        if (root.empty() || !cur.project->component(root))
+            return {"export_laser needs `root`: a product. " + std::string(root.empty() ? "" : "`" + root + "` does not exist."), {}, true};
+        auto d = bomStore_.get(root);
+        if (!d) return {"`" + root + "` has no bill of materials yet: call update_bom first.", {}, true};
+        std::string dir = args.value("directory").toString().toStdString();
+        if (!dir.empty() && QFileInfo(QString::fromStdString(dir)).isRelative() && !cur.project->root.empty())
+            dir = QDir(QString::fromStdString(cur.project->root)).filePath(QString::fromStdString(dir)).toStdString();
+        auto r = bom::exportLaser(*cur.project, *d, root, dir, args.value("format").toString().toStdString());
+        return {r.text, {}, !r.ok};
+    }
     if (tool == "export_mesh") {
         // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
         auto cur = revisions_.current();
@@ -472,6 +486,11 @@ std::vector<Session::ToolInfo> Session::tools() {
                  {"group", "string", "optional: one print group; default every group", false},
                  {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>", false},
                  {"fresh", "boolean", "optional: write each file anew even when PrusaSlicer saved it (its changes there are lost); default false: such a file is updated in place", false}}),
+         false},
+        {"export_laser", desc("export_laser"),
+         schema({{"root", "string", "the product", true},
+                 {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>/laser", false},
+                 {"format", "string", "optional: \"dxf\", \"svg\" or \"both\" (default)", false}}),
          false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},

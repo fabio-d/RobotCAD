@@ -33,6 +33,13 @@ std::string defaultExportDirectory(const Project& project, const std::string& ro
 PrintExportResult exportPrintGroups(const Project& project, const RootData& data, const std::string& root,
                                     const std::string& group, const std::string& directory, bool fresh = false);
 
+// [LASER-1] The product's laser parts (manufacturing_process "laser") as DXF and SVG, one file each per part
+// ("<part id>_x<quantity>"), in `directory` (empty: "<default>/laser"): the outline (outer and inner loops) of the
+// face it lies on (the print face, or its largest planar face), the sheet's corner at (0, 0), mm. `format`: "dxf",
+// "svg" or "both" (empty: both). Warns when a part is not a plain plate.
+PrintExportResult exportLaser(const Project& project, const RootData& data, const std::string& root,
+                              const std::string& directory, const std::string& format);
+
 // --- Exposed for tests ---
 // A part's mesh, ready to print: welded vertices, outward winding, resting on z = 0 and centred in x and y.
 struct PrintMesh {

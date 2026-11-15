@@ -52,6 +52,7 @@ private:
     QWidget* banner_ = nullptr;
     QLabel* bannerText_ = nullptr;
     QPushButton* update_ = nullptr;
+    QPushButton* laser_ = nullptr;   // [LASER-1] Export laser parts
     QTreeWidget* tree_ = nullptr;
     View3D* view_ = nullptr;
     QLabel* numbers_ = nullptr;
