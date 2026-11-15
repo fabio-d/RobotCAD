@@ -36,5 +36,6 @@
     <file>tools/add_blueprint.md</file>
     <file>tools/undo.md</file>
     <file>tools/update_bom.md</file>
+    <file>tools/export_print_plan.md</file>
   </qresource>
 </RCC>

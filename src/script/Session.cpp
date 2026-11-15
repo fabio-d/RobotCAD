@@ -3,6 +3,7 @@
 
 #include "api/BlueprintTool.h"
 #include "api/Export.h"
+#include "api/PrintExport.h"
 #include "eval/Poses.h"
 #include "solver/Profile.h"
 
@@ -385,6 +386,20 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
             return {r.problem.text(), {}, true};
         }
     }
+    if (tool == "export_print_plan") {
+        // [PLAN-5] A direct tool: writes 3MF files (one per print group), outside the design and the plans.
+        const std::string root = args.value("root").toString().toStdString();
+        auto cur = revisions_.current();
+        if (root.empty() || !cur.project->component(root))
+            return {"export_print_plan needs `root`: a product. " + std::string(root.empty() ? "" : "`" + root + "` does not exist."), {}, true};
+        auto d = bomStore_.get(root);
+        if (!d) return {"`" + root + "` has no bill of materials yet: call update_bom first, then make its print plan.", {}, true};
+        std::string dir = args.value("directory").toString().toStdString();
+        if (!dir.empty() && QFileInfo(QString::fromStdString(dir)).isRelative() && !cur.project->root.empty())
+            dir = QDir(QString::fromStdString(cur.project->root)).filePath(QString::fromStdString(dir)).toStdString();
+        auto r = bom::exportPrintGroups(*cur.project, *d, root, args.value("group").toString().toStdString(), dir);
+        return {r.text, {}, !r.ok};
+    }
     if (tool == "export_mesh") {
         // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
         auto cur = revisions_.current();
@@ -450,6 +465,11 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"set_part_note", desc("set_part_note"),
          schema({{"root", "string", "the product", true}, {"part", "string", "a part id (bom(root).parts)", true},
                  {"text", "string", "the note; empty removes it", true}}),
+         false},
+        {"export_print_plan", desc("export_print_plan"),
+         schema({{"root", "string", "the product", true},
+                 {"group", "string", "optional: one print group; default every group", false},
+                 {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>", false}}),
          false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},

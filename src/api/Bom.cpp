@@ -146,7 +146,7 @@ Keys stalenessKeys(const Project& project, const std::string& root) {
         h.add(c->supplyMethod);
         h.add(c->manufacturingProcess);
         h.add(c->willGenerateBom ? "bom" : "");
-        for (auto& l : c->layers) h.add(l.name + "=" + l.printFace);
+        // Not the print faces: they change how a part is exported, not what the parts are.
         for (auto& [path, v] : project.resolvedFor(qn).values) h.add(path + "=" + numberText(v));
         k.components[qn] = h.hex();
         if (c->supplyMethod == "purchased" && qn != root) return;   // not looked into

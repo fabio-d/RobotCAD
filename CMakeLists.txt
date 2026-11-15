@@ -17,6 +17,9 @@ find_package(OpenCASCADE REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(BISON 3.8 REQUIRED)
 find_package(FLEX 2.6 REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIB3MF REQUIRED IMPORTED_TARGET lib3mf)   # [PLAN-5] 3MF export
+pkg_check_modules(LIBZIP REQUIRED IMPORTED_TARGET libzip)   # [PLAN-5] reading a template 3MF's settings
 
 # ---------------------------------------------------------------------------
 # Expression language: flex + bison (C++ skeleton)
@@ -60,7 +63,7 @@ target_include_directories(robotcad_engine PUBLIC src ${GEN_DIR})
 target_include_directories(robotcad_engine SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(robotcad_engine PUBLIC
   Qt6::Core Qt6::Gui Qt6::OpenGL Qt6::Qml Qt6::HttpServer Qt6::Concurrent
-  Eigen3::Eigen
+  Eigen3::Eigen PkgConfig::LIB3MF PkgConfig::LIBZIP
   TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing TKFillet TKOffset)
 target_compile_options(robotcad_engine PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 set_source_files_properties(${FLEX_ExprLexer_OUTPUTS} PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-function")

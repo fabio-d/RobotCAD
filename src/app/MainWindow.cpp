@@ -6,6 +6,7 @@
 
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
+#include "api/PrintExport.h"
 #include "app/Scene.h"
 #include "api/Export.h"
 #include "eval/Poses.h"
@@ -234,6 +235,25 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     planPage_ = new PrintPlanPanel(session_);
     planPage_->hide();
+    // [PLAN-5] Export a group (or all) to 3MF: a folder, then the window's own job (not an MCP call).
+    connect(planPage_, &PrintPlanPanel::exportRequested, this, [this](QString root, QString group) {
+        auto project = session_->revisions().current().project;
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, group.isEmpty() ? "Export every print group of " + root : "Export print group " + group,
+            q(bom::defaultExportDirectory(*project, root.toStdString())));
+        if (dir.isEmpty()) return;
+        QDir().mkpath(dir);
+        auto* w = new QFutureWatcher<script::ToolReply>(this);
+        connect(w, &QFutureWatcher<script::ToolReply>::finished, this, [this, w] {
+            auto r = w->result();
+            w->deleteLater();
+            setBusy(false);
+            if (r.isError) QMessageBox::warning(this, "Export 3MF", q(r.text));
+            else QMessageBox::information(this, "Export 3MF", q(r.text));
+        });
+        setBusy(true);
+        w->setFuture(session_->submitInternal("export_print_plan", QJsonObject{{"root", root}, {"group", group}, {"directory", dir}}));
+    });
 
     // Menus and tool bar.
     auto* file = menuBar()->addMenu("&File");

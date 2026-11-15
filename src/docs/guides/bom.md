@@ -45,12 +45,13 @@ A printed part lies on the bed with one of its faces [BOM-4]. By default, the la
 it for the layer:
 
 ```js
-declare_anchor("parts::Bracket", "base_face", "faces", "<a query that finds the face>", "The face it is printed on");
+declare_query("parts::Bracket", faces("base_face", {feature: "plate", role: "start"}), "The face it is printed on");
 set_print_face("parts::Bracket", "body", "base_face");
 set_print_face("parts::Bracket", "body");   // back to the default
 ```
 
-`print_face_invalid` is reported when the named anchor is not a faces anchor of the Component.
+`print_face_invalid` is reported when the named anchor is not a faces anchor of the Component. The print face is not
+part of the BOM: changing it does not make the BOM out of date.
 
 ## The bill of materials
 A product's BOM is a stored snapshot, because making it builds the whole product [BOM-8]:
@@ -100,3 +101,19 @@ settings), with that tab's own undo. So **read the plan before changing it**. Li
 from the design's history (undo does not touch them) and reach disk only with **save**, together with the design,
 in `<Product>.printplan.json` beside the product's Component. The window's unsaved mark and the question on close
 count plan changes too.
+
+## Export to 3MF
+The **export_print_plan tool** writes a product's print plan for PrusaSlicer [PLAN-5]: one 3MF per group (or just
+`group`), named after the group, in `exports/<Product>` in the project directory unless `directory` says otherwise.
+
+- Each part of the group is one object named by its part id, lying on its print face, in its material's colour; its
+  copies are build items in a grid on the bed (more than fit one bed: the reply says so; PrusaSlicer's Arrange, or
+  split the group).
+- A group's **template** (`set_group` with `template`: a project 3MF saved from PrusaSlicer's window, with the
+  printer, filament and print settings chosen) gives the file those settings.
+- It needs an up-to-date BOM: after design changes, update_bom, then check the plan.
+- Writing files is not an edit: no revision, nothing to save. The window's Print Plan has an Export button per group
+  and Export all.
+- Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the
+  template's settings. Without a template, PrusaSlicer may ask whether the objects are one multi-part object
+  ("positioned at multiple heights"): the answer is **No**.

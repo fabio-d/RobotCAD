@@ -105,7 +105,8 @@ create_component requires {supply_method: "purchased" | "manufactured" (with
 manufacturing_process) | "none"}; a product (will_generate_bom) gets a bill of materials
 and a print plan (get_guide("bom")); these are kept apart from the design's history (undo does
 not change them), the user may edit them in the window at any time (read them before changing
-them), call update_bom after design changes, and they reach disk only with save. Not yet:
+them), call update_bom after design changes, and they reach disk only with save; the
+export_print_plan tool writes a plan's groups as 3MF files for PrusaSlicer. Not yet:
 closed loops, envelopes and snapshots, import, STEP and URDF export; their functions do not
 exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution

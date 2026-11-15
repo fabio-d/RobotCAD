@@ -3,6 +3,7 @@
 // Milestone 1 covers the single-Component parts of the worked examples.
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
@@ -1047,6 +1048,17 @@ private slots:
         };
         double vl = stlVolume(dir.filePath("b_bracket_l_plate.stl")), vr = stlVolume(dir.filePath("b_bracket_r_plate.stl"));
         QVERIFY2(vr > 0 && std::abs(vl - vr) < 0.01 * vl, qPrintable(QString("stl volumes %1 %2").arg(vl).arg(vr)));
+        // [PLAN-5] Exported for printing, the mirror image also lies on a face (its normals come from the geometry,
+        // not from the face orientation a mirroring location leaves inverted).
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "add_group"}, {"name", "All"}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = run(ses, "query", "return JSON.stringify(print_plan(\"Main\").ungrouped.map(u => u.part));");
+        for (auto v : QJsonDocument::fromJson(txt(r).toUtf8()).array()) {
+            auto m = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "move"}, {"part", v.toString()}, {"to", "All"}}}}});
+            QVERIFY2(!m.isError, qPrintable(txt(m)));
+        }
+        r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", dir.filePath("print")}});
+        QVERIFY2(!r.isError && !txt(r).contains("as modelled") && !txt(r).contains("warning"), qPrintable(txt(r)));
     }
 
     void longLevers() {
