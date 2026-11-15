@@ -112,6 +112,10 @@ The **export_print_plan tool** writes a product's print plan for PrusaSlicer [PL
 - A group's **template** (`set_group` with `template`: a project 3MF saved from PrusaSlicer's window, with the
   printer, filament and print settings chosen) gives the file those settings.
 - It needs an up-to-date BOM: after design changes, update_bom, then check the plan.
+- **Exporting again after the user worked on the file in PrusaSlicer** (arranged, rotated, changed settings, saved
+  the project): the file is updated in place [PLAN-7]. Parts are matched by name; a changed part gets its new shape
+  where it lay (its painted supports or seams are lost); added copies and new parts go beside the bed; parts that
+  left the group are removed; the rest of the file is kept. `fresh: true` writes it anew instead.
 - Writing files is not an edit: no revision, nothing to save. The window's Print Plan has an Export button per group
   and Export all.
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the

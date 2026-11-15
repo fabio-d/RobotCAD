@@ -26,8 +26,12 @@ std::string defaultExportDirectory(const Project& project, const std::string& ro
 
 // Exports one group (`group` empty: every group) of a product's print plan into `directory` (empty: the
 // default), "<group>.3mf" each. Refused when there is no snapshot, it is out of date, or the group is unknown.
+// [PLAN-7] A group's file that PrusaSlicer saved is updated in place (unless `fresh`): parts matched by name, a
+// changed part's mesh replaced where it lies (its placement and paint elsewhere kept), copies added beside the bed
+// or taken away, parts that left the group removed, objects that are not ours kept; every other file in it
+// (settings, thumbnail) byte for byte.
 PrintExportResult exportPrintGroups(const Project& project, const RootData& data, const std::string& root,
-                                    const std::string& group, const std::string& directory);
+                                    const std::string& group, const std::string& directory, bool fresh = false);
 
 // --- Exposed for tests ---
 // A part's mesh, ready to print: welded vertices, outward winding, resting on z = 0 and centred in x and y.

@@ -397,7 +397,8 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         std::string dir = args.value("directory").toString().toStdString();
         if (!dir.empty() && QFileInfo(QString::fromStdString(dir)).isRelative() && !cur.project->root.empty())
             dir = QDir(QString::fromStdString(cur.project->root)).filePath(QString::fromStdString(dir)).toStdString();
-        auto r = bom::exportPrintGroups(*cur.project, *d, root, args.value("group").toString().toStdString(), dir);
+        auto r = bom::exportPrintGroups(*cur.project, *d, root, args.value("group").toString().toStdString(), dir,
+                                        args.value("fresh").toBool());
         return {r.text, {}, !r.ok};
     }
     if (tool == "export_mesh") {
@@ -469,7 +470,8 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"export_print_plan", desc("export_print_plan"),
          schema({{"root", "string", "the product", true},
                  {"group", "string", "optional: one print group; default every group", false},
-                 {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>", false}}),
+                 {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>", false},
+                 {"fresh", "boolean", "optional: write each file anew even when PrusaSlicer saved it (its changes there are lost); default false: such a file is updated in place", false}}),
          false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},

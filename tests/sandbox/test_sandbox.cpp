@@ -387,6 +387,101 @@ private slots:
         QVERIFY(ses.monitor().size() > 0);
     }
 
+    // [PLAN-7] A group's file saved from PrusaSlicer (tests/sandbox/data: our export of three blocks and two pins,
+    // arranged in PrusaSlicer, infill 40%) is updated in place: unchanged, it is left alone; a changed part's mesh
+    // is replaced where it lies, a copy taken away, everything else in the file kept byte for byte.
+    void printExportUpdatesInPlace() {
+        QTemporaryDir dir;
+        Session ses(Project::newProject(dir.path().toStdString()), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Block\", \"A block. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Block\", \"body\", \"material\", \"materials::PLA\", \"The block\");\n"
+            "create_sketch(\"p::Block\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Block\", \"base\", rectangle(\"outline\", {width: 20, height: 10, centre: [0, 0]}));\n"
+            "add_feature(\"p::Block\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 40, layer: \"body\"}), {doc: \"The block\"});\n"
+            "create_component(\"p::Pin\", \"A pin. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Pin\", \"body\", \"material\", \"materials::PLA\", \"The pin\");\n"
+            "create_sketch(\"p::Pin\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Pin\", \"base\", rectangle(\"outline\", {width: 8, height: 8, centre: [0, 0]}));\n"
+            "add_feature(\"p::Pin\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 12, layer: \"body\"}), {doc: \"The pin\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (let i = 0; i < 3; ++i) add_instance(\"Main\", \"b\" + i, \"p::Block\", {doc: \"A block\"});\n"
+            "for (let i = 0; i < 2; ++i) add_instance(\"Main\", \"p\" + i, \"p::Pin\", {doc: \"A pin\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Plate 1"}},
+            QJsonObject{{"op", "move"}, {"part", "p::Block.body"}, {"to", "Plate 1"}, {"count", 3}},
+            QJsonObject{{"op", "move"}, {"part", "p::Pin.body"}, {"to", "Plate 1"}, {"count", 2}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QDir().mkpath(dir.filePath("out"));
+        const QString file = dir.filePath("out/Plate 1.3mf");
+        QVERIFY(QFile::copy(QString(ROBOTCAD_SOURCE_DIR) + "/tests/sandbox/data/plate_saved_by_prusaslicer.3mf", file));
+        auto bytes = [](const QString& f) {
+            QFile x(f);
+            x.open(QIODevice::ReadOnly);
+            return x.readAll();
+        };
+        const QByteArray original = bytes(file);
+        auto entry = [](const QString& f, const char* name) {
+            std::string out;
+            bom::readZipEntry(f.toStdString(), name, out);
+            return out;
+        };
+        r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", "out"}});
+        QVERIFY2(!r.isError && txt(r).contains("already up to date"), qPrintable(txt(r)));
+        QCOMPARE(bytes(file), original);   // not even rewritten
+        // The block gets shorter (40 -> 30), one pin fewer.
+        r = ses.call("edit", s("add_feature(\"p::Block\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 30, layer: \"body\"}), {replace: true});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "assign"}, {"part", "p::Pin.body"}, {"group", "Plate 1"}, {"count", 1}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", "out"}});
+        QVERIFY2(!r.isError && txt(r).contains("updated") && txt(r).contains("new shape: p::Block.body") &&
+                     txt(r).contains("p::Pin.body 2 -> 1"),
+                 qPrintable(txt(r)));
+        for (const char* e : {"Metadata/Slic3r_PE.config", "Metadata/thumbnail.png", "_rels/.rels", "[Content_Types].xml"})
+            QVERIFY2(entry(file, e) == entry(QString(ROBOTCAD_SOURCE_DIR) + "/tests/sandbox/data/plate_saved_by_prusaslicer.3mf", e), e);
+        // Where PrusaSlicer arranged them, they stay; the last pin is gone.
+        const QString model = QString::fromStdString(entry(file, "3D/3dmodel.model"));
+        for (const char* t : {"125 105 5", "151 105.000001 5", "99 105 5", "125 137 4"})
+            QVERIFY2(model.contains(QString("transform=\"1 0 0 0 1 0 0 0 1 %1\"").arg(t)), t);
+        QVERIFY(!model.contains("125 73 4"));
+        QVERIFY(!model.contains("<object id=\"5\""));
+        // The blocks' meshes are 30 long now, centred where they were and resting where they rested.
+        auto wrapper = Lib3MF::CWrapper::loadLibrary();
+        auto m = wrapper->CreateModel();
+        m->QueryReader("3mf")->ReadFromFile(file.toStdString());   // still a valid 3MF
+        auto it = m->GetMeshObjects();
+        int blocks = 0;
+        while (it->MoveNext()) {
+            auto o = it->GetCurrentMeshObject();
+            std::vector<Lib3MF::sPosition> vs;
+            o->GetVertices(vs);
+            double lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+            for (auto& v : vs)
+                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], double(v.m_Coordinates[k])), hi[k] = std::max(hi[k], double(v.m_Coordinates[k]));
+            if (std::abs((hi[2] - lo[2]) - 10) > 1e-3) continue;   // the pins: 8 high
+            ++blocks;
+            QVERIFY2(std::abs(std::max(hi[0] - lo[0], hi[1] - lo[1]) - 30) < 1e-3, "block length");
+            QVERIFY(std::abs(lo[2] + 5) < 1e-3);                                    // rests at -5, as PrusaSlicer had it
+            QVERIFY(std::abs(lo[0] + hi[0]) < 1e-3 && std::abs(lo[1] + hi[1]) < 1e-3);   // centred
+        }
+        QCOMPARE(blocks, 3);
+        const QString cfg = QString::fromStdString(entry(file, "Metadata/Slic3r_PE_model.config"));
+        QVERIFY(cfg.contains("p::Block.body") && !cfg.contains("<object id=\"5\""));
+        // fresh: written anew (PrusaSlicer's object file gone).
+        r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", "out"}, {"fresh", true}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY(entry(file, "Metadata/Slic3r_PE_model.config").empty());
+    }
+
     // [BOM-5..8] The bill of materials: identical copies grouped, a copy cut by a containing Component is a
     // variant (named by the modifier, with the @instance id), purchased items counted and not looked into;
     // update_bom reports changes; bom() says when the design changed since.
