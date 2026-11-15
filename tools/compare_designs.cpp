@@ -107,9 +107,12 @@ int main(int argc, char** argv) {
         if (std::string(argv[i]) == "--samples") samples = std::atoi(argv[i + 1]);
     // --b-sequential-cuts: B is built with each cut modifier on its own (PERF-18), A batched: the same project
     // twice shows whether batching changes any result.
-    bool bSequential = false;
-    for (int i = 4; i < argc; ++i)
+    bool bSequential = false, bSequentialSteps = false;
+    for (int i = 4; i < argc; ++i) {
         if (std::string(argv[i]) == "--b-sequential-cuts") bSequential = true;
+        // --b-sequential-steps: B runs its steps one after another (PERF-20), A at once.
+        if (std::string(argv[i]) == "--b-sequential-steps") bSequentialSteps = true;
+    }
     std::vector<Problem> pa, pb;
     Project A = io::loadProject(dirA, pa), B = io::loadProject(dirB, pb);
     if (!A.component(comp) || !B.component(comp)) {
@@ -141,8 +144,10 @@ int main(int argc, char** argv) {
     std::set<std::string> axisDiffs, onlyA, onlyB;
     for (auto& [label, target] : targets) {
         if (bSequential) { geom::setBatchCuts(true); geom::clearBuildCache(); }
+        if (bSequentialSteps) { geom::setParallelSteps(true); geom::clearBuildCache(); }
         Snapshot a = take(A, comp, target);
         if (bSequential) { geom::setBatchCuts(false); geom::clearBuildCache(); }
+        if (bSequentialSteps) { geom::setParallelSteps(false); geom::clearBuildCache(); }
         Snapshot b = take(B, comp, target);
         std::printf("== %s\n", label.c_str());
         if (!a.ok || !b.ok) {

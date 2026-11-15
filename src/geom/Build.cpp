@@ -477,6 +477,16 @@ bool parallelBooleans() {
     }();
     return on;
 }
+// [PERF-20] Evaluating anchors, expressions and conditions changes caches of the system (graph nodes) and
+// of an anchor evaluator: steps that run at once take turns for it. Recursive: evaluations nest.
+std::recursive_mutex& evalMutex() {
+    static std::recursive_mutex m;
+    return m;
+}
+bool holdsLocked(const std::string& requires_, const Component& comp, const eval::ParamValues& params) {
+    std::lock_guard<std::recursive_mutex> lock(evalMutex());
+    return eval::requiresHolds(requires_, comp, params);
+}
 // Arguments, tools, fuzzy value and parallel mode, set before the one Build() (the constructors
 // that take shapes build at once, and a later Build() computed everything a second time).
 void setUpBoolean(BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& argument, const TopoDS_Shape& tool) {
@@ -513,6 +523,7 @@ std::string bodyKey(const Body& b) { return b.instance.empty() ? b.name : b.inst
 // (instance path, layer name) of the bodies it denotes.
 std::optional<std::pair<std::string, std::string>> resolveLayer(const eval::ComponentSystem& cs, const std::string& path,
                                                                 std::string& why) {
+    std::lock_guard<std::recursive_mutex> lock(evalMutex());
     const Component& comp = cs.component();
     if (comp.layer(path)) return std::make_pair(std::string(), path);
     auto dot = path.find('.');
@@ -835,7 +846,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
     const std::string& qn = comp.qualifiedName;
     for (auto& m : comp.modifiers) {
         if (only && m.name != *only) continue;
-        if (!eval::requiresHolds(m.requires_, comp, cs.params())) continue;
+        if (!holdsLocked(m.requires_, comp, cs.params())) continue;
         std::string what = "modifier `" + m.name + "` (" + m.op + " of `" + m.operand + "`)";
         auto problem = [&](const std::string& code, const std::string& msg, const std::string& hint,
                            Severity sev = Severity::Error, bool design = true) {
@@ -1040,6 +1051,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
             std::set<std::pair<std::string, std::string>> renumber;   // (instance, layer) of the results
             for (auto& b : produced) {
                 renumber.insert({b.instance, b.layer});
+                b.seq = res.nextSeq++;
                 res.bodies.push_back(std::move(b));
             }
             // Bodies are numbered per layer, not per target: two bodies of one layer that each stay one
@@ -1065,6 +1077,27 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
 // precise per-modifier answer matters (a modifier that misses, nothing left, a sliver, an invalid solid, a
 // kernel failure, an operand or target that does not resolve) it returns false and changes nothing, and the
 // caller applies them one by one, which reports that answer. ROBOTCAD_BATCH_CUTS=0 turns it off.
+// [PERF-20] Independent steps at once (ROBOTCAD_PARALLEL_STEPS=0: one after another; geom::setParallelSteps).
+std::atomic<int>& parallelStepsSetting() {   // -1: from the environment
+    static std::atomic<int> v{-1};
+    return v;
+}
+bool parallelStepsOn() {
+    const int v = parallelStepsSetting().load();
+    if (v >= 0) return v == 1;
+    static const bool env = [] {
+        const char* e = std::getenv("ROBOTCAD_PARALLEL_STEPS");
+        return !(e && std::string(e) == "0");
+    }();
+    return env;
+}
+// Steps running at once: each boolean is itself parallel (OCCT), so a few, not one per core.
+int stepThreads() {
+    int n = std::max(1, int(std::thread::hardware_concurrency()) / 2);
+    if (const char* e = std::getenv("ROBOTCAD_THREADS")) n = std::max(1, std::atoi(e));
+    return std::min(n, 4);
+}
+
 std::atomic<int>& batchCutsSetting() {   // -1: from the environment
     static std::atomic<int> v{-1};
     return v;
@@ -1221,6 +1254,7 @@ bool applyCutRun(eval::ComponentSystem& cs, BuildResult& res, const std::vector<
     std::set<std::pair<std::string, std::string>> renumber;
     for (auto& b : produced) {
         renumber.insert({b.instance, b.layer});
+        b.seq = res.nextSeq++;
         res.bodies.push_back(std::move(b));
     }
     for (auto& [inst, lay] : renumber) {
@@ -1233,6 +1267,7 @@ bool applyCutRun(eval::ComponentSystem& cs, BuildResult& res, const std::vector<
 }
 
 void setBatchCuts(bool on) { batchCutsSetting().store(on ? 1 : 0); }
+void setParallelSteps(bool on) { parallelStepsSetting().store(on ? 1 : 0); }
 
 std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built) {
     std::vector<Problem> out;
@@ -1821,17 +1856,6 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     eval::AnchorEvaluator anchors(cs);
     auto geometry = cs.sketchGeometry();
     auto fail = [&](Problem p) { res.problems.push_back(std::move(p)); };
-    auto designProblem = [&](const std::string& code, const std::string& msg, const std::string& hint,
-                             const std::string& guide, std::vector<std::string> members) {
-        Problem p;
-        p.code = code;
-        p.component = qn;
-        p.message = msg;
-        p.hint = hint;
-        p.guide = guide;
-        p.members = std::move(members);
-        fail(p);
-    };
 
     // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
     // different instances never fuse unless a layer of this Component merges them.
@@ -1939,8 +1963,80 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     // own features then fuse with the merged bodies, and modifiers cut them.
     const auto mergeStart = std::chrono::steady_clock::now();
     applyMerges(project, cs, res);
+    for (size_t i = 0; i < res.bodies.size(); ++i) res.bodies[i].seq = i;   // [PERF-20] before the steps
     buildTimer.merges = std::chrono::duration<double>(std::chrono::steady_clock::now() - mergeStart).count();
 
+    // [BLD-1] Features and modifiers, in their declared order (step).
+    std::vector<StepRef> steps;
+    for (auto& f : comp.features) steps.push_back({f.step, &f, nullptr});
+    for (auto& m : comp.modifiers) steps.push_back({m.step, nullptr, &m});
+    std::stable_sort(steps.begin(), steps.end(), [](const StepRef& a, const StepRef& b) { return a.step < b.step; });
+    // [BLD-C8] Restore the latest cached step node and run only the steps after it. Only builds
+    // without meshes (an edit's validation); a node is stored only while the state has no errors.
+    auto hasError = [&] {
+        return std::any_of(res.problems.begin(), res.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; });
+    };
+    const bool useNodes = !opt.tessellate && stepNodesOn() && !noStepNodes() && !hasError();
+    std::vector<std::optional<BuildKey>> nodeKeys(steps.size());
+    std::set<const void*> storedShapes;
+    size_t firstStep = 0;
+    bool restored = false;
+    if (useNodes) {
+        std::optional<BuildKey> k = nodeZeroKey(project, cs, opt, memo);
+        for (size_t i = 0; i < steps.size(); ++i) {
+            if (k) k = stepNodeKey(*k, project, cs, anchors, geometry, steps[i]);
+            nodeKeys[i] = k;
+        }
+        for (size_t i = steps.size(); i-- > 0;)
+            if (nodeKeys[i])
+                if (auto snap = nodeLookup(*nodeKeys[i])) {
+                    res = std::move(*snap);
+                    for (auto& b : res.bodies) storedShapes.insert(b.shape.get());
+                    firstStep = i + 1;
+                    restored = true;
+                    break;
+                }
+    }
+    auto storeNode = [&](size_t i) {
+        if (useNodes && nodeKeys[i] && !hasError()) nodeStore(*nodeKeys[i], res, storedShapes, cs);
+    };
+    // [PERF-20] The steps run on a state given to them: this build's, or (independent steps at once) a part
+    // of it holding the layers a step reads and writes. Evaluating anchors and expressions changes caches
+    // of the system and the evaluator: one thread at a time.
+    auto& anchorsOuter = anchors;
+    auto runSteps = [&](BuildResult& res, size_t from, size_t to) {
+    auto fail = [&](Problem p) { res.problems.push_back(std::move(p)); };
+    auto designProblem = [&](const std::string& code, const std::string& msg, const std::string& hint,
+                             const std::string& guide, std::vector<std::string> members) {
+        Problem p;
+        p.code = code;
+        p.component = qn;
+        p.message = msg;
+        p.hint = hint;
+        p.guide = guide;
+        p.members = std::move(members);
+        fail(p);
+    };
+    struct LockedAnchors {
+        eval::AnchorEvaluator& a;
+        eval::Placement evaluate(const std::string& d, const std::string& what) {
+            std::lock_guard<std::recursive_mutex> lock(evalMutex());
+            return a.evaluate(d, what);
+        }
+        eval::Placement sketchPlane(const std::string& sk) {
+            std::lock_guard<std::recursive_mutex> lock(evalMutex());
+            return a.sketchPlane(sk);
+        }
+    } anchors{anchorsOuter};
+    auto scalarLocked = [&](auto&&... args) {
+        std::lock_guard<std::recursive_mutex> lock(evalMutex());
+        return cs.evaluateScalar(std::forward<decltype(args)>(args)...);
+    };
+    static const std::vector<eval::EntityGeometry> noGeometry;
+    auto sketchGeom = [&](const std::string& name) -> const std::vector<eval::EntityGeometry>& {
+        auto it = geometry.find(name);
+        return it == geometry.end() ? noGeometry : it->second;
+    };
     // This Component's own bodies of a layer (merged child bodies included).
     auto layerBodies = [&](const std::string& layerName) {
         std::vector<size_t> idx;
@@ -1977,6 +2073,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             else if (b.construction) b.colour = "#80A0FF";
             b.features = features;
             setShape(b, solid, shape.labels ? restrictLabels(*shape.labels, solid) : nullptr);
+            b.seq = res.nextSeq++;
             res.bodies.push_back(std::move(b));
         }
     };
@@ -2096,7 +2193,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             }
         }
         const bool isFillet = f.type == "fillet";
-        double size = cs.evaluateScalar(isFillet ? f.radius : f.distance, expr::kLength, fname + (isFillet ? " radius" : " distance"));
+        double size = scalarLocked(isFillet ? f.radius : f.distance, expr::kLength, fname + (isFillet ? " radius" : " distance"));
         if (!(size >= kMinFeatureSize)) {
             designProblem("size_too_small", fname + ": the " + (isFillet ? "radius" : "distance") + " is " + expr::formatNumber(size) +
                                                 " mm; the minimum is " + expr::formatNumber(kMinFeatureSize) + " mm",
@@ -2195,7 +2292,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         BRepBuilderAPI_MakeWire mw;
         if (l->entities.size() == 1) {
             const eval::EntityGeometry* g = nullptr;
-            for (auto& e : geometry[sketchName])
+            for (auto& e : sketchGeom(sketchName))
                 if (e.name == l->entities[0]) g = &e;
             if (g && g->kind == EntityKind::Rectangle) {
                 auto& v = g->v;
@@ -2220,7 +2317,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
         for (size_t i = 0; i < l->entities.size(); ++i) {
             const eval::EntityGeometry* g = nullptr;
-            for (auto& e : geometry[sketchName])
+            for (auto& e : sketchGeom(sketchName))
                 if (e.name == l->entities[i]) g = &e;
             bool ok;
             std::string err;
@@ -2283,7 +2380,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 designProblem("unknown_sketch", where + " uses sketch " + q(sec.sketch) + ", which does not exist", {}, "sketches", {f.name});
                 return;
             }
-            auto loops = eval::findLoops(geometry[sec.sketch]);
+            auto loops = eval::findLoops(sketchGeom(sec.sketch));
             const eval::Loop* loop = nullptr;
             if (sec.profile.empty()) {
                 if (loops.loops.size() != 1) {
@@ -2409,7 +2506,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             }
             hinge = gp_Pln(P(pl.origin), D(pl.z));
         }
-        const double angle = cs.evaluateScalar(f.angle, expr::kAngle, fname + " angle");
+        const double angle = scalarLocked(f.angle, expr::kAngle, fname + " angle");
         if (!(std::fabs(angle) >= 1e-4) || std::fabs(angle) >= std::numbers::pi / 2 - 1e-4) {
             designProblem("angle_invalid", fname + ": the angle must be between 0 and 90deg (either sign), not " +
                                                expr::formatNumber(angle * 180 / std::numbers::pi) + "deg",
@@ -2471,43 +2568,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         replaceLayer(f.layer, layerIdx, LabelledShape{result, labels}, layerFeatureNames);
     };
 
-    // [BLD-1] Features and modifiers, in their declared order (step).
-    std::vector<StepRef> steps;
-    for (auto& f : comp.features) steps.push_back({f.step, &f, nullptr});
-    for (auto& m : comp.modifiers) steps.push_back({m.step, nullptr, &m});
-    std::stable_sort(steps.begin(), steps.end(), [](const StepRef& a, const StepRef& b) { return a.step < b.step; });
-    // [BLD-C8] Restore the latest cached step node and run only the steps after it. Only builds
-    // without meshes (an edit's validation); a node is stored only while the state has no errors.
-    auto hasError = [&] {
-        return std::any_of(res.problems.begin(), res.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; });
-    };
-    const bool useNodes = !opt.tessellate && stepNodesOn() && !noStepNodes() && !hasError();
-    std::vector<std::optional<BuildKey>> nodeKeys(steps.size());
-    std::set<const void*> storedShapes;
-    size_t firstStep = 0;
-    bool restored = false;
-    if (useNodes) {
-        std::optional<BuildKey> k = nodeZeroKey(project, cs, opt, memo);
-        for (size_t i = 0; i < steps.size(); ++i) {
-            if (k) k = stepNodeKey(*k, project, cs, anchors, geometry, steps[i]);
-            nodeKeys[i] = k;
-        }
-        for (size_t i = steps.size(); i-- > 0;)
-            if (nodeKeys[i])
-                if (auto snap = nodeLookup(*nodeKeys[i])) {
-                    res = std::move(*snap);
-                    for (auto& b : res.bodies) storedShapes.insert(b.shape.get());
-                    firstStep = i + 1;
-                    restored = true;
-                    break;
-                }
-    }
-    auto storeNode = [&](size_t i) {
-        if (useNodes && nodeKeys[i] && !hasError()) nodeStore(*nodeKeys[i], res, storedShapes, cs);
-    };
-    for (size_t si = firstStep; si < steps.size(); ++si) {
-        if (si > firstStep) storeNode(si - 1);   // the state after the previous step
+    for (size_t si = from; si < to; ++si) {
+        if (si > from) storeNode(si - 1);   // the state after the previous step
         const StepRef& st = steps[si];
+        res.nextSeq = uint64_t(si + 1) << 32;   // [PERF-20] bodies made by this step
         // ROBOTCAD_PROFILE: steps that take long are named.
         struct StepTimer {
             const StepRef& st;
@@ -2525,10 +2589,10 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             // [PERF-18] Consecutive cuts of the same single target: one boolean (nodes only after the run).
             std::vector<const Modifier*> run;
             if (batchCutsOn())
-                for (size_t sj = si; sj < steps.size() && steps[sj].modifier; ++sj) {
+                for (size_t sj = si; sj < to && steps[sj].modifier; ++sj) {
                     const Modifier& m = *steps[sj].modifier;
                     if (m.op != "cut" || m.targets.size() != 1 || m.targets != st.modifier->targets ||
-                        m.operand == m.targets.front() || !eval::requiresHolds(m.requires_, comp, cs.params()))
+                        m.operand == m.targets.front() || !holdsLocked(m.requires_, comp, cs.params()))
                         break;
                     // A through operand is sized from the target's box as the cuts before it left it: it starts a run.
                     if (!run.empty()) {
@@ -2550,7 +2614,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
         const Feature& f = *st.feature;
         try {
-            if (!eval::requiresHolds(f.requires_, comp, cs.params())) continue;
+            if (!holdsLocked(f.requires_, comp, cs.params())) continue;
             const std::string fname = "feature " + q(f.name) + " of " + q(qn);
             if (f.type == "fillet" || f.type == "chamfer" || f.type == "bevel") {
                 if (!comp.layer(f.layer)) {
@@ -2591,7 +2655,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                               "sketches", {f.name});
                 continue;
             }
-            auto loops = eval::findLoops(geometry[f.sketch]);
+            auto loops = eval::findLoops(sketchGeom(f.sketch));
             // Profile selection [SK-5].
             std::vector<const eval::Loop*> selected;
             if (f.profile.empty()) {
@@ -2639,7 +2703,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     }
                 } else {
                     const eval::EntityGeometry* g = nullptr;
-                    for (auto& e : geometry[f.sketch])
+                    for (auto& e : sketchGeom(f.sketch))
                         if (e.name == f.axis) g = &e;
                     if (g && g->kind == EntityKind::Line) {
                         a0 = plane.toWorld(g->v[0], g->v[1]);
@@ -2669,7 +2733,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     continue;
                 }
                 revolveAxis = gp_Ax1(P(a0), D((a1 - a0).normalized()));
-                if (!f.angle.empty()) revolveAngle = cs.evaluateScalar(f.angle, expr::kAngle, fname + " angle");
+                if (!f.angle.empty()) revolveAngle = scalarLocked(f.angle, expr::kAngle, fname + " angle");
                 if (!(revolveAngle > 1e-6) || revolveAngle > 2 * std::numbers::pi + 1e-9) {
                     designProblem("angle_invalid", fname + ": the angle must be above 0 and at most 360deg", {},
                                   "sketches", {f.name});
@@ -2680,11 +2744,11 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 designProblem("distance_needed", fname + " needs a distance", {}, "sketches", {f.name});
                 continue;
             }
-            distance = cs.evaluateScalar(f.distance, expr::kLength, fname + " distance");
+            distance = scalarLocked(f.distance, expr::kLength, fname + " distance");
             }
             double taper = 0;
             if (!f.taper.empty() && f.type == "extrude") {
-                taper = cs.evaluateScalar(f.taper, expr::kAngle, fname + " taper");
+                taper = scalarLocked(f.taper, expr::kAngle, fname + " taper");
                 if (std::fabs(taper) < 1e-9) taper = 0;
                 if (through || std::fabs(taper) >= std::numbers::pi / 2 - 1e-4) {
                     designProblem("taper_invalid", fname + (through ? ": a through extrude takes no taper"
@@ -2817,7 +2881,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     continue;
                 }
                 eval::Placement pathPlane = anchors.sketchPlane(f.pathSketch);
-                auto pathGeometry = geometry[f.pathSketch];
+                auto pathGeometry = sketchGeom(f.pathSketch);
                 std::vector<const eval::EntityGeometry*> curves;
                 for (auto& n : f.path) {
                     const eval::EntityGeometry* g = nullptr;
@@ -3092,6 +3156,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 b.through->sideLabels = throughSides;
                 b.through->startLabel = startLabel;
                 b.through->endLabel = endLabel;
+                b.seq = res.nextSeq++;
                 res.bodies.push_back(std::move(b));
                 continue;
             }
@@ -3108,6 +3173,214 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         } catch (const Standard_Failure& e) {
             fail(kernelProblem(qn, "feature " + q(f.name), e.GetMessageString() ? e.GetMessageString() : "kernel exception",
                                false, {f.name}));
+        }
+    }
+    };
+    // [PERF-20] Independent steps at once. A task is one step, or consecutive cuts of one target (the run of
+    // PERF-18 forms inside it as it would in order). It runs on its own state: the bodies of the layers it reads
+    // and writes, as the steps before it in the build order left them. It waits for the last earlier writer
+    // of each; a task with a feature (a fillet may touch up its input's edges) also for the earlier readers
+    // of what it replaces, so no shape is read while another step builds from it. Bodies keep the number of the step that made them, so the merged list is in
+    // the order of one step after another; problems and step queries are taken in step order. A step whose
+    // layers do not resolve waits for everything before it, and everything after waits for it.
+    // Builds that store step nodes (an edit's validation) keep one step after another.
+    if (useNodes || !parallelStepsOn() || steps.size() - firstStep < 2 || stepThreads() < 2) {
+        runSteps(res, firstStep, steps.size());
+    } else {
+        using LayerKey = std::pair<std::string, std::string>;
+        struct Task {
+            size_t from, to;
+            std::set<LayerKey> touches, writes;   // touches: read or written
+            bool all = false;
+            std::set<int> deps;
+            std::map<LayerKey, int> source;   // where each touched layer comes from: a task, or -1 (before the steps)
+            int barrier = -1;
+        };
+        auto mayBeThrough = [&](const LayerKey& k) {
+            for (auto& b : res.bodies)
+                if (b.through && bodyIn(b, k)) return true;
+            if (!k.first.empty()) return false;
+            for (auto& f : comp.features)
+                if (f.layer == k.second && f.extent == "through") return true;
+            return false;
+        };
+        std::vector<Task> tasks;
+        for (size_t si = firstStep; si < steps.size();) {
+            size_t sj = si + 1;
+            const Modifier* m0 = steps[si].modifier;
+            if (m0 && m0->op == "cut" && m0->targets.size() == 1)
+                while (sj < steps.size() && steps[sj].modifier && steps[sj].modifier->op == "cut" &&
+                       steps[sj].modifier->targets == m0->targets)
+                    ++sj;
+            Task t{si, sj};
+            for (size_t k = si; k < sj && !t.all; ++k) {
+                if (const Feature* f = steps[k].feature) {
+                    t.touches.insert({"", f->layer});
+                    t.writes.insert({"", f->layer});
+                    continue;
+                }
+                const Modifier& m = *steps[k].modifier;
+                std::string why;
+                auto op = resolveLayer(cs, m.operand, why);
+                if (!op) { t.all = true; break; }
+                t.touches.insert(*op);
+                if (mayBeThrough(*op)) t.writes.insert(*op);   // sized in place for its target
+                for (auto& tp : m.targets) {
+                    auto w = resolveLayer(cs, tp, why);
+                    if (!w) { t.all = true; break; }
+                    t.touches.insert(*w);
+                    t.writes.insert(*w);
+                }
+            }
+            tasks.push_back(std::move(t));
+            si = sj;
+        }
+        {   // the graph
+            std::map<LayerKey, int> lastWriter;
+            std::map<LayerKey, std::vector<int>> readers;
+            int lastBarrier = -1;
+            for (int j = 0; j < int(tasks.size()); ++j) {
+                Task& t = tasks[size_t(j)];
+                t.barrier = lastBarrier;
+                if (lastBarrier >= 0) t.deps.insert(lastBarrier);
+                if (t.all) {
+                    for (int i = 0; i < j; ++i) t.deps.insert(i);
+                    lastBarrier = j;
+                    lastWriter.clear();
+                    readers.clear();
+                    continue;
+                }
+                for (auto& k : t.touches) {
+                    auto it = lastWriter.find(k);
+                    const int w = it == lastWriter.end() ? -1 : it->second;
+                    if (w >= 0) t.deps.insert(w);
+                    t.source[k] = std::max(w, lastBarrier);
+                }
+                // Modifiers never change their inputs (non-destructive booleans; a through operand is sized
+                // into a new shape): a task of modifiers alone need not wait for the readers of what it replaces.
+                bool featureIn = false;
+                for (size_t k = t.from; k < t.to; ++k) featureIn |= steps[k].feature != nullptr;
+                if (featureIn)
+                    for (auto& k : t.writes)
+                        for (int r : readers[k]) t.deps.insert(r);
+                for (auto& k : t.touches)
+                    if (!t.writes.count(k)) readers[k].push_back(j);
+                for (auto& k : t.writes) {
+                    lastWriter[k] = j;
+                    readers[k].clear();
+                }
+            }
+        }
+        // The state before the steps, by layer; each task's state after it, by layer.
+        auto byLayer = [](std::vector<Body>&& bodies) {
+            std::map<LayerKey, std::vector<Body>> m;
+            for (auto& b : bodies) m[{b.instance, b.layer}].push_back(std::move(b));
+            return m;
+        };
+        const std::map<LayerKey, std::vector<Body>> initial = byLayer(std::move(res.bodies));
+        res.bodies.clear();
+        const size_t n = tasks.size();
+        std::vector<std::map<LayerKey, std::vector<Body>>> out(n);
+        std::vector<BuildResult> partial(n);
+        std::vector<std::exception_ptr> failed(n);
+        // A task's written layers, as it left them (all of them for a task that waits for everything).
+        auto writtenBy = [&](size_t i) {
+            std::vector<LayerKey> keys;
+            if (tasks[i].all)
+                for (auto& [k, v] : out[i]) keys.push_back(k);
+            else
+                keys.assign(tasks[i].writes.begin(), tasks[i].writes.end());
+            return keys;
+        };
+        // The whole state after tasks [0, upto).
+        auto stateAfter = [&](size_t upto) {
+            std::map<LayerKey, const std::vector<Body>*> st;
+            for (auto& [k, v] : initial) st[k] = &v;
+            static const std::vector<Body> none;
+            for (size_t i = 0; i < upto; ++i)
+                for (auto& k : writtenBy(i)) {
+                    auto it = out[i].find(k);
+                    st[k] = it == out[i].end() ? &none : &it->second;
+                }
+            return st;
+        };
+        auto runTask = [&](size_t j) {
+            const Task& t = tasks[j];
+            BuildResult local;
+            if (t.all) {
+                for (auto& [k, v] : stateAfter(j)) local.bodies.insert(local.bodies.end(), v->begin(), v->end());
+            } else {
+                for (auto& [k, src] : t.source) {
+                    const std::map<LayerKey, std::vector<Body>>& from = src < 0 ? initial : out[size_t(src)];
+                    if (auto it = from.find(k); it != from.end()) local.bodies.insert(local.bodies.end(), it->second.begin(), it->second.end());
+                }
+            }
+            std::stable_sort(local.bodies.begin(), local.bodies.end(), [](const Body& a, const Body& b) { return a.seq < b.seq; });
+            runSteps(local, t.from, t.to);
+            out[j] = byLayer(std::move(local.bodies));
+            partial[j].problems = std::move(local.problems);
+            partial[j].stepQueries = std::move(local.stepQueries);
+        };
+        {   // the workers: a task starts when the tasks it waits for are done, the earliest first
+            std::mutex m;
+            std::condition_variable cv;
+            std::vector<int> waiting(n);
+            std::vector<std::vector<size_t>> dependents(n);
+            for (size_t j = 0; j < n; ++j) {
+                waiting[j] = int(tasks[j].deps.size());
+                for (int d : tasks[j].deps) dependents[size_t(d)].push_back(j);
+            }
+            std::set<size_t> ready;
+            for (size_t j = 0; j < n; ++j)
+                if (waiting[j] == 0) ready.insert(j);
+            size_t finished = 0;
+            bool stop = false;
+            auto worker = [&] {
+                std::unique_lock<std::mutex> lock(m);
+                while (true) {
+                    cv.wait(lock, [&] { return stop || finished == n || !ready.empty(); });
+                    if (stop || finished == n) return;
+                    const size_t j = *ready.begin();
+                    ready.erase(ready.begin());
+                    lock.unlock();
+                    try {
+                        runTask(j);
+                    } catch (...) {
+                        failed[j] = std::current_exception();
+                    }
+                    lock.lock();
+                    ++finished;
+                    if (failed[j]) stop = true;
+                    for (size_t d : dependents[j])
+                        if (--waiting[d] == 0) ready.insert(d);
+                    cv.notify_all();
+                }
+            };
+            std::vector<std::thread> pool;
+            const int threads = std::min<int>(stepThreads(), int(n));
+            for (int i = 0; i < threads; ++i) pool.emplace_back(worker);
+            for (auto& th : pool) th.join();
+        }
+        for (size_t j = 0; j < n; ++j)
+            if (failed[j]) std::rethrow_exception(failed[j]);
+        for (auto& [k, v] : stateAfter(n)) res.bodies.insert(res.bodies.end(), v->begin(), v->end());
+        std::stable_sort(res.bodies.begin(), res.bodies.end(), [](const Body& a, const Body& b) { return a.seq < b.seq; });
+        for (auto& p : partial) {
+            res.problems.insert(res.problems.end(), p.problems.begin(), p.problems.end());
+            for (auto& [name, q2] : p.stepQueries) res.stepQueries[name] = q2;
+        }
+        if (verifyMode()) {   // one step after another must give exactly the same
+            BuildResult seq;
+            for (auto& [k, v] : initial) seq.bodies.insert(seq.bodies.end(), v.begin(), v.end());
+            std::stable_sort(seq.bodies.begin(), seq.bodies.end(), [](const Body& a, const Body& b) { return a.seq < b.seq; });
+            seq.problems = res.problems;
+            seq.problems.resize(res.problems.size() - [&] { size_t c = 0; for (auto& p : partial) c += p.problems.size(); return c; }());
+            runSteps(seq, firstStep, steps.size());
+            const std::string a = fingerprint(res), b = fingerprint(seq);
+            if (a != b) {
+                std::fprintf(stderr, "parallel steps mismatch for %s\n--- at once\n%s--- one after another\n%s", qn.c_str(), a.c_str(), b.c_str());
+                std::abort();
+            }
         }
     }
     if (steps.size() > firstStep) storeNode(steps.size() - 1);

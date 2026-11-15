@@ -60,6 +60,7 @@ struct Body {
     double meshTolerance = 0;                // [MESH-1] mm, from its layer or Component; 0 = the default
     std::shared_ptr<TopoDS_Shape> shape;
     FaceLabelsPtr labels;                    // provenance of every face of `shape` [LBL-*]
+    uint64_t seq = 0;                        // [PERF-20] when it was put in the build's list: (step + 1) << 32 | n
 };
 
 // [QRY-11] A query used by a fillet or chamfer, as found at that feature's step
@@ -74,6 +75,7 @@ struct BuildResult {
     std::vector<Body> bodies;
     std::vector<Problem> problems;           // errors reject an edit
     std::map<std::string, StepQuery> stepQueries;   // by query name, the Component's own features only
+    uint64_t nextSeq = 0;                    // [PERF-20] the next Body::seq while the steps run
 };
 
 // [MESH-1] The default mesh tolerance: right for small parts (a few cm to a few dm) only.
@@ -118,6 +120,8 @@ void clearBuildCache();
 // [PERF-18] Consecutive cuts of one target as one boolean (default on; ROBOTCAD_BATCH_CUTS=0). For comparisons
 // and tests; the build cache does not know the setting, so clear it when switching.
 void setBatchCuts(bool on);
+// [PERF-20] Independent steps of a build at once (default; ROBOTCAD_PARALLEL_STEPS=0 turns it off).
+void setParallelSteps(bool on);
 
 // [LAY-5] Keep-out volumes must stay empty: material parts from outside the instance
 // that declares a keep-out must not enter it.
