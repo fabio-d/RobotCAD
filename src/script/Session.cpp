@@ -104,6 +104,31 @@ QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& a
     return QtConcurrent::run(&pool_, [this, tool, args, source, requestKey] { return call(tool, args, source, requestKey); });
 }
 
+QFuture<ToolReply> Session::submitInternal(const std::string& tool, const QJsonObject& args) {
+    return QtConcurrent::run(&pool_, [this, tool, args] { return callInternal(tool, args); });
+}
+
+ToolReply Session::callInternal(const std::string& tool, const QJsonObject& args) {
+    MonitorEntry entry;   // not recorded: the window's own job
+    entry.tool = tool;
+    entry.source = "ui";
+    entry.revisionBefore = revisions_.current().id;
+    ToolReply reply;
+    const bool savedBefore = !unsaved();
+    try {
+        reply = dispatch(tool, args, entry);
+    } catch (const Rejection& r) {
+        reply.text = r.problem.text();
+        reply.isError = true;
+    } catch (const std::exception& e) {
+        reply.text = std::string("internal error: ") + e.what();
+        reply.isError = true;
+    }
+    if (entry.revisionId) emit revisionChanged(entry.revisionId);
+    if (savedBefore != !unsaved()) emit savedChanged();
+    return reply;
+}
+
 void Session::noteCancelled(const std::string& requestKey) {
     if (requestKey.empty()) return;
     std::lock_guard lock(cancelMutex_);

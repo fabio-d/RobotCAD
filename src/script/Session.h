@@ -59,6 +59,10 @@ public:
     // `requestKey` identifies the MCP request so that a later cancellation can find it.
     QFuture<ToolReply> submit(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp",
                               const std::string& requestKey = {});
+    // [UI-J1] A job of the window (File > Save, Update of a bill of materials): on the same worker thread,
+    // after any running call, but not an MCP call: no monitor entry, no call id, never refused.
+    QFuture<ToolReply> submitInternal(const std::string& tool, const QJsonObject& args);
+    ToolReply callInternal(const std::string& tool, const QJsonObject& args);
     // Same, synchronously (for tests and tools that run on the session thread already).
     ToolReply call(const std::string& tool, const QJsonObject& args, const std::string& source = "mcp",
                    const std::string& requestKey = {});

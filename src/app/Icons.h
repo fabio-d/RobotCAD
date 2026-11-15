@@ -14,11 +14,14 @@ QIcon kind(const std::string& kind);
 // Elements: a Component (a template one, with parameters, carries a tag), a material (its colour).
 QIcon component(bool isTemplate);
 // [BOM-1] With how it is obtained (bottom left: a cart for purchased, the process for manufactured, a red
-// mark when undeclared, nothing for none) and a star for a product (top right).
+// mark when undeclared, nothing for none) and a factory for a product (top right).
 QIcon component(bool isTemplate, const std::string& supply, const std::string& process, bool product);
 QIcon material(const QColor& colour);
 // An instance of a Component; a mirrored one carries the mirror mark.
 QIcon instance(bool isTemplate, bool mirrored);
 QIcon unknownFile();
+// [UI-V9] Tool bar actions: save, select, measure, screenshot, back, home, xray, ortho, fit, and the standard
+// views "view:iso", "view:front", "view:back", "view:left", "view:right", "view:top", "view:bottom".
+QIcon tool(const std::string& name);
 
 } // namespace rc::app::icons

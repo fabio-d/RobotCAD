@@ -220,7 +220,7 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
             if (reply.isError) QMessageBox::warning(this, "Print Plan", q(reply.text));
             refresh();
         });
-        w->setFuture(session_->submit("update_bom", QJsonObject{{"root", q(r)}}, "ui"));
+        w->setFuture(session_->submitInternal("update_bom", QJsonObject{{"root", q(r)}}));
     });
     connect(session_, &script::Session::bomChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
     connect(session_, &script::Session::revisionChanged, this, [this] { refresh(); }, Qt::QueuedConnection);

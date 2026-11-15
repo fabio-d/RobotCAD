@@ -18,6 +18,7 @@
 #include <QQuaternion>
 #include <QVector3D>
 #include <memory>
+#include <optional>
 #include <map>
 #include <set>
 
@@ -94,6 +95,7 @@ public:
     // Frames an item and everything under it ("instance:a", "layer:x", "anchor:p"); false when it
     // has nothing drawn. "" frames everything.
     bool fitTo(const std::string& id);
+    float fitDistance(const QVector3D& lo, const QVector3D& hi) const;   // the box fills the view, with a margin
     bool hasDrawn(const std::string& id) const;   // something in the scene is that item or under it
     void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
     QString viewName() const { return viewName_; }   // "" after orbiting
@@ -243,6 +245,7 @@ private:
 
     Mode mode_ = Mode::Select;
     std::string context_, selected_;
+    std::optional<std::pair<QVector3D, QVector3D>> fitted_;   // the box last framed, until the camera moves
     QVector3D refAxes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     QString refName_, refAxisNames_[3] = {"dX", "dY", "dZ"};
     std::string refId_;                   // the scene id of the reference item, "" = world

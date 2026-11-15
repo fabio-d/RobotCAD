@@ -190,6 +190,27 @@ void View3D::setHighlighted(const std::set<std::string>& ids) {
     update();
 }
 
+namespace {
+const float kHalfFov = 17.5f;   // degrees: half the vertical field of view (perspective); ortho shows the same height
+} // namespace
+
+// The distance at which a box (its corners, around `target_`) fits the view as the camera looks now,
+// horizontally and vertically, with a margin. Perspective: each corner nearer the camera needs more room.
+float View3D::fitDistance(const QVector3D& lo, const QVector3D& hi) const {
+    const float aspect = height() > 0 && width() > 0 ? float(width()) / float(height()) : 1.0f;
+    const float tv = std::tan(qDegreesToRadians(kHalfFov)), th = tv * aspect;
+    const QVector3D R = cameraRight(), U = cameraUp(), B = cameraBack();
+    float d = 0;
+    for (int i = 0; i < 8; ++i) {
+        const QVector3D c(i & 1 ? hi.x() : lo.x(), i & 2 ? hi.y() : lo.y(), i & 4 ? hi.z() : lo.z());
+        const QVector3D v = c - target_;
+        const float x = std::abs(QVector3D::dotProduct(v, R)) * 1.08f, y = std::abs(QVector3D::dotProduct(v, U)) * 1.08f;
+        const float z = ortho_ ? 0.0f : QVector3D::dotProduct(v, B);
+        d = std::max({d, z + x / th, z + y / tv});
+    }
+    return std::max(10.0f, d);
+}
+
 // [UI-S3] Find in 3D view: frame what an outline row stands for (the id itself, or everything under it:
 // "instance:a" covers "instance:a/b", "layer:x" covers "layer:x#2"); "" frames everything (Fit all).
 bool View3D::fitTo(const std::string& id) {
@@ -216,7 +237,8 @@ bool View3D::fitTo(const std::string& id) {
     if (!id.empty()) {
         if (!any) return false;
         target_ = (lo + hi) / 2;
-        distance_ = std::max(10.0f, (hi - lo).length() * 1.4f);
+        fitted_ = {lo, hi};
+        distance_ = fitDistance(lo, hi);
         update();
         return true;
     }
@@ -229,9 +251,11 @@ bool View3D::fitTo(const std::string& id) {
     if (!any) {
         target_ = {0, 0, 0};
         distance_ = 100;
+        fitted_.reset();
     } else {
         target_ = (lo + hi) / 2;
-        distance_ = std::max(10.0f, (hi - lo).length() * 1.4f);
+        fitted_ = {lo, hi};
+        distance_ = fitDistance(lo, hi);
     }
     update();
     return true;
@@ -254,7 +278,6 @@ namespace {
 QQuaternion cameraFrom(const QVector3D& right, const QVector3D& up, const QVector3D& back) {
     return QQuaternion::fromAxes(right.normalized(), up.normalized(), back.normalized());
 }
-const float kHalfFov = 17.5f;   // degrees: half the vertical field of view (perspective); ortho shows the same height
 } // namespace
 
 // Standard views look at the scene from one side, Z up (top and bottom: Y up, as on a drawing).
@@ -268,6 +291,7 @@ void View3D::setStandardView(const QString& name) {
     else if (name == "bottom") rot_ = cameraFrom(X, -Y, -Z);
     else return setViewAngles(-45, 30);
     viewName_ = name;
+    if (fitted_) distance_ = fitDistance(fitted_->first, fitted_->second);   // still framed: from this side
     emit viewChanged();
     update();
 }
@@ -279,6 +303,7 @@ void View3D::setViewAngles(float yaw, float pitch) {
     QVector3D right = QVector3D::crossProduct(QVector3D(0, 0, 1), back).normalized();
     rot_ = cameraFrom(right, QVector3D::crossProduct(back, right), back);
     viewName_ = yaw == -45 && pitch == 30 ? "iso" : "";
+    if (fitted_) distance_ = fitDistance(fitted_->first, fitted_->second);
     emit viewChanged();
     update();
 }
@@ -309,6 +334,7 @@ bool View3D::lookAtBlueprint(const std::string& name) {
         QVector3D R = toQ(b.right), U = toQ(b.up), K = toQ(b.back);
         target_ = R * float(b.centreRight) + U * float(b.centreUp) + K * float(b.depth);
         distance_ = std::max(10.0f, float(std::hypot(b.width, b.height)) * 1.2f);
+        fitted_.reset();
         if (!ortho_) setOrtho(true);
         emit viewChanged();
         update();
@@ -363,6 +389,7 @@ void View3D::drawBlueprints(const QMatrix4x4& mvp) {
 
 void View3D::setOrtho(bool on) {
     ortho_ = on;
+    if (fitted_) distance_ = fitDistance(fitted_->first, fitted_->second);
     emit viewChanged();
     update();
 }
@@ -426,7 +453,11 @@ void View3D::initializeGL() {
 // turns translucent pixels into saturated colour fringes.
 void View3D::blendOver() { glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE); }
 
-void View3D::resizeGL(int, int) {}
+// A view framed before it had its final size (a hidden tab, a preview being laid out) frames again,
+// until the user moves the camera.
+void View3D::resizeGL(int, int) {
+    if (fitted_) distance_ = fitDistance(fitted_->first, fitted_->second);
+}
 
 void View3D::setXRay(bool on) {
     xray_ = on;
@@ -1408,6 +1439,7 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
                         QQuaternion::fromAxisAndAngle(cameraRight(), -d.y() * 0.4f);
         rot_ = (r * rot_).normalized();
         target_ = pivot_ + r.rotatedVector(target_ - pivot_);
+        fitted_.reset();
         if (!viewName_.isEmpty()) {
             viewName_.clear();
             emit viewChanged();
@@ -1417,6 +1449,7 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
         // Pan: the scene follows the cursor exactly at the target's depth.
         float k = pixelSize();
         target_ -= cameraRight() * d.x() * k - cameraUp() * d.y() * k;
+        fitted_.reset();
         update();
     } else {
         updateHover(e->pos());
@@ -1467,6 +1500,7 @@ void View3D::wheelEvent(QWheelEvent* e) {
     QVector3D under = target_ + cameraRight() * float(p.x() - width() / 2.0) * k - cameraUp() * float(p.y() - height() / 2.0) * k;
     target_ = under + (target_ - under) * f;
     distance_ = nd;
+    fitted_.reset();
     update();
 }
 

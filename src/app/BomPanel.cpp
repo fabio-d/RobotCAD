@@ -20,16 +20,33 @@ namespace rc::app {
 namespace {
 QString q(const std::string& s) { return QString::fromStdString(s); }
 
-std::string supplyText(const bom::Part& p) {
-    if (p.purchased) return "purchased";
-    if (p.supply.empty()) return "not declared";
-    if (p.supply == "manufactured") return "manufactured: " + p.process;
-    return p.supply;
+// [BOM-9] "Purchased", "Manufactured (FDM)", "None"; "Not declared" in red.
+QString supplyText(const bom::Part& p) {
+    if (p.purchased) return "Purchased";
+    if (p.supply.empty()) return "Not declared";
+    if (p.supply == "manufactured") {
+        const QString proc = q(p.process);
+        return "Manufactured" + (proc.isEmpty() ? QString() : " (" + (proc == "other" ? QString("other") : proc.toUpper()) + ")");
+    }
+    QString s = q(p.supply);
+    if (!s.isEmpty()) s[0] = s[0].toUpper();
+    return s;
 }
 
 QString sizeText(const std::array<double, 3>& s) {
     return QString("%1 x %2 x %3").arg(s[0], 0, 'f', 1).arg(s[1], 0, 'f', 1).arg(s[2], 0, 'f', 1);
 }
+
+// Sorts numbers as numbers (Quantity), the rest as text.
+class Row : public QTreeWidgetItem {
+public:
+    using QTreeWidgetItem::QTreeWidgetItem;
+    bool operator<(const QTreeWidgetItem& o) const override {
+        const int c = treeWidget() ? treeWidget()->sortColumn() : 0;
+        if (c == 0) return data(0, Qt::UserRole + 1).toInt() < o.data(0, Qt::UserRole + 1).toInt();
+        return text(c).localeAwareCompare(o.text(c)) < 0;
+    }
+};
 } // namespace
 
 BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent), session_(session) {
@@ -39,14 +56,6 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
     roots_ = new QComboBox;
     roots_->setMinimumContentsLength(20);
     top->addWidget(roots_);
-    top->addSpacing(12);
-    top->addWidget(new QLabel("Show:"));
-    supply_ = new QComboBox;
-    supply_->addItems({"All", "Purchased", "Manufactured"});
-    top->addWidget(supply_);
-    process_ = new QComboBox;
-    process_->addItems({"Any process", "fdm", "resin", "laser", "cnc", "other"});
-    top->addWidget(process_);
     top->addStretch();
     l->addLayout(top);
 
@@ -64,38 +73,47 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
 
     auto* split = new QSplitter(Qt::Horizontal);
     tree_ = new QTreeWidget;
-    tree_->setHeaderLabels({"Part", "Qty", "Supply", "Material", "Box (mm)"});
-    tree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    tree_->setHeaderLabels({"Quantity", "Part", "Supply", "Material", "Box (mm)"});
+    tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    tree_->setTreePosition(1);   // the expand arrows go with the part names, the quantities stay aligned
+    tree_->setSortingEnabled(true);   // click a header to sort
+    tree_->sortByColumn(1, Qt::AscendingOrder);
     split->addWidget(tree_);
 
+    // The details: the preview on the top 30%, the rest in one scroll area (both directions).
     auto* detail = new QWidget;
     auto* dl = new QVBoxLayout(detail);
+    dl->setContentsMargins(0, 0, 0, 0);
     view_ = new View3D;
-    view_->setMinimumHeight(240);
-    dl->addWidget(view_, 2);
-    numbers_ = new QLabel;
-    numbers_->setTextFormat(Qt::RichText);
-    numbers_->setWordWrap(true);
-    dl->addWidget(numbers_);
-    dl->addWidget(new QLabel("<b>Used by</b>"));
+    view_->setMinimumHeight(60);
+    dl->addWidget(view_, 3);
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
-    copies_ = new QWidget;
-    new QVBoxLayout(copies_);
-    scroll->setWidget(copies_);
-    scroll->setMaximumHeight(160);
-    dl->addWidget(scroll);
-    cuts_ = new QLabel;
-    cuts_->setWordWrap(true);
-    dl->addWidget(cuts_);
-    dl->addWidget(new QLabel("<b>Notes</b>"));
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    auto* body = new QWidget;
+    auto* sl = new QVBoxLayout(body);
+    numbers_ = new QLabel;
+    numbers_->setTextFormat(Qt::RichText);
+    numbers_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    numbers_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    sl->addWidget(numbers_);
+    copies_ = new QWidget;   // "Used by": a row per copy, in the one scroll area
+    auto* cl = new QVBoxLayout(copies_);
+    cl->setContentsMargins(0, 0, 0, 0);
+    sl->addWidget(copies_);
+    notesTitle_ = new QLabel("<b>Notes</b>");
+    sl->addWidget(notesTitle_);
     note_ = new QPlainTextEdit;
-    note_->setMaximumHeight(90);
+    note_->setFixedHeight(90);
+    note_->setMinimumWidth(200);
     note_->setPlaceholderText("Notes on this part (where to buy it, how to print it, ...)");
-    dl->addWidget(note_);
+    sl->addWidget(note_);
     saveNote_ = new QPushButton("Keep note");
     saveNote_->setToolTip("Keep the note with the product's plans (written to disk with File > Save)");
-    dl->addWidget(saveNote_, 0, Qt::AlignRight);
+    sl->addWidget(saveNote_, 0, Qt::AlignRight);
+    sl->addStretch();
+    scroll->setWidget(body);
+    dl->addWidget(scroll, 7);
     split->addWidget(detail);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
@@ -108,9 +126,11 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
     });
 
     connect(roots_, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
-    connect(supply_, &QComboBox::currentIndexChanged, this, [this] { fillTree(); });
-    connect(process_, &QComboBox::currentIndexChanged, this, [this] { fillTree(); });
-    connect(tree_, &QTreeWidget::currentItemChanged, this, [this] { showPart(selectedPart()); });
+    connect(tree_, &QTreeWidget::currentItemChanged, this, [this] {
+        const QString id = tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
+        if (id.startsWith("group:")) showGroup(id.mid(6).toStdString());
+        else showPart(selectedPart());
+    });
     connect(saveNote_, &QPushButton::clicked, this, [this] {
         if (const bom::Part* p = selectedPart()) session_->setPartNote(root(), p->id, note_->toPlainText().trimmed().toStdString());
     });
@@ -129,7 +149,7 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
             if (reply.isError) QMessageBox::warning(this, "Bill of Materials", q(reply.text));
             refresh();
         });
-        w->setFuture(session_->submit("update_bom", QJsonObject{{"root", q(r)}}, "ui"));
+        w->setFuture(session_->submitInternal("update_bom", QJsonObject{{"root", q(r)}}));
     });
     connect(session_, &script::Session::bomChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
     connect(session_, &script::Session::revisionChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
@@ -191,60 +211,75 @@ void BomPanel::refresh() {
 void BomPanel::fillTree() {
     const QString selected = tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
     QSignalBlocker block(tree_);
+    tree_->setSortingEnabled(false);
     tree_->clear();
+    variantNames_.clear();
     if (!data_ || !data_->snapshot) {
-        showPart(nullptr);
+        tree_->setSortingEnabled(true);
+        clearDetail();
         return;
     }
-    const int sf = supply_->currentIndex();
-    const QString pf = process_->currentIndex() > 0 ? process_->currentText() : QString();
     std::map<std::string, std::vector<const bom::Part*>> byComponent;
-    for (auto& p : data_->snapshot->parts) {
-        if (sf == 1 && !p.purchased) continue;
-        if (sf == 2 && (p.purchased || p.supply != "manufactured")) continue;
-        if (!pf.isEmpty() && q(p.process) != pf) continue;
-        byComponent[p.component].push_back(&p);
-    }
+    for (auto& p : data_->snapshot->parts) byComponent[p.component].push_back(&p);
     QTreeWidgetItem* reselect = nullptr;
-    auto fill = [&](QTreeWidgetItem* it, const bom::Part& p, const QString& label) {
-        it->setText(0, label);
-        it->setText(1, QString::number(p.quantity));
-        it->setText(2, q(supplyText(p)));
+    auto fill = [&](QTreeWidgetItem* it, const bom::Part& p, const QString& label, int quantity) {
+        it->setText(0, QString::number(quantity));
+        it->setData(0, Qt::UserRole + 1, quantity);
+        it->setTextAlignment(0, Qt::AlignRight | Qt::AlignVCenter);
+        it->setText(1, label);
+        it->setText(2, supplyText(p));
         it->setText(3, q(p.material));
         if (!p.purchased) it->setText(4, sizeText(p.size));
         it->setData(0, Qt::UserRole, q(p.id));
-        it->setToolTip(0, q(p.id + (p.doc.empty() ? "" : "\n" + p.doc)));
-        if (p.supply.empty())
+        it->setToolTip(1, q(p.id + (p.doc.empty() ? "" : "\n" + p.doc)));
+        if (p.supply.empty() && !p.purchased)
             for (int c = 0; c < 5; ++c) it->setForeground(c, QColor("#C02020"));
         if (q(p.id) == selected) reselect = it;
     };
     for (auto& [comp, parts] : byComponent) {
-        auto* top = new QTreeWidgetItem(tree_);
+        auto* top = new Row(tree_);
         int total = 0;
         for (auto* p : parts) total += p->quantity;
         if (parts.size() == 1) {
-            fill(top, *parts.front(), q(comp));
+            fill(top, *parts.front(), q(comp), total);
             continue;
         }
-        fill(top, *parts.front(), q(comp));
-        top->setText(0, q(comp) + QString::fromUtf8(" ×") + QString::number(total));
-        top->setText(1, QString::number(total));
-        top->setData(0, Qt::UserRole, QString());
+        fill(top, *parts.front(), q(comp), total);
+        top->setData(0, Qt::UserRole, q("group:" + comp));
+        if (q("group:" + comp) == selected) reselect = top;
+        for (auto* p : parts)   // the same material for all, or none shown
+            if (p->material != parts.front()->material) top->setText(3, QString());
+        top->setText(4, QString());
         std::set<std::string> bodies;
+        std::map<std::string, int> numbered;   // per body
         for (auto* p : parts) bodies.insert(p->body);
+        for (auto* p : parts)
+            if (!p->variant.empty()) variantNames_[p->id] = "Variant #" + std::to_string(++numbered[p->body]);
         for (auto* p : parts) {
-            auto* it = new QTreeWidgetItem(top);
-            std::string label = bodies.size() > 1 ? p->body : "";
-            if (!p->variant.empty()) label += (label.empty() ? "" : ", ") + p->variant;
-            fill(it, *p, q(label.empty() ? p->id : label) + QString::fromUtf8(" ×") + QString::number(p->quantity));
+            auto* it = new Row(top);
+            fill(it, *p, variantLabel(*p), p->quantity);
         }
     }
+    tree_->setSortingEnabled(true);
     if (reselect) {
         tree_->setCurrentItem(reselect);
-        showPart(selectedPart());
+        const QString id = reselect->data(0, Qt::UserRole).toString();
+        if (id.startsWith("group:")) showGroup(id.mid(6).toStdString());
+        else showPart(selectedPart());
     } else {
-        showPart(nullptr);
+        clearDetail();
     }
+}
+
+// A row under its Component: the body (when there are several) and "Variant #n" (when copies differ).
+QString BomPanel::variantLabel(const bom::Part& p) const {
+    std::set<std::string> bodies;
+    if (data_ && data_->snapshot)
+        for (auto& x : data_->snapshot->parts)
+            if (x.component == p.component) bodies.insert(x.body);
+    std::string label = bodies.size() > 1 ? p.body : "";
+    if (auto it = variantNames_.find(p.id); it != variantNames_.end()) label += (label.empty() ? "" : ", ") + it->second;
+    return q(label.empty() ? p.id : label);
 }
 
 const bom::Part* BomPanel::selectedPart() const {
@@ -255,27 +290,93 @@ const bom::Part* BomPanel::selectedPart() const {
     return nullptr;
 }
 
-void BomPanel::showPart(const bom::Part* p) {
+void BomPanel::clearDetail() {
     auto* cl = static_cast<QVBoxLayout*>(copies_->layout());
     while (auto* item = cl->takeAt(0)) {
         delete item->widget();
         delete item;
     }
-    shownPart_ = p ? p->id : "";
-    note_->setEnabled(p != nullptr);
-    saveNote_->setEnabled(p != nullptr);
-    if (!p) {
-        numbers_->setText("<i>Select a part.</i>");
-        cuts_->clear();
-        note_->clear();
-        view_->setScene(Scene{}, false);
-        return;
+    shownPart_.clear();
+    numbers_->setText("<i>Select a part.</i>");
+    note_->clear();
+    note_->setEnabled(false);
+    saveNote_->setEnabled(false);
+    for (QWidget* w : {static_cast<QWidget*>(notesTitle_), static_cast<QWidget*>(note_), static_cast<QWidget*>(saveNote_)})
+        w->setVisible(true);
+    view_->setScene(Scene{}, false);
+}
+
+// The modifiers from outside that cut this variant, with the Component that declares each.
+QStringList BomPanel::cutsOf(const bom::Part& p) const {
+    QStringList cuts;
+    if (p.cutBy.empty() || p.copies.empty()) return cuts;
+    auto project = session_->revisions().current().project;
+    std::vector<const Component*> chain{project->component(root())};
+    const std::string& path = p.copies.front();
+    size_t from = 0;
+    while (from < path.size() && chain.back()) {
+        size_t to = path.find('/', from);
+        if (to == std::string::npos) to = path.size();
+        const Instance* in = chain.back()->instance(path.substr(from, to - from));
+        chain.push_back(in ? project->component(in->component) : nullptr);
+        from = to + 1;
     }
+    for (auto& m : p.cutBy) {
+        std::string owner;
+        for (auto* c : chain)
+            if (c)
+                for (auto& md : c->modifiers)
+                    if (md.name == m) owner = c->qualifiedName;
+        cuts << q(m + (owner.empty() ? "" : " (in " + owner + ")")).toHtmlEscaped();
+    }
+    return cuts;
+}
+
+// [BOM-9] A Component with several parts: each variant (and body) with what makes it differ.
+void BomPanel::showGroup(const std::string& component) {
+    clearDetail();
+    if (!data_ || !data_->snapshot) return;
+    std::vector<const bom::Part*> parts;
+    for (auto& p : data_->snapshot->parts)
+        if (p.component == component) parts.push_back(&p);
+    if (parts.empty()) return;
+    int total = 0;
+    for (auto* p : parts) total += p->quantity;
+    QString n = "<b>" + q(component).toHtmlEscaped() + "</b><br>";
+    n += "Supply: " + supplyText(*parts.front()) + "<br>";
+    n += QString("Quantity: %1, in %2 kinds<br>").arg(total).arg(parts.size());
+    n += "<table cellspacing=0 cellpadding=3>";
+    for (auto* p : parts) {
+        QString what;
+        const QStringList cuts = cutsOf(*p);
+        if (!cuts.isEmpty()) what = (p->variant.rfind("mirrored", 0) == 0 ? "a mirror image, cut by " : "cut by ") + cuts.join(", ");
+        else if (p->variant == "plain") what = "not cut";
+        else if (p->variant == "mirrored") what = "a mirror image of the others";
+        else if (!p->variant.empty()) what = q(p->variant).toHtmlEscaped();
+        else what = "body " + q(p->body).toHtmlEscaped();
+        n += "<tr><td><b>" + variantLabel(*p).toHtmlEscaped() + "</b></td><td align=right>&times;" +
+             QString::number(p->quantity) + "</td><td style='white-space:nowrap'>" + what + "</td></tr>";
+    }
+    n += "</table>";
+    numbers_->setText(n);
+    for (QWidget* w : {static_cast<QWidget*>(notesTitle_), static_cast<QWidget*>(note_), static_cast<QWidget*>(saveNote_)})
+        w->setVisible(false);   // notes are per part: on the variants' rows
+    shownPart_ = parts.front()->id;   // the preview shows the first kind
+    requestScene(*parts.front());
+}
+
+void BomPanel::showPart(const bom::Part* p) {
+    clearDetail();
+    if (!p) return;
+    shownPart_ = p->id;
+    note_->setEnabled(true);
+    saveNote_->setEnabled(true);
     const std::string r = root();
     auto project = session_->revisions().current().project;
-    QString n = "<b>" + q(p->id).toHtmlEscaped() + "</b><br>";
-    if (!p->variant.empty()) n += "Variant: " + q(p->variant).toHtmlEscaped() + "<br>";
-    n += "Supply: " + q(supplyText(*p)) + "<br>";
+    QString n = "<b>" + q(p->component).toHtmlEscaped() + "</b>";
+    if (auto it = variantNames_.find(p->id); it != variantNames_.end()) n += ", " + q(it->second);
+    n += "<br><span style='color:gray'>" + q(p->id).toHtmlEscaped() + "</span><br>";
+    n += "Supply: " + supplyText(*p) + "<br>";
     if (!p->purchased) {
         n += QString("Volume: %1 cm&sup3;<br>").arg(p->volume / 1000.0, 0, 'f', 2);
         n += "Box: " + sizeText(p->size) + " mm<br>";
@@ -285,51 +386,36 @@ void BomPanel::showPart(const bom::Part* p) {
             if (const Layer* l = c->layer(p->layer)) face = l->printFace;
         n += "Print face: " + (face.empty() ? QString("the largest planar face it can stand on") : q(face).toHtmlEscaped()) + "<br>";
     }
-    n += QString("Quantity: %1").arg(p->quantity);
+    n += QString("Quantity: %1<br><br><b>Used by</b>").arg(p->quantity);
     numbers_->setText(n);
+    auto* cl = static_cast<QVBoxLayout*>(copies_->layout());
     for (auto& copy : p->copies) {
         auto* row = new QWidget;
         auto* rl = new QHBoxLayout(row);
         rl->setContentsMargins(0, 0, 0, 0);
-        rl->addWidget(new QLabel(copy.empty() ? q("(the product's own body)") : q(copy)), 1);
+        rl->addWidget(new QLabel(copy.empty() ? q("(the product's own body)") : q(copy)));
         auto* find = new QPushButton("Find in 3D");
-        const QString id = p->purchased ? q("instance:" + copy) : q("instance:" + copy + "/" + p->body);
-        const QString own = q("layer:" + p->layer);
-        connect(find, &QPushButton::clicked, this, [this, r, id, own, copy] { emit findInView(q(r), copy.empty() ? own : id); });
+        find->setToolTip("Open the product with this copy selected and framed, the rest ghosted");
+        const bool instance = p->purchased && !copy.empty();
+        const QString id = copy.empty() ? q("layer:" + p->layer) : instance ? q("instance:" + copy) : q("instance:" + copy + "/" + p->body);
+        connect(find, &QPushButton::clicked, this, [this, r, id, instance] { emit findInView(q(r), id, instance); });
         rl->addWidget(find);
+        rl->addStretch();
         cl->addWidget(row);
     }
-    cl->addStretch();
-    // The modifiers from outside that cut this variant, with the Component that declares each.
-    QStringList cuts;
-    if (!p->cutBy.empty() && !p->copies.empty()) {
-        std::vector<const Component*> chain{project->component(r)};
-        const std::string& path = p->copies.front();
-        size_t from = 0;
-        while (from < path.size() && chain.back()) {
-            size_t to = path.find('/', from);
-            if (to == std::string::npos) to = path.size();
-            const Instance* in = chain.back()->instance(path.substr(from, to - from));
-            chain.push_back(in ? project->component(in->component) : nullptr);
-            from = to + 1;
-        }
-        for (auto& m : p->cutBy) {
-            std::string owner;
-            for (auto* c : chain)
-                if (c)
-                    for (auto& md : c->modifiers)
-                        if (md.name == m) owner = c->qualifiedName;
-            cuts << q(m + (owner.empty() ? "" : " (in " + owner + ")")).toHtmlEscaped();
-        }
-    }
-    cuts_->setText(cuts.isEmpty() ? QString() : "<b>Cut by</b> " + cuts.join(", "));
     std::string note;
     if (data_)
         if (auto nit = data_->notes.find(p->id); nit != data_->notes.end()) note = nit->second;
     note_->setPlainText(q(note));
-    // The part in 3D, from the design as it is now (built in the background; cached).
-    const std::string partId = p->id, inst = p->copies.empty() ? "" : p->copies.front(), body = p->body;
-    const bool purchased = p->purchased;
+    requestScene(*p);
+}
+
+// The part in 3D, from the design as it is now (built in the background; cached).
+void BomPanel::requestScene(const bom::Part& p) {
+    auto project = session_->revisions().current().project;
+    const std::string r = root();
+    const std::string partId = p.id, inst = p.copies.empty() ? "" : p.copies.front(), body = p.body;
+    const bool purchased = p.purchased;
     sceneJob_->request([project, r, partId, inst, body, purchased]() {
         PartScene out;
         out.part = partId;

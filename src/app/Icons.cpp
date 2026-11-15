@@ -131,15 +131,16 @@ QIcon component(bool isTemplate, const std::string& supply, const std::string& p
                 p.drawEllipse(QPointF(4, 12.3), 1.6, 1.6);
             }
         }
-        if (product) {   // a star, top right
-            p.setPen(pen(QColor("#7A5A00"), 0.6));
-            p.setBrush(QColor("#F5C518"));
-            QPolygonF star;
-            for (int i = 0; i < 10; ++i) {
-                const double r = i % 2 ? 1.6 : 3.6, a = -M_PI / 2 + i * M_PI / 5;
-                star << QPointF(12.2 + r * std::cos(a), 3.8 + r * std::sin(a));
-            }
-            p.drawPolygon(star);
+        if (product) {   // [BOM-1] a factory, top right: saw-tooth roof, a chimney, lit windows
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 240));
+            p.drawRoundedRect(QRectF(6, 0, 10, 9.5), 1.5, 1.5);
+            p.setBrush(QColor("#38404A"));
+            p.drawRect(QRectF(13, 0.4, 1.8, 5));   // the chimney
+            p.drawPolygon(QPolygonF({QPointF(6.6, 9), QPointF(6.6, 4.6), QPointF(9, 2.6), QPointF(9, 4.6), QPointF(11.4, 2.6),
+                                     QPointF(11.4, 4.6), QPointF(15.6, 4.6), QPointF(15.6, 9)}));
+            p.setBrush(QColor("#F5B800"));
+            for (double x : {7.7, 10.3, 12.9}) p.drawRect(QRectF(x, 6, 1.6, 1.6));   // windows
         }
     });
 }
@@ -162,6 +163,150 @@ QIcon material(const QColor& colour) {
         p.setBrush(QColor(255, 255, 255, 110));
         p.drawEllipse(QRectF(4, 3.5, 5, 3));
     });
+}
+
+// [UI-V9] Tool bar pictures, on a 24 x 24 canvas.
+namespace {
+QIcon draw24(const std::function<void(QPainter&)>& paint) {
+    QIcon icon;
+    for (int scale : {1, 2}) {
+        QPixmap pm(24 * scale, 24 * scale);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(scale, scale);
+        paint(p);
+        p.end();
+        pm.setDevicePixelRatio(scale);
+        icon.addPixmap(pm);
+    }
+    return icon;
+}
+
+// A cube seen from a corner (iso) with one face filled: the side a standard view looks at.
+void viewCube(QPainter& p, const std::string& face) {
+    const QPointF c(12, 12.5);
+    const double s = 8.5, h = s / 2;
+    const QPointF top(c.x(), c.y() - s), l(c.x() - s, c.y() - h), r(c.x() + s, c.y() - h), bl(c.x() - s, c.y() + h),
+        br(c.x() + s, c.y() + h), bottom(c.x(), c.y() + s);
+    QPolygonF up({top, r, c, l}), left({l, c, bottom, bl}), right({c, r, br, bottom});
+    const QColor ink("#2A3440"), hi("#3A7BD0"), plain("#DDE3EA");
+    p.setPen(pen(ink, 1.1));
+    auto faceBrush = [&](bool on) { p.setBrush(on ? hi : plain); };
+    // front = the left face as drawn, right = the right face, top = the top face; the opposite sides are
+    // the hidden ones: drawn dashed through the cube.
+    const bool hidden = face == "back" || face == "left" || face == "bottom";
+    faceBrush(face == "top" || face == "iso");
+    p.drawPolygon(up);
+    faceBrush(face == "front" || face == "iso");
+    p.drawPolygon(left);
+    faceBrush(face == "right" || face == "iso");
+    p.drawPolygon(right);
+    if (hidden) {   // the far corner projects onto the near one (c): the hidden face is drawn through
+        QPen d = pen(hi, 1.6);
+        d.setDashPattern({1.5, 1.2});
+        p.setPen(d);
+        p.setBrush(QColor(58, 123, 208, 90));
+        if (face == "back") p.drawPolygon(QPolygonF({top, r, br, c}));
+        if (face == "left") p.drawPolygon(QPolygonF({l, top, c, bl}));
+        if (face == "bottom") p.drawPolygon(QPolygonF({c, br, bottom, bl}));
+    }
+}
+} // namespace
+
+QIcon tool(const std::string& name) {
+    static std::map<std::string, QIcon> cache;
+    if (auto it = cache.find(name); it != cache.end()) return it->second;
+    const QColor ink("#2A3440"), blue("#3A7BD0"), red("#D04040");
+    QIcon icon = draw24([&](QPainter& p) {
+        if (name == "save") {   // a floppy disk
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(blue);
+            p.drawPolygon(QPolygonF({QPointF(4, 3.5), QPointF(17, 3.5), QPointF(20.5, 7), QPointF(20.5, 20.5), QPointF(3.5, 20.5), QPointF(3.5, 3.5)}));
+            p.setBrush(Qt::white);
+            p.drawRect(QRectF(7, 3.5, 9, 5.5));
+            p.drawRect(QRectF(6.5, 12.5, 11, 8));
+            p.setBrush(ink);
+            p.drawRect(QRectF(12.5, 4.6, 2, 3.2));
+        } else if (name == "select") {   // the arrow pointer
+            p.setPen(pen(ink, 1.2));
+            p.setBrush(Qt::white);
+            p.drawPolygon(QPolygonF({QPointF(6, 3), QPointF(6, 19), QPointF(10, 15.2), QPointF(13, 21.5), QPointF(15.6, 20.3),
+                                     QPointF(12.7, 14.1), QPointF(18, 14.1)}));
+        } else if (name == "measure") {   // a ruler at an angle, with ticks
+            p.translate(12, 12);
+            p.rotate(-35);
+            p.setPen(pen(ink, 1.2));
+            p.setBrush(QColor("#F2C230"));
+            p.drawRoundedRect(QRectF(-10.5, -3.6, 21, 7.2), 1, 1);
+            for (int i = -4; i <= 4; ++i) p.drawLine(QPointF(i * 2.2, -3.6), QPointF(i * 2.2, i % 2 ? -1.6 : -0.4));
+        } else if (name == "screenshot") {   // a camera
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(QColor("#5A6470"));
+            p.drawRoundedRect(QRectF(2.5, 7, 19, 13), 2.5, 2.5);
+            p.drawRect(QRectF(8, 4.5, 6.5, 2.5));
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(12, 13.5), 4.3, 4.3);
+            p.setBrush(blue);
+            p.drawEllipse(QPointF(12, 13.5), 2.4, 2.4);
+            p.setPen(Qt::NoPen);
+            p.setBrush(red);
+            p.drawEllipse(QPointF(18.2, 9.6), 1, 1);
+        } else if (name == "back") {   // an arrow up and out of a box
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(QRectF(4, 10, 16, 10.5), 1.5, 1.5);
+            p.setPen(pen(blue, 2.2));
+            p.drawLine(QPointF(12, 17), QPointF(12, 3.8));
+            p.drawPolyline(QPolygonF({QPointF(7.5, 8), QPointF(12, 3.5), QPointF(16.5, 8)}));
+        } else if (name == "home") {   // a house
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(blue);
+            p.drawPolygon(QPolygonF({QPointF(12, 3.5), QPointF(21, 11.5), QPointF(18.5, 11.5), QPointF(18.5, 20.5),
+                                     QPointF(5.5, 20.5), QPointF(5.5, 11.5), QPointF(3, 11.5)}));
+            p.setBrush(Qt::white);
+            p.drawRect(QRectF(10, 14, 4, 6.5));
+        } else if (name == "xray") {   // a translucent cube with its hidden edges dashed
+            const QPointF c(12, 12);
+            const double sz = 8.5, h = sz / 2;
+            const QPointF top(c.x(), c.y() - sz), l(c.x() - sz, c.y() - h), r(c.x() + sz, c.y() - h),
+                bl(c.x() - sz, c.y() + h), br(c.x() + sz, c.y() + h), bottom(c.x(), c.y() + sz);
+            p.setPen(pen(ink, 1.1));
+            p.setBrush(QColor(58, 123, 208, 60));
+            p.drawPolygon(QPolygonF({top, r, br, bottom, bl, l}));
+            p.drawLine(c, bottom);
+            p.drawLine(c, l);
+            p.drawLine(c, r);
+            QPen d = pen(blue, 1.2);
+            d.setDashPattern({1.6, 1.4});
+            p.setPen(d);
+            const QPointF far = c + QPointF(0.01, 0.01);   // the far corner, behind the near one
+            p.drawLine(far, top);
+            p.drawLine(far, bl);
+            p.drawLine(far, br);
+        } else if (name == "ortho") {   // parallel rays onto a plane
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(QColor("#DDE3EA"));
+            p.drawRect(QRectF(15, 4, 5, 16));
+            p.setPen(pen(blue, 1.4));
+            for (double y : {7.0, 12.0, 17.0}) {
+                p.drawLine(QPointF(3.5, y), QPointF(14, y));
+                p.drawPolyline(QPolygonF({QPointF(11.8, y - 2), QPointF(14, y), QPointF(11.8, y + 2)}));
+            }
+        } else if (name == "fit") {   // four frame corners around a block
+            p.setPen(pen(ink, 1.6));
+            p.setBrush(Qt::NoBrush);
+            for (auto [x, y, dx, dy] : {std::array<double, 4>{3, 3, 1, 1}, {21, 3, -1, 1}, {3, 21, 1, -1}, {21, 21, -1, -1}})
+                p.drawPolyline(QPolygonF({QPointF(x, y + 5 * dy), QPointF(x, y), QPointF(x + 5 * dx, y)}));
+            p.setPen(pen(ink, 0.9));
+            p.setBrush(blue);
+            p.drawRect(QRectF(8, 8, 8, 8));
+        } else if (name.rfind("view:", 0) == 0) {
+            viewCube(p, name.substr(5));
+        }
+    });
+    cache[name] = icon;
+    return icon;
 }
 
 QIcon unknownFile() {

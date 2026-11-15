@@ -141,6 +141,42 @@ private slots:
         QCOMPARE(sel.last().at(0).toString(), QString("layer:base"));
     }
 
+    // [UI-S3] Fit frames the whole box, in a wide view and in a tall one, perspective and ortho, from any
+    // standard view; and frames again when the view gets its size later (until the camera moves).
+    void fitFramesEverything() {
+        View3D v;
+        Scene s;
+        s.bodies.push_back(box("layer:block", 0, 0, 0, 100, 40, 20));
+        auto inside = [&](double margin) {   // every corner on screen, the widest not far from the edge
+            double fill = 0;
+            for (int i = 0; i < 8; ++i) {
+                const QPointF p = v.toScreen(QVector3D(i & 1 ? 100 : 0, i & 2 ? 40 : 0, i & 4 ? 20 : 0));
+                if (p.x() < 0 || p.y() < 0 || p.x() > v.width() || p.y() > v.height()) return false;
+                fill = std::max({fill, std::abs(p.x() - v.width() / 2.0) / (v.width() / 2.0),
+                                 std::abs(p.y() - v.height() / 2.0) / (v.height() / 2.0)});
+            }
+            return fill > margin;   // not lost in the middle either
+        };
+        v.setScene(s, false);
+        for (QSize size : {QSize(600, 200), QSize(150, 500)})
+            for (bool ortho : {false, true})
+                for (const char* view : {"iso", "front", "top", "left"}) {
+                    v.resize(size);
+                    v.setOrtho(ortho);
+                    v.setStandardView(view);
+                    v.fitAll();
+                    QVERIFY2(inside(0.75), qPrintable(QString("%1x%2 %3 %4").arg(size.width()).arg(size.height()).arg(ortho).arg(view)));
+                }
+        v.setOrtho(false);
+        v.resize(600, 200);
+        v.fitAll();
+        v.resize(150, 500);   // resized after the fit
+        v.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&v));
+        if (!inside(0)) QSKIP("no OpenGL here (offscreen): resizeGL is not called");
+        QVERIFY(inside(0.75));
+    }
+
     // [UI-V8] Orbiting turns about the point under the cursor (it stays put on screen) and goes over
     // the top without stopping; the wheel zooms toward the cursor; ortho keeps the size at the target.
     // [UI-SH1] Screenshot: frozen picture, drawing, copy of the visible part; any view change ends it.
@@ -380,6 +416,71 @@ private slots:
         int bomTabs = 0;
         for (int i = 0; i < tabs->count(); ++i) bomTabs += tabs->tabText(i) == "Bill of Materials";
         QCOMPARE(bomTabs, 1);
+        // [UI-T2] The MCP Monitor hides every dock (it is a special tab: the one reopened there is closed
+        // again first); a material tab only the outline and the motion.
+        problems->hide();
+        tabs->setCurrentIndex(0);
+        QVERIFY(!problems->isHidden());
+        action("MCP &Monitor")->trigger();
+        for (auto* d : w.findChildren<QDockWidget*>()) QVERIFY2(d->isHidden(), qPrintable(d->objectName()));
+        auto r = ses.call("edit", {{"script", "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        tabs->setCurrentIndex(0);
+        w.openMaterial("materials::PLA");
+        QVERIFY(outline->isHidden() && w.findChild<QDockWidget*>("motion")->isHidden());
+        QVERIFY(!w.findChild<QDockWidget*>("project")->isHidden() && !problems->isHidden());
+        tabs->setCurrentIndex(0);
+        QVERIFY(!outline->isHidden());
+    }
+
+    // [UI-S3] Find in 3D view (outline and BOM): entered down to the item, as double clicks would.
+    void findInViewEntersInstances() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", {{"script",
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Plate\", \"A plate. Origin at its centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Plate\", \"body\", \"material\", \"materials::PLA\", \"The plate\");\n"
+            "create_sketch(\"p::Plate\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Plate\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"p::Plate\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 4, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "create_component(\"p::Pair\", \"Two plates. Origin between them.\", {supply_method: \"none\"});\n"
+            "add_instance(\"p::Pair\", \"left\", \"p::Plate\", {doc: \"One\"});\n"
+            "add_instance(\"p::Pair\", \"right\", \"p::Plate\", {doc: \"Two\"});\n"
+            "add_instance(\"Main\", \"pair\", \"p::Pair\", {doc: \"The pair\"});"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        mcp::McpServer server(&ses);
+        MainWindow w(&ses, &server);
+        w.openComponent("Main");
+        w.findInView("instance:pair/right/body", false);   // before the scene arrived: done when it does
+        QWidget* page = w.findChild<QTabWidget*>()->currentWidget();
+        View3D* view = qobject_cast<View3D*>(page) ? qobject_cast<View3D*>(page) : page->findChild<View3D*>();
+        QVERIFY(view);
+        QTRY_COMPARE(view->context(), std::string("pair/right"));
+        w.findInView("instance:pair", true);   // an instance is entered itself
+        QCOMPARE(view->context(), std::string("pair"));
+        w.findInView("root", false);
+        QCOMPARE(view->context(), std::string());
+    }
+
+    // [UI-T3] Switching tabs never resizes the window (a special page's minimum size used to grow it).
+    void tabSwitchKeepsWindowSize() {
+        script::Session ses(Project::newProject(""), {});
+        mcp::McpServer server(&ses);
+        MainWindow w(&ses, &server);
+        w.resize(900, 560);
+        w.show();
+        w.openComponent("Main");
+        QApplication::processEvents();
+        const QSize before = w.size();
+        for (const QString& name : {"&Bill of Materials", "&Print Plan", "MCP &Monitor"}) {
+            for (auto* a : w.findChildren<QAction*>())
+                if (a->text() == name) a->trigger();
+            QApplication::processEvents();
+            QCOMPARE(w.size(), before);
+            w.findChild<QTabWidget*>()->setCurrentIndex(0);
+            QApplication::processEvents();
+            QCOMPARE(w.size(), before);
+        }
     }
 
     // [BOM-9] The BOM tab shows the snapshot: a Component per row with its total, variants below; the banner
@@ -410,8 +511,19 @@ private slots:
         QCOMPARE(tree->topLevelItemCount(), 2);
         QStringList rows;
         for (int i = 0; i < tree->topLevelItemCount(); ++i)
-            rows << tree->topLevelItem(i)->text(0) + "|" + tree->topLevelItem(i)->text(1) + "|" + tree->topLevelItem(i)->text(2);
-        QVERIFY2(rows.contains("p::Plate|2|manufactured: fdm") && rows.contains("p::Screw|3|purchased"), qPrintable(rows.join("; ")));
+            rows << tree->topLevelItem(i)->text(1) + "|" + tree->topLevelItem(i)->text(0) + "|" + tree->topLevelItem(i)->text(2);
+        QVERIFY2(rows.contains("p::Plate|2|Manufactured (FDM)") && rows.contains("p::Screw|3|Purchased"), qPrintable(rows.join("; ")));
+        QCOMPARE(tree->headerItem()->text(0), QString("Quantity"));
+        tree->sortByColumn(0, Qt::DescendingOrder);   // [BOM-9] sortable by a header click
+        QCOMPARE(tree->topLevelItem(0)->text(1), QString("p::Screw"));
+        tree->sortByColumn(1, Qt::AscendingOrder);
+        QCOMPARE(tree->topLevelItem(0)->text(1), QString("p::Plate"));
+        QVERIFY(panel.findChildren<QComboBox*>().size() == 1);   // the product picker, no filters
+        // [UI-J1] The window's Update is not an MCP call: nothing in the monitor.
+        const size_t calls = ses.monitor().size();
+        r = ses.submitInternal("update_bom", {{"root", "Main"}}).result();
+        QVERIFY2(!r.isError, r.text.c_str());
+        QCOMPARE(ses.monitor().size(), calls);
         auto banner = [&] {
             for (auto* l : panel.findChildren<QLabel*>())
                 if (l->text().contains("out of date")) return l->isVisibleTo(&panel);

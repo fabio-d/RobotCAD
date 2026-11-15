@@ -168,6 +168,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     tabs_ = new QTabWidget;
     tabs_->setTabsClosable(true);
     tabs_->setDocumentMode(true);
+    // [UI-T3] The tab widget's minimum would be the largest of its pages' (a special tab's tree and
+    // details): with the docks around it, more than the screen, and the window grew on a tab switch.
+    tabs_->setMinimumSize(320, 240);
     setCentralWidget(tabs_);
 
     // Problems panel [UI-P1, UI-P2].
@@ -225,9 +228,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     monitor_->hide();
     bomPage_ = new BomPanel(session_);
     bomPage_->hide();
-    connect(bomPage_, &BomPanel::findInView, this, [this](QString comp, QString id) {
+    connect(bomPage_, &BomPanel::findInView, this, [this](QString comp, QString id, bool instance) {
         openComponent(comp);
-        highlightInView(id.toStdString());
+        findInView(id.toStdString(), instance);
     });
     planPage_ = new PrintPlanPanel(session_);
     planPage_->hide();
@@ -267,6 +270,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
             if (auto* t = currentTab()) t->view->setStandardView(n);
         });
         a->setIconText(label);
+        a->setIcon(icons::tool("view:" + std::string(name)));
         a->setToolTip(QString("%1 view (%2)").arg(label, key));
         a->setCheckable(true);
         viewGroup->addAction(a);
@@ -325,8 +329,15 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     backAction_->setToolTip("Back out of the entered instance (Alt+Left)");
     homeAction_ = view->addAction(style()->standardIcon(QStyle::SP_DirHomeIcon), "&Home (top level)", QKeySequence("Alt+Home"), this, &MainWindow::goHome);
     homeAction_->setToolTip("Back to the whole Component (Alt+Home)");
-    backAction_->setIconText(QString::fromUtf8("\u25C0 Back"));
-    homeAction_->setIconText(QString::fromUtf8("\u2302 Home"));
+    backAction_->setIconText("Back");
+    homeAction_->setIconText("Home");
+    // [UI-V9] Pictures for the tool bars (the names are the tooltips and the menus' text).
+    for (auto [a, n] : {std::pair{saveAct, "save"}, {selectAction_, "select"}, {measureAction_, "measure"},
+                        {screenshotAction_, "screenshot"}, {backAction_, "back"}, {homeAction_, "home"},
+                        {xrayAction_, "xray"}, {orthoAction_, "ortho"}, {fitAction_, "fit"}})
+        a->setIcon(icons::tool(n));
+    saveAct->setToolTip("Save: write the current revision to disk (Ctrl+S)");
+    fitAction_->setToolTip("Fit all: frame the whole Component (F); a row's context menu has Find in 3D view for one item");
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("&Documentation", QKeySequence::HelpContents, this, [this] {
         if (!help_) help_ = new HelpWindow(this);
@@ -349,7 +360,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     // [UI-V9] The view's state as buttons: mode, X-ray, projection, standard views.
     auto* vb = addToolBar("View");
     vb->setObjectName("view_toolbar");
-    vb->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    vb->setToolButtonStyle(Qt::ToolButtonIconOnly);
     vb->addAction(selectAction_);
     vb->addAction(measureAction_);
     vb->addAction(screenshotAction_);
@@ -364,7 +375,6 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     vb->addAction(orthoAction_);
     vb->addSeparator();
     vb->addAction(fitAct);
-    vb->addWidget(new QLabel(" View: "));
     for (const char* n : {"iso", "front", "back", "left", "right", "top", "bottom"}) vb->addAction(viewActions_[n]);
     backAction_->setEnabled(false);
     homeAction_->setEnabled(false);
@@ -629,6 +639,11 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                 tp->fitPending = false;
                 tp->view->setScene(std::move(r.scene), keep);
                 if (currentTab() == tp) applyVisibility();
+                if (!tp->pendingFind.empty() && currentTab() == tp) {   // asked before the scene was there
+                    auto [id, instance] = tp->pendingFind.front();
+                    tp->pendingFind.clear();
+                    findInView(id, instance);
+                }
                 tp->shownProject = r.project;
                 tp->shownSolved = r.solved;
                 if (r.exact && !r.pose.empty() && !r.solved.empty()) {
@@ -1172,15 +1187,8 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
         if (t && id.rfind("blueprint:", 0) == 0)
             menu.addAction("Look at it in 3D view", this, [this, id] { lookAtBlueprint(id.substr(10)); });
         else if (t && !id.empty() && (id == "root" || t->view->hasDrawn(id)))
-            menu.addAction("Find in 3D view", this, [this, id] {
-                Tab* t = currentTab();
-                if (!t) return;
-                if (id == "root") {
-                    t->view->fitAll();
-                    return;
-                }
-                t->view->setSelected(id);
-                t->view->fitTo(id);
+            menu.addAction("Find in 3D view", this, [this, id, instance = it->data(0, Qt::UserRole + 1).toString() == "instance"] {
+                findInView(id, instance);
             });
     }
     if (it->data(0, Qt::UserRole + 1).toString() != "instance") {
@@ -1401,7 +1409,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         return;
     }
     if (choice == QMessageBox::Save) {
-        auto future = session_->submit("save", {}, "ui");
+        auto future = session_->submitInternal("save", {});
         future.waitForFinished();   // after any running call: one worker thread
         auto r = future.result();
         if (r.isError) {
@@ -1422,7 +1430,7 @@ void MainWindow::save() {
         else statusBar()->showMessage(q(r.text), 5000);
         refreshStatus();
     });
-    watcher->setFuture(session_->submit("save", {}, "ui"));
+    watcher->setFuture(session_->submitInternal("save", {}));
 }
 
 
@@ -1455,21 +1463,29 @@ void MainWindow::showSpecial(QWidget* page, const QString& title) {
     tabs_->setCurrentWidget(page);
 }
 
-// [UI-T2] The Bill of Materials and Print Plan take the whole window: every dock is hidden there. Each
-// mode keeps its own layout (a dock reopened inside a special tab is remembered for special tabs), and
-// returning to a design tab restores the design layout.
+// [UI-T2] Docks per kind of tab. The Bill of Materials, Print Plan and MCP Monitor take the whole window:
+// every dock is hidden there. A material tab has no outline and no motion: those two are hidden. Each mode
+// keeps its own layout (a dock reopened in a mode is remembered for that mode), and returning to a design
+// tab restores the design layout.
 void MainWindow::applyDockMode() {
     QWidget* page = tabs_->currentWidget();
-    const int mode = page && (page == bomPage_ || page == planPage_) ? 1 : 0;
+    bool material = false;
+    for (auto& [qn, panel] : materialTabs_) material |= page && panel == page;
+    const int mode = page && (page == bomPage_ || page == planPage_ || page == monitor_) ? 1 : material ? 2 : 0;
     if (mode == dockMode_) return;
     layouts_[size_t(dockMode_)] = saveState();
+    const QSize keep = size();   // [UI-T3] a layout never resizes the window
     dockMode_ = mode;
     if (!layouts_[size_t(mode)].isEmpty()) {
         restoreState(layouts_[size_t(mode)]);
-        return;
-    }
-    if (mode == 1)
+    } else if (mode == 1) {
         for (auto* d : findChildren<QDockWidget*>()) d->hide();
+    } else if (mode == 2) {
+        if (!layouts_[0].isEmpty()) restoreState(layouts_[0]);   // as the design tabs, less outline and motion
+        for (auto* d : findChildren<QDockWidget*>())
+            if (d->objectName() == "outline" || d->objectName() == "motion") d->hide();
+    }
+    if (!isMaximized() && !isFullScreen() && size() != keep) resize(keep);
 }
 
 // [UI-X4, EXM-*] The Component in the current tab, at the pose shown.
@@ -1557,6 +1573,36 @@ void MainWindow::enterInstance(const QString& qid) {
     t->contextStack.push_back(next);
     applyContext(*t);
     selectInOutline("instance:" + next);
+}
+
+// [UI-S3] Find in 3D view (outline rows, the BOM's copies): as if double-clicked down to the item, so
+// the rest is ghosted; the item selected and framed. An instance is entered itself; a body or anchor
+// inside one enters the instances that hold it. Before the tab's scene is there, done when it arrives.
+void MainWindow::findInView(const std::string& id, bool instance) {
+    Tab* t = currentTab();
+    if (!t) return;
+    if (id.empty() || id == "root") {
+        t->contextStack.clear();
+        applyContext(*t);
+        t->view->fitAll();
+        return;
+    }
+    if (!t->view->hasDrawn(id)) {
+        if (!t->shownProject) t->pendingFind = {{id, instance}};   // no scene yet
+        return;
+    }
+    std::vector<std::string> stack;
+    const std::string pre = "instance:";
+    if (id.compare(0, pre.size(), pre) == 0) {
+        const std::string path = id.substr(pre.size());
+        for (size_t at = path.find('/'); at != std::string::npos; at = path.find('/', at + 1)) stack.push_back(path.substr(0, at));
+        if (instance) stack.push_back(path);
+    }
+    t->contextStack = stack;
+    applyContext(*t);
+    t->view->setSelected(id);
+    t->view->fitTo(id);
+    selectInOutline(id);
 }
 
 void MainWindow::goBack() {

@@ -13,6 +13,7 @@
 #include <TopoDS.hxx>
 #include <gp_Ax2.hxx>
 
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 namespace rc::app {
@@ -58,17 +59,21 @@ Scene materialPreviewScene(const QColor& colour, const std::string& label) {
     return scene;
 }
 
+// [UI-MAT1] The preview on the top 60%, the properties in a scroll area below (both directions).
 MaterialPanel::MaterialPanel(QWidget* parent) : QWidget(parent) {
     auto* l = new QVBoxLayout(this);
     l->setContentsMargins(4, 4, 4, 4);
     preview_ = new View3D;
-    preview_->setMinimumHeight(160);
-    l->addWidget(preview_, 3);
+    preview_->setMinimumHeight(60);
+    l->addWidget(preview_, 6);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
     info_ = new QLabel("Select a material in the project tree to see its properties.");
-    info_->setWordWrap(true);
     info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     info_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    l->addWidget(info_, 2);
+    info_->setMargin(4);
+    scroll->setWidget(info_);
+    l->addWidget(scroll, 4);
 }
 
 void MaterialPanel::showMaterial(std::shared_ptr<const Project> project, const std::string& qn) {
@@ -84,8 +89,7 @@ void MaterialPanel::showMaterial(std::shared_ptr<const Project> project, const s
     for (auto& [cqn, comp] : project->components)
         for (auto& layer : comp->layers)
             if (layer.kind == "material" && layer.material == qn) used << h(cqn + " - layer " + layer.name);
-    QString html = QString("<b>%1</b><br><span style='background:%2'>&nbsp;&nbsp;&nbsp;&nbsp;</span> colour %2")
-                       .arg(h(qn), h(m.colour));
+    QString html = QString("<b>%1</b>").arg(h(qn));   // the colour is in the preview
     if (!m.doc.empty()) html += "<p>" + h(m.doc) + "</p>";
     if (!m.notes.empty()) {
         html += "<p><b>Notes</b><ul>";

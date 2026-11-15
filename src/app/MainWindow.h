@@ -40,6 +40,7 @@ public slots:
     void refreshScreenshotState();
     void setXRay(bool on);
     void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
+    void findInView(const std::string& id, bool instance);   // [UI-S3] enter down to it, select, frame
 
 private slots:
     void onRevisionChanged();
@@ -82,6 +83,7 @@ private:
         std::shared_ptr<const Project> exactProject;
         std::map<std::map<std::string, double>, std::vector<double>> exactPoses;
         std::vector<std::string> contextStack;   // [UI-S2] entered instances, innermost last
+        std::vector<std::pair<std::string, bool>> pendingFind;   // a Find in 3D view waiting for the scene
     };
     // [UI-R1] Problems and Inspector, computed in the background.
     struct PanesResult {
@@ -138,8 +140,9 @@ private:
     MonitorWindow* monitor_ = nullptr;      // a tab, opened from View > MCP Monitor
     class BomPanel* bomPage_ = nullptr;     // [UI-T1] View > Bill of Materials
     class PrintPlanPanel* planPage_ = nullptr;   // View > Print Plan
-    // [UI-T2] One saved dock layout per mode: 0 design tabs, 1 special tabs (BOM, Print Plan: no docks at first).
-    std::array<QByteArray, 2> layouts_;
+    // [UI-T2] One saved dock layout per mode: 0 design tabs, 1 special tabs (BOM, Print Plan, MCP Monitor: no
+    // docks at first), 2 material tabs (no outline, no motion at first).
+    std::array<QByteArray, 3> layouts_;
     int dockMode_ = 0;
     std::map<std::string, class MaterialPanel*> materialTabs_;   // open material tabs, by qualified name
     View3D::Mode mode_ = View3D::Mode::Select;
