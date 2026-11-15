@@ -1,5 +1,5 @@
 const A = "mech::Arm";
-create_component(A, "Finger that pushes the flap and flips the switch.");
+create_component(A, "Finger that pushes the flap and flips the switch.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_dimension(A, "reach", "mm", 55, "Hub centre to tip centre");
 create_sketch(A, "profile", "origin.xz");
 add_sketch_entity(A, "profile", circle("hub_outline", {centre: [0, 0], radius: 8}));

@@ -16,7 +16,7 @@ function block(C, sk, plane, layer, feat, w, d, h, doc) {
 }
 
 const CASE = "pantilt::ServoCase";
-create_component(CASE, "Case of a micro servo. Origin at the bottom centre, Z up (towards the shaft), shaft offset +5.5 mm in Y.");
+create_component(CASE, "Case of a micro servo. Origin at the bottom centre, Z up (towards the shaft), shaft offset +5.5 mm in Y.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(CASE, "case", "material", "materials::Servo", "The servo case");
 block(CASE, "footprint", "origin.xy", "case", "case_block", 12, 23, 22, "");
 declare_anchor(CASE, "shaft_frame", "frame", "translate(origin, 0mm, 5.5mm, 22mm)", "Shaft axis at the top face, Z out of the case");
@@ -24,7 +24,7 @@ expose_anchor(CASE, "shaft_frame");
 expose_anchor(CASE, "origin", {as: "mount_frame"});
 
 const HORN = "pantilt::ServoHorn";
-create_component(HORN, "Round servo horn. Origin at the hub's bottom centre on the shaft axis, Z along the shaft, away from the servo.");
+create_component(HORN, "Round servo horn. Origin at the hub's bottom centre on the shaft axis, Z along the shaft, away from the servo.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(HORN, "horn", "material", "materials::Servo", "The horn disc");
 block(HORN, "disc_sketch", "origin.xy", "horn", "disc", 16, 16, 2, "");
 declare_anchor(HORN, "arm_frame", "frame", "translate(origin, 0mm, 0mm, 2mm)", "Top of the horn, where parts are screwed on; Z away from the servo");
@@ -32,7 +32,7 @@ expose_anchor(HORN, "origin", {as: "hub_frame"});
 expose_anchor(HORN, "arm_frame");
 
 const SERVO = "pantilt::Servo";
-create_component(SERVO, "Micro servo: case and horn with the shaft joint. Origin at the case bottom centre, Z towards the horn.");
+create_component(SERVO, "Micro servo: case and horn with the shaft joint. Origin at the case bottom centre, Z towards the horn.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(SERVO, "body", CASE, {doc: "The case"});
 add_instance(SERVO, "horn", HORN, {doc: "The horn on the shaft"});
 add_constraint(SERVO, mate_fixed("body.mount_frame", "origin"));
@@ -44,7 +44,7 @@ expose_anchor(SERVO, "body.mount_frame", {as: "mount_frame"});
 expose_anchor(SERVO, "horn.arm_frame", {as: "horn_frame"});
 
 const BASE = "pantilt::Base";
-create_component(BASE, "Base plate of the head. Origin at the bottom centre, Z up.");
+create_component(BASE, "Base plate of the head. Origin at the bottom centre, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(BASE, "plate", "material", "materials::PLA", "The base plate");
 block(BASE, "plate_sketch", "origin.xy", "plate", "plate", 60, 60, 4, "");
 declare_anchor(BASE, "pan_seat_frame", "frame", "translate(origin, 0mm, -5.5mm, 4mm)", "Where the pan servo stands, so its shaft is over the plate centre; Z up");
@@ -52,7 +52,7 @@ expose_anchor(BASE, "pan_seat_frame");
 expose_anchor(BASE, "origin", {as: "bottom_frame"});
 
 const BR = "pantilt::PanBracket";
-create_component(BR, "L bracket on the pan horn. Origin at the bottom centre of its foot, on the pan axis, Z up.");
+create_component(BR, "L bracket on the pan horn. Origin at the bottom centre of its foot, on the pan axis, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(BR, "bracket", "material", "materials::PLA", "Foot and upright, one printed piece");
 block(BR, "foot_sketch", "origin.xy", "bracket", "foot", 40, 16, 3, "");
 declare_anchor(BR, "upright_plane", "plane", "translate(origin, 18.5mm, 0mm, 3mm)", "Bottom of the upright, on top of the foot at +X");
@@ -63,7 +63,7 @@ expose_anchor(BR, "origin", {as: "horn_seat_frame"});
 expose_anchor(BR, "tilt_mount_frame");
 
 const CR = "pantilt::TiltCradle";
-create_component(CR, "Cradle carrying the camera. Origin at the centre of the face screwed to the tilt horn, Z away from the horn.");
+create_component(CR, "Cradle carrying the camera. Origin at the centre of the face screwed to the tilt horn, Z away from the horn.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(CR, "cradle", "material", "materials::PLA", "Cradle plate and camera block");
 declare_layer(CR, "field_of_view", "construction", {role: "keep_out"}, "What the camera sees: must stay empty");
 block(CR, "cradle_sketch", "origin.xy", "cradle", "cradle_plate", 20, 20, 3, "");
@@ -74,7 +74,7 @@ expose_anchor(CR, "origin", {as: "horn_seat_frame"});
 expose_anchor(CR, "lens_point");
 
 const H = "pantilt::PanTiltHead";
-create_component(H, "Pan-tilt camera head. Origin at the bottom centre of the base, Z up.");
+create_component(H, "Pan-tilt camera head. Origin at the bottom centre of the base, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(H, "base", BASE, {doc: "Base plate"});
 add_instance(H, "pan_servo", SERVO, {doc: "Pan servo, shaft vertical"});
 add_instance(H, "pan_bracket", BR, {doc: "Bracket turned by the pan servo"});

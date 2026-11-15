@@ -104,6 +104,9 @@ std::string componentToXml(const Component& c) {
     x.attr("name", c.qualifiedName, true);
     x.w.writeAttribute("format", QString::number(kFormatVersion));
     if (c.meshTolerance > 0) x.attr("mesh-tolerance", expr::formatNumber(c.meshTolerance));
+    x.attr("supply", c.supplyMethod);
+    x.attr("process", c.manufacturingProcess);
+    if (c.willGenerateBom) x.attr("bom", "true");
     if (!c.doc.empty()) x.w.writeTextElement("doc", q(c.doc));
     x.notes(c.notes);
     for (auto& p : c.parameters) {
@@ -143,6 +146,7 @@ std::string componentToXml(const Component& c) {
         x.attr("role", l.role);
         x.attr("merge", joinWords(l.merge));
         if (l.meshTolerance > 0) x.attr("mesh-tolerance", expr::formatNumber(l.meshTolerance));
+        x.attr("print-face", l.printFace);
         x.common(l);
         x.notes(l.notes);
         x.w.writeEndElement();
@@ -332,6 +336,11 @@ std::string componentGeometryText(const Component& c) {
     };
     g.doc.clear();
     g.notes.clear();
+    // [BOM-1] How a thing is obtained and how it lies on the bed change no geometry.
+    g.supplyMethod.clear();
+    g.manufacturingProcess.clear();
+    g.willGenerateBom = false;
+    for (auto& l : g.layers) l.printFace.clear();
     clear(g.parameters);
     clear(g.dimensions);
     clear(g.anchors);
@@ -535,7 +544,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         x.problem("the root element must be <component>");
         return std::nullopt;
     }
-    x.attrs({"name", "format"}, {"mesh-tolerance"});
+    x.attrs({"name", "format"}, {"mesh-tolerance", "supply", "process", "bom"});
     c.qualifiedName = x.get("name");
     if (!x.get("mesh-tolerance").empty()) {
         auto t = x.numbers(x.get("mesh-tolerance"));
@@ -543,6 +552,16 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         else x.problem("mesh-tolerance is one number above 0 (mm)");
     }
     if (!isValidQualifiedName(c.qualifiedName)) x.problem("`" + c.qualifiedName + "` is not a valid qualified name");
+    c.supplyMethod = x.get("supply");
+    c.manufacturingProcess = x.get("process");
+    if (!c.supplyMethod.empty() && !isSupplyMethod(c.supplyMethod))
+        x.problem("supply `" + c.supplyMethod + "` is not one of purchased, manufactured, none");
+    if (!c.manufacturingProcess.empty() && !isManufacturingProcess(c.manufacturingProcess))
+        x.problem("process `" + c.manufacturingProcess + "` is not one of fdm, resin, laser, cnc, other");
+    if (!x.get("bom").empty()) {
+        if (x.get("bom") == "true") c.willGenerateBom = true;
+        else if (x.get("bom") != "false") x.problem("bom is true or false");
+    }
     if (x.get("format") != std::to_string(kFormatVersion))
         x.problem("unsupported format version `" + x.get("format") + "`");
     while (x.nextChild()) {
@@ -583,12 +602,13 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.anchors.push_back(a);
         } else if (el == "layer") {
             Layer l;
-            x.attrs({"name", "kind"}, {"material", "role", "merge", "mesh-tolerance", "requires", "doc"});
+            x.attrs({"name", "kind"}, {"material", "role", "merge", "mesh-tolerance", "print-face", "requires", "doc"});
             x.readMemberCommon(l);
             l.kind = x.get("kind");
             l.material = x.get("material");
             l.role = x.get("role");
             l.merge = splitWords(x.get("merge"));
+            l.printFace = x.get("print-face");
             if (!x.get("mesh-tolerance").empty()) {
                 auto t = x.numbers(x.get("mesh-tolerance"));
                 if (t.size() == 1 && t[0] > 0) l.meshTolerance = t[0];

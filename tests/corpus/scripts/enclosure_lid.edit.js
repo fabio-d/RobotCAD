@@ -2,7 +2,7 @@
 // two lip segments that locate it between the base's bosses, a snap hook on each
 // lip that catches in the base's window, and four screw clearance holes.
 const L = "enclosure::Lid";
-create_component(L, "Lid of the snap-fit enclosure. Origin at the centre of the plate's underside, Z up (out of the box), X along the length.");
+create_component(L, "Lid of the snap-fit enclosure. Origin at the centre of the plate's underside, Z up (out of the box), X along the length.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 const dims = [
   ["length", 80, "Outside length along X (as the base)"], ["width", 50, "Outside width along Y (as the base)"],
   ["thickness", 2, "Plate thickness"], ["corner_radius", 5, "Radius of the vertical corners (as the base)"],

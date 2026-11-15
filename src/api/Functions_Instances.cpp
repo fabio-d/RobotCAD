@@ -245,7 +245,7 @@ void registerInstanceFunctions(Registry& r) {
            .errors = {"unknown Component (did you mean)", "Component cycle", "duplicate name", "unknown parameter",
                       "missing doc"},
            .guides = {"instances", "mates"},
-           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"parts::Peg\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up\");\n"
                     "expose_anchor(\"parts::Peg\", \"base_frame\");",
            .example = "return add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
@@ -332,7 +332,7 @@ void registerInstanceFunctions(Registry& r) {
            .reply = "{ ok: true }.",
            .errors = {"unknown instance or parameter", "a binding that refers to a dimension"},
            .guides = {"instances", "expressions"},
-           .setup = "create_component(\"parts::Spacer\", \"A spacer. Origin at the bottom centre, Z up.\");\n"
+           .setup = "create_component(\"parts::Spacer\", \"A spacer. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_parameter(\"parts::Spacer\", \"length\", \"number\", 10, \"Length\", {unit: \"mm\"});\n"
                     "add_instance(\"Main\", \"spacer\", \"parts::Spacer\", {doc: \"Spacer under the plate\"});",
            .example = "set_binding(\"Main\", \"spacer\", \"length\", 12);",
@@ -371,7 +371,7 @@ void registerInstanceFunctions(Registry& r) {
            .errors = {"unknown instance", "not free (its mates fix the moved directions)", "no solution found",
                       "proposal (script aborted)"},
            .guides = {"instances", "ambiguity"},
-           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
            .example = "return move_instance(\"Main\", \"peg\", {translate: [0, 0, 10], rotate: {axis: [0, 0, 1], angle: 90}});",
            .impl = [](script::CallContext& ctx, const Args& a) {
@@ -424,9 +424,9 @@ void registerInstanceFunctions(Registry& r) {
            .reply = "{ ok: true, exposed: \"Component: member as name\" for each exposure made }.",
            .errors = {"unknown instance on the path", "unknown member", "public name used for another member"},
            .guides = {"instances"},
-           .setup = "create_component(\"parts::Pin\", \"A pin. Origin at its base, Z along it.\");\n"
+           .setup = "create_component(\"parts::Pin\", \"A pin. Origin at its base, Z along it.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_dimension(\"parts::Pin\", \"length\", \"mm\", 8, \"Pin length\");\n"
-                    "create_component(\"parts::Holder\", \"Holds a pin. Origin at the base.\");\n"
+                    "create_component(\"parts::Holder\", \"Holds a pin. Origin at the base.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "add_instance(\"parts::Holder\", \"pin\", \"parts::Pin\", {doc: \"The held pin\"});\n"
                     "add_instance(\"Main\", \"holder\", \"parts::Holder\", {doc: \"The pin holder\"});",
            .example = "return expose_through(\"Main\", \"holder/pin.length\", {as: \"pin_length\"});",
@@ -495,7 +495,7 @@ void registerInstanceFunctions(Registry& r) {
                     "vectors of the instance's frame, children: the same, recursively }.",
            .errors = {"unknown Component", "the Component cannot be evaluated (named)"},
            .guides = {"instances"},
-           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+           .setup = "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});",
            .example = "return get_instance_tree(\"Main\");",
            .impl = [](script::CallContext& ctx, const Args& a) {

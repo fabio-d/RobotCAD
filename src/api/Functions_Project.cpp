@@ -89,12 +89,15 @@ void registerProjectFunctions(Registry& r) {
            .category = "project",
            .readOnly = true,
            .args = {{"folder", "string", "a folder (namespace) such as \"shapes\"; omit for all elements", true}},
-           .returns = "{ name: string, type: string, template?: boolean, doc: string }[]",
+           .returns = "{ name: string, type: string, template?: boolean, supply_method?: string, manufacturing_process?: string, will_generate_bom?: boolean, doc: string }[]",
            .summary = "Elements (Components, materials) in the project, with types",
            .description = "Lists the elements of the project, optionally only those in one folder and its sub-folders. "
                           "Folders are namespaces; a qualified name is folder::sub::Name.",
            .reply = "array of { name: qualified name, type: \"component\" | \"material\", template: true when the "
-                    "Component has parameters (Components only), doc: the element's doc }, sorted by name.",
+                    "Component has parameters (Components only), supply_method: \"purchased\" | \"manufactured\" | "
+                    "\"none\" | \"\" (not declared), manufacturing_process: \"fdm\" ... (manufactured), "
+                    "will_generate_bom: a product (Components only) [BOM-1, BOM-2], doc: the element's doc }, sorted by "
+                    "name. The products: list_elements().filter(e => e.will_generate_bom).",
            .errors = {},
            .guides = {"glossary"},
            .example = "return list_elements();",
@@ -108,6 +111,9 @@ void registerProjectFunctions(Registry& r) {
                    if (auto c = ctx.project.component(n)) {
                        m["type"] = "component";
                        m["template"] = c->isTemplate();
+                       m["supply_method"] = QString::fromStdString(c->supplyMethod);
+                       if (!c->manufacturingProcess.empty()) m["manufacturing_process"] = QString::fromStdString(c->manufacturingProcess);
+                       m["will_generate_bom"] = c->willGenerateBom;
                        m["doc"] = QString::fromStdString(c->doc);
                    } else if (auto mt = ctx.project.material(n)) {
                        m["type"] = "material";
@@ -438,7 +444,7 @@ void registerProjectFunctions(Registry& r) {
            .reply = "{ ok: true, renamed: the elements' new names, rewritten: the members whose text was changed }.",
            .errors = {"no such folder", "invalid name", "a new name is already used"},
            .guides = {"glossary"},
-           .setup = "create_component(\"parts::Plate\", \"A plate\");",
+           .setup = "create_component(\"parts::Plate\", \"A plate\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});",
            .example = "return rename_folder(\"parts\", \"hardware\").renamed;",
            .impl = [isFolder, requireFolderName](script::CallContext& ctx, const Args& a) {
                std::string from = argString(ctx, a, 0, "folder"), to = argString(ctx, a, 1, "new_name");

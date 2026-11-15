@@ -1,6 +1,6 @@
 const C = "shapes::Cylinder";
 create_material("materials::plastics::PLA", "#E0C060", "Polylactic acid");
-create_component(C, "Right circular cylinder. Origin at the bottom centre, Z along the axis.");
+create_component(C, "Right circular cylinder. Origin at the bottom centre, Z along the axis.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_dimension(C, "radius", "mm", 10, "Radius of the circular section");
 declare_dimension(C, "height", "mm", 20, "Length along the axis");
 declare_layer(C, "solid", "material", "materials::plastics::PLA", "The cylinder body");

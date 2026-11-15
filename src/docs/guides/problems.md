@@ -22,5 +22,10 @@ The catalogue of problems and what to do about each.
 | dof_unreliable | The DOF count may be wrong at this configuration | Avoid tangent, collinear or zero-size special cases, or note it |
 | invalid_file | A project file failed validation on load | Fix the named file, line and element |
 | unreadable_file | A project file or directory cannot be read | Check its permissions |
+| supply_method_missing | A Component does not say how it is obtained (get_guide("bom")) | set_supply_method |
+| manufacturing_process_missing / manufacturing_process_unexpected | Manufactured without a process, or a process on a purchased / none Component | set_supply_method with or without the process |
+| supply_none_with_bodies | supply_method none, but the Component has a material layer | purchased or manufactured |
+| bom_on_template | A template marked as a product | set_will_generate_bom(..., false); mark a Component that instances it |
+| print_face_invalid | A layer's print face is not a faces anchor of its Component | set_print_face with a faces anchor, or without one |
 | orphan_resolved_values | Resolved values on disk for a Component that does not exist | Delete the file, or restore the Component |
 | timeout / memory | The script took too long or used too much memory | Split the work |

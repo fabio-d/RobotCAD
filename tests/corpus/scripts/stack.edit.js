@@ -1,6 +1,6 @@
 // DESIGN_DOC 16.1, edit 2: the stack.
 const S = "shapes::Stack";
-create_component(S, "A cylinder with a cone on top, sharing one radius.");
+create_component(S, "A cylinder with a cone on top, sharing one radius.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(S, "cyl",  "shapes::Cylinder", {doc: "Lower section"});
 add_instance(S, "cone", "shapes::Cone",     {doc: "Pointed upper section"});
 add_constraint(S, mate_fixed("cyl.bottom_frame", "origin"));

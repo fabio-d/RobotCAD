@@ -29,7 +29,7 @@ private slots:
     void editIsAllOrNothing() {
         Session ses(Project::newProject(""), {});
         auto before = files(ses);
-        auto r = ses.call("edit", s("create_component(\"shapes::A\", \"A test Component\");\n"
+        auto r = ses.call("edit", s("create_component(\"shapes::A\", \"A test Component\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                                     "declare_dimension(\"shapes::A\", \"w\", \"mm\", 1, \"Width\");\n"
                                     "declare_dimension(\"shapes::A\", \"w\", \"mm\", 1, \"Width again\");"));
         QVERIFY(r.isError);
@@ -82,7 +82,7 @@ private slots:
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
             "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
-            "create_component(\"shapes::Peg\", \"A peg\");\n"
+            "create_component(\"shapes::Peg\", \"A peg\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "declare_layer(\"shapes::Peg\", \"body\", \"material\", \"materials::PLA\", \"Body\");\n"
             "create_sketch(\"shapes::Peg\", \"base\", \"origin.xy\");\n"
             "add_sketch_entity(\"shapes::Peg\", \"base\", circle(\"rim\", {radius: 2}));\n"
@@ -140,7 +140,7 @@ private slots:
 
     void mutatingFunctionsDoNotExistInQuery() {
         Session ses(Project::newProject(""), {});
-        auto r = ses.call("query", s("create_component(\"X\", \"doc\");"));
+        auto r = ses.call("query", s("create_component(\"X\", \"doc\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});"));
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("create_component is not defined") && txt(r).contains("only in `edit`"), qPrintable(txt(r)));
         r = ses.call("query", s("return typeof add_constraint + typeof get_outline;"));
@@ -192,7 +192,7 @@ private slots:
         // A rejected call changes nothing and throws a catchable Error with the problem's code; the reply says so.
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s("var code = '';\n"
-                                    "try { create_component(\"Main\", \"duplicate\"); } catch (e) { code = e.code; }\n"
+                                    "try { create_component(\"Main\", \"duplicate\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"}); } catch (e) { code = e.code; }\n"
                                     "declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\nreturn code;"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
         QVERIFY2(txt(r).contains("caught at line 2") && txt(r).contains("already exists"), qPrintable(txt(r)));
@@ -200,12 +200,12 @@ private slots:
         QCOMPARE(int(ses.revisions().all().size()), 2);
         // Not caught: the script is aborted as before.
         r = ses.call("edit", s("declare_dimension(\"Main\", \"b\", \"mm\", 1, \"B\");\n"
-                               "create_component(\"Main\", \"duplicate\");"));
+                               "create_component(\"Main\", \"duplicate\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});"));
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("line 2") && txt(r).contains("nothing applied"), qPrintable(txt(r)));
         QVERIFY(!ses.revisions().current().project->component("Main")->dimension("b"));
         // Caught, then the script fails on its own: the rejection is not reported as the cause.
-        r = ses.call("edit", s("try { create_component(\"Main\", \"x\"); } catch (e) {}\nthrow \"mine\";"));
+        r = ses.call("edit", s("try { create_component(\"Main\", \"x\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"}); } catch (e) {}\nthrow \"mine\";"));
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("mine"), qPrintable(txt(r)));
     }
@@ -233,6 +233,63 @@ private slots:
         r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");\n"
                                "declare_dimension(\"Main\", \"a\", \"mm\", 3, \"A again\");"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
+    }
+
+    // [BOM-1, BOM-2, BOM-4] How Components are obtained: required in create_component, setters with their rules,
+    // list_elements fields, design problems (not edit rejections) in check_design, a product's children.
+    void supplyMethods() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s("create_component(\"p::A\", \"A part\");"));
+        QVERIFY2(r.isError && txt(r).contains("properties"), qPrintable(txt(r)));
+        r = ses.call("edit", s("create_component(\"p::A\", \"A part\", {supply_method: \"made\"});"));
+        QVERIFY2(r.isError && txt(r).contains("purchased"), qPrintable(txt(r)));
+        r = ses.call("edit", s("create_component(\"p::A\", \"A part\", {supply_method: \"manufactured\"});"));
+        QVERIFY2(r.isError && txt(r).contains("manufacturing_process"), qPrintable(txt(r)));
+        r = ses.call("edit", s("create_component(\"p::A\", \"A part\", {supply_method: \"purchased\", manufacturing_process: \"fdm\"});"));
+        QVERIFY2(r.isError && txt(r).contains("only for manufactured"), qPrintable(txt(r)));
+        // Main of a new project has none: a design problem, which does not stop edits.
+        r = ses.call("query", s("return check_design(\"Main\").problems.map(p => p.code).join(\",\");"));
+        QVERIFY2(txt(r).contains("supply_method_missing"), qPrintable(txt(r)));
+        r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Part\", \"A printed part. Origin at a corner.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Part\", \"body\", \"material\", \"materials::PLA\", \"The part\");\n"
+            "create_component(\"p::Screw\", \"A bought screw. Origin at its head.\", {supply_method: \"purchased\"});\n"
+            "create_component(\"p::Sub\", \"A sub-assembly. Origin at its base.\", {supply_method: \"none\"});\n"
+            "create_component(\"p::Loose\", \"Undeclared (as in an older project).\", {supply_method: \"none\"});\n"
+            "add_instance(\"p::Sub\", \"part\", \"p::Part\", {doc: \"The part\"});\n"
+            "add_instance(\"p::Sub\", \"loose\", \"p::Loose\", {doc: \"Undeclared\"});\n"
+            "add_instance(\"Main\", \"sub\", \"p::Sub\", {doc: \"The sub-assembly\"});\n"
+            "add_instance(\"Main\", \"screw\", \"p::Screw\", {doc: \"A screw\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit", s("set_supply_method(\"p::Part\", \"none\");"));
+        QVERIFY2(r.isError && txt(r).contains("material layer"), qPrintable(txt(r)));
+        r = ses.call("query", s("return JSON.stringify(list_elements(\"p\").map(e => [e.name, e.supply_method, e.manufacturing_process || \"\", e.will_generate_bom]));"));
+        QVERIFY2(txt(r).contains("[\"p::Part\",\"manufactured\",\"fdm\",false]") && txt(r).contains("[\"p::Screw\",\"purchased\",\"\",false]"), qPrintable(txt(r)));
+        r = ses.call("query", s("return list_elements().filter(e => e.will_generate_bom).map(e => e.name).join(\",\");"));
+        QCOMPARE(txt(r).trimmed(), QString("Main"));
+        r = ses.call("query", s("return check_design(\"Main\").problems.filter(p => p.guide == \"bom\").length;"));
+        QCOMPARE(txt(r).trimmed(), QString("0"));
+        // A product reports a Component in it that does not say (written as an older file would be).
+        {
+            Project p = *ses.revisions().current().project;
+            p.editComponent("p::Loose").supplyMethod.clear();
+            Session older(std::move(p), {});
+            r = older.call("query", s("return check_design(\"Main\").problems.filter(p => p.code == \"supply_method_missing\").map(p => p.message).join(\"|\");"));
+            QVERIFY2(txt(r).contains("in the product `Main`") && txt(r).contains("p::Loose"), qPrintable(txt(r)));
+            r = older.call("edit", s("set_doc(\"p::Loose\", \"Still undeclared, but edits go on.\");"));
+            QVERIFY2(!r.isError, qPrintable(txt(r)));
+        }
+        // Templates are not products; the print face is a faces anchor.
+        r = ses.call("edit", s("create_component(\"p::T\", \"A template\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+                               "declare_parameter(\"p::T\", \"n\", \"number\", 2, \"How many\");\n"
+                               "set_will_generate_bom(\"p::T\", true);"));
+        QVERIFY2(r.isError && txt(r).contains("template"), qPrintable(txt(r)));
+        r = ses.call("edit", s("declare_anchor(\"p::Part\", \"pt\", \"point\", \"origin\", \"A point\");\n"
+                               "set_print_face(\"p::Part\", \"body\", \"pt\");"));
+        QVERIFY2(r.isError && txt(r).contains("not a faces anchor"), qPrintable(txt(r)));
     }
 
     void cutBodiesKeepTheirNumbers() {
@@ -313,7 +370,7 @@ private slots:
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
             "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
-            "create_component(\"Plate\", \"A plate with a hole. Origin at the hole, Z up.\");\n"
+            "create_component(\"Plate\", \"A plate with a hole. Origin at the hole, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "declare_layer(\"Plate\", \"walls\", \"material\", \"materials::PLA\", \"Plate\");\n"
             "declare_layer(\"Plate\", \"bore\", \"construction\", {role: \"operand\"}, \"Bore volume\");\n"
             "create_sketch(\"Plate\", \"base\", \"origin.xy\");\n"
@@ -356,7 +413,7 @@ private slots:
         // The generated name is the type and the references in full, so it can be written from them.
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
-            "create_component(\"Arm\", \"A part. Origin at its pivot.\");\n"
+            "create_component(\"Arm\", \"A part. Origin at its pivot.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "declare_anchor(\"Arm\", \"a_rather_long_mounting_frame_name_on_the_arm\", \"frame\", \"origin\", \"Mount\");\n"
             "expose_anchor(\"Arm\", \"a_rather_long_mounting_frame_name_on_the_arm\");\n"
             "add_instance(\"Main\", \"left_upper_arm\", \"Arm\", {doc: \"Arm\"});\n"
@@ -572,7 +629,7 @@ private slots:
     void jointRangeCanBeChanged() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
-            "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+            "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot\");\n"
             "expose_anchor(\"Arm\", \"pivot_frame\");\n"
             "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"Arm\"});\n"
@@ -623,7 +680,7 @@ private slots:
 
     void deterministicXml() {
         const char* script =
-            "create_component(\"shapes::Plate\", \"Plate, origin at a corner\");\n"
+            "create_component(\"shapes::Plate\", \"Plate, origin at a corner\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "for (let i = 0; i < 4; i++) declare_dimension(\"shapes::Plate\", \"d\" + i, \"mm\", i + 1, \"Size \" + i);\n"
             "create_sketch(\"shapes::Plate\", \"p\", \"origin.xy\");\n"
             "add_sketch_entity(\"shapes::Plate\", \"p\", circle(\"c\", {centre: [1, 2], radius: 3}));\n"
@@ -728,7 +785,7 @@ private slots:
         Project p = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
         Session ses(p, {});
         auto r = ses.call("edit", s("create_folder(\"parts::fasteners\");\n"
-                                    "create_component(\"parts::Plate\", \"A plate\");\n"
+                                    "create_component(\"parts::Plate\", \"A plate\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                                     "add_instance(\"Main\", \"plate\", \"parts::Plate\", {doc: \"The plate\"});"));
         QVERIFY2(!r.isError, r.text.c_str());
         ses.call("save", {});
@@ -755,7 +812,7 @@ private slots:
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
             "create_material(\"m::Al\", \"#C0C0C0\", \"Aluminium\");\n"
-            "create_component(\"p::Plate\", \"A plate\");\n"
+            "create_component(\"p::Plate\", \"A plate\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
             "declare_layer(\"p::Plate\", \"plate\", \"material\", \"m::Al\", \"The plate\");\n"
             "declare_layer(\"p::Plate\", \"holes\", \"construction\", {role: \"operand\"}, \"Holes\");\n"
             "add_modifier(\"p::Plate\", \"drill\", \"cut\", \"holes\", [\"plate\"], \"Holes\");\n"

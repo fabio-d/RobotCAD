@@ -2,7 +2,7 @@
 Building a Component from sketch to body: sketches, entities, profiles, extrude (straight and tapered), revolve, sweep, loft, fillet, chamfer, bevel.
 
 ## The sequence
-1. create_component(name, doc) - the doc says where the origin is and which way the axes point.
+1. create_component(name, doc, {supply_method: "manufactured", manufacturing_process: "fdm"}) - the doc says where the origin is and which way the axes point.
 2. declare_dimension(...) for every size that matters; every dimension has a default.
 3. create_material(...) once per material, and declare_layer(component, "solid", "material", "materials::PLA", doc).
 4. create_sketch(component, "profile", "origin.xy").
@@ -88,7 +88,7 @@ the faces keep their labels. A face parallel to the hinge plane cannot tilt abou
 ## Example
 ```js
 const C = "shapes::Washer";
-create_component(C, "Flat washer. Origin at the centre of the bottom face, Z up.");
+create_component(C, "Flat washer. Origin at the centre of the bottom face, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_dimension(C, "outer_radius", "mm", 6, "Outer radius");
 declare_dimension(C, "inner_radius", "mm", 3.2, "Radius of the bore for an M6 bolt with clearance");
 declare_dimension(C, "thickness", "mm", 1.6, "Thickness along Z");

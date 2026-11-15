@@ -933,8 +933,15 @@ void MainWindow::refreshTree() {
     for (auto& [qn, c] : project->components) {
         auto* it = new QTreeWidgetItem({q(signature(leafOf(qn), *c, false))});
         // Template Components look different from non-template ones and list their parameters [UI-L1, US-23].
-        it->setIcon(0, icons::component(c->isTemplate()));
-        it->setToolTip(0, q(signature(qn, *c, true) + (c->isTemplate() ? "\nA template Component: each instance gives its parameters." : "\nA Component.") + "\n" + c->doc));
+        it->setIcon(0, icons::component(c->isTemplate(), c->supplyMethod, c->manufacturingProcess, c->willGenerateBom));
+        // [BOM-1] How it is obtained, in words.
+        std::string supply = c->supplyMethod.empty() ? "Supply method not declared (a problem: set_supply_method)."
+                             : c->supplyMethod == "purchased" ? "Purchased."
+                             : c->supplyMethod == "none" ? "Supply: none (an assembly)."
+                                                          : "Manufactured: " + c->manufacturingProcess + ".";
+        if (c->willGenerateBom) supply += " A product: it has a bill of materials and a print plan.";
+        it->setToolTip(0, q(signature(qn, *c, true) + (c->isTemplate() ? "\nA template Component: each instance gives its parameters." : "\nA Component.") +
+                            "\n" + supply + "\n" + c->doc));
         it->setData(0, Qt::UserRole, q(qn));
         it->setData(0, Qt::UserRole + 1, "component");
         add(qn, it);
@@ -1257,6 +1264,7 @@ void MainWindow::refreshProblems() {
         // The edit that made this revision validated it already (when it changed this Component).
         if (auto kept = eval::recallValidation(project, comp)) r.problems = std::move(*kept);
         else r.problems = eval::validateComponent(*project, comp);
+        for (auto& p : eval::supplyProblems(*project, comp)) r.problems.push_back(p);   // [BOM-1]
         try {
             eval::ComponentSystem cs(*project, *c, project->resolvedFor(comp));
             auto d = cs.dofReport();

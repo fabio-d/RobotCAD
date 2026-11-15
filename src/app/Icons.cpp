@@ -1,4 +1,5 @@
 #include "app/Icons.h"
+#include <cmath>
 
 #include <QPainter>
 #include <QPainterPath>
@@ -73,6 +74,73 @@ QIcon component(bool isTemplate) {
     return draw([isTemplate](QPainter& p) {
         block(p, isTemplate ? QColor("#8A62C8") : QColor("#3A7BD0"), 1, 1, 13);
         if (isTemplate) tag(p);
+    });
+}
+
+QIcon component(bool isTemplate, const std::string& supply, const std::string& process, bool product) {
+    return draw([=](QPainter& p) {
+        block(p, isTemplate ? QColor("#8A62C8") : QColor("#3A7BD0"), 1, 1, 13);
+        if (isTemplate) tag(p);
+        // The badge plate, bottom left.
+        auto plate = [&] {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 235));
+            p.drawRoundedRect(QRectF(0, 8.5, 8, 7.5), 1.5, 1.5);
+        };
+        const QColor ink("#202020");
+        if (supply.empty()) {   // undeclared: a red mark
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#D02020"));
+            p.drawEllipse(QRectF(0.5, 9, 7, 7));
+            p.setPen(pen(Qt::white, 1.3));
+            p.drawLine(QPointF(4, 10.5), QPointF(4, 13));
+            p.drawPoint(QPointF(4, 14.6));
+        } else if (supply == "purchased") {   // a shopping cart
+            plate();
+            p.setPen(pen(ink, 0.9));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolyline(QPolygonF({QPointF(0.8, 10), QPointF(2, 10), QPointF(3, 13.2), QPointF(6.8, 13.2), QPointF(7.4, 11), QPointF(2.4, 11)}));
+            p.setBrush(ink);
+            p.drawEllipse(QPointF(3.4, 14.8), 0.7, 0.7);
+            p.drawEllipse(QPointF(6.2, 14.8), 0.7, 0.7);
+        } else if (supply == "manufactured") {
+            plate();
+            p.setPen(pen(ink, 0.9));
+            if (process == "fdm") {   // a nozzle over the bed
+                p.setBrush(QColor("#E07020"));
+                p.drawPolygon(QPolygonF({QPointF(2, 9.5), QPointF(6, 9.5), QPointF(4, 12.6)}));
+                p.drawLine(QPointF(1, 14.8), QPointF(7, 14.8));
+            } else if (process == "resin") {   // a drop
+                p.setBrush(QColor("#2E9E8F"));
+                QPainterPath d;
+                d.moveTo(4, 9.3);
+                d.cubicTo(6.8, 12.4, 6.6, 15.4, 4, 15.4);
+                d.cubicTo(1.4, 15.4, 1.2, 12.4, 4, 9.3);
+                p.drawPath(d);
+            } else if (process == "laser") {   // a beam onto a sheet
+                p.setPen(pen(QColor("#D02020"), 1.1));
+                p.drawLine(QPointF(4, 9.2), QPointF(4, 13.6));
+                p.setPen(pen(ink, 0.9));
+                p.drawLine(QPointF(1, 14.6), QPointF(7, 14.6));
+            } else if (process == "cnc") {   // a cutter
+                p.setBrush(QColor("#808890"));
+                p.drawRect(QRectF(2.8, 9.2, 2.4, 3.2));
+                p.drawPolygon(QPolygonF({QPointF(2.8, 12.4), QPointF(5.2, 12.4), QPointF(4, 15.3)}));
+            } else {   // other: a dot
+                p.setBrush(ink);
+                p.drawEllipse(QPointF(4, 12.3), 1.6, 1.6);
+            }
+        }
+        if (product) {   // a star, top right
+            p.setPen(pen(QColor("#7A5A00"), 0.6));
+            p.setBrush(QColor("#F5C518"));
+            QPolygonF star;
+            for (int i = 0; i < 10; ++i) {
+                const double r = i % 2 ? 1.6 : 3.6, a = -M_PI / 2 + i * M_PI / 5;
+                star << QPointF(12.2 + r * std::cos(a), 3.8 + r * std::sin(a));
+            }
+            p.drawPolygon(star);
+        }
     });
 }
 

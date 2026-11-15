@@ -96,6 +96,12 @@ void rememberValidation(const std::shared_ptr<const Project>& revision, const st
 std::optional<std::vector<Problem>> recallValidation(const std::shared_ptr<const Project>& revision,
                                                      const std::string& component);
 
+// [BOM-1..4] How the Component and, for a product, everything in it are obtained: an undeclared supply
+// method, a manufactured one without a process, "none" with material layers, a product that is a template,
+// a print face that is not a faces anchor. Errors in check_design and the Problems pane; they do not reject
+// edits (an older project is fixed one Component at a time).
+std::vector<Problem> supplyProblems(const Project& project, const std::string& component);
+
 // Declared checks evaluated at the current resolved values [CHK-2].
 std::vector<Problem> evaluateChecks(ComponentSystem& cs);
 

@@ -5,7 +5,7 @@ create_material("materials::PLA", "#E0C060", "PLA");
 
 // A peg: a full revolution of a rectangle about the sketch's y axis.
 const P = "lab::Peg";
-create_component(P, "Round peg, axis along Z, base at the origin");
+create_component(P, "Round peg, axis along Z, base at the origin", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(P, "body", "material", "materials::PLA", "The peg");
 create_sketch(P, "section", "origin.xz");
 add_sketch_entity(P, "section", rectangle("profile", {width: 3, height: 12, corner: [0, 0]}));
@@ -20,7 +20,7 @@ expose_layer(P, "body");
 
 // A plate: symmetric extrude, a reversed boss, two pegs merged in, a through hole and an intersect.
 const M = "lab::Plate";
-create_component(M, "Plate with two pegs");
+create_component(M, "Plate with two pegs", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(M, "plate", "material", "materials::PLA", "The plate with its pegs", {merge: ["peg_a.body", "peg_b.body"]});
 declare_layer(M, "drill", "construction", {role: "operand"}, "Hole operand");
 declare_layer(M, "trim", "construction", {role: "operand"}, "Keeps the plate inside this box");

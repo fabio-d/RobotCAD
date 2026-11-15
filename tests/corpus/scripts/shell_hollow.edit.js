@@ -1,7 +1,7 @@
 // DESIGN_DOC 16.3, the shell: the construction-layer pattern for a cavity.
 create_material("materials::plastics::PLA", "#E0C060", "Polylactic acid");
 const S = "box::Shell";
-create_component(S, "Open-top rectangular enclosure. Origin at the centre of the outer bottom face, Z up.");
+create_component(S, "Open-top rectangular enclosure. Origin at the centre of the outer bottom face, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_dimension(S, "outer_width",  "mm", 120, "Outer size along X");
 declare_dimension(S, "outer_depth",  "mm", 80,  "Outer size along Y");
 declare_dimension(S, "outer_height", "mm", 60,  "Outer size along Z");

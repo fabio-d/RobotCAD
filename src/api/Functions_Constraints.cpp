@@ -157,7 +157,7 @@ void registerConstraintFunctions(Registry& r) {
     // [MATE-*] Mates: Component-level constraints between anchors of instances
     // (or an instance and this Component). Each documents the DOF it removes [MATE-2].
     const char* mateSetup =
-        "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\");\n"
+        "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
         "declare_anchor(\"parts::Peg\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up, X the spin reference\");\n"
         "expose_anchor(\"parts::Peg\", \"base_frame\");\n"
         "add_instance(\"Main\", \"peg\", \"parts::Peg\", {doc: \"The locating peg\"});";
@@ -528,6 +528,7 @@ void registerConstraintFunctions(Registry& r) {
                    if (!o.isUndefined()) targetPose(ctx, comp, o.property("pose"));   // rejects an unknown pose or joint
                }
                for (auto& p : eval::validateComponent(ctx.project, comp)) problems.push_back(toVariant(p));
+               for (auto& p : eval::supplyProblems(ctx.project, comp)) problems.push_back(toVariant(p));   // [BOM-1]
                QVariantMap m;
                try {
                    QJSValue opts = argObject(ctx, a, 1, "options");

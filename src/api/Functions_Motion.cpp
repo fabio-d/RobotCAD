@@ -330,7 +330,7 @@ void registerMotionFunctions(Registry& r) {
            .errors = {"unknown joint type", "an anchor that is not a frame", "missing range or doc",
                       "both anchors on one link (already mated)", "a closed loop"},
            .guides = {"joints", "mates"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot of the arm, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The swinging arm\"});\n"
@@ -399,7 +399,7 @@ void registerMotionFunctions(Registry& r) {
            .reply = "{ ok: true, ranges: the joint's ranges after the change, in degrees or mm }.",
            .errors = {"unknown joint", "lo not below hi", "a variable the joint does not have"},
            .guides = {"joints"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot of the arm, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The swinging arm\"});\n"
@@ -489,7 +489,7 @@ void registerMotionFunctions(Registry& r) {
            .reply = "{ ok: true, exposed_as, range: the exposed range in degrees or mm }.",
            .errors = {"unknown joint", "a remap that is not +-joint + offset", "a range wider than the joint's", "public name already used"},
            .guides = {"joints"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The arm\"});\n"
@@ -562,7 +562,7 @@ void registerMotionFunctions(Registry& r) {
            .reply = "{ ok: true, values: every joint the pose sets, in degrees or mm, by exposed name where there is one }.",
            .errors = {"unknown joint or instance pose", "value out of range", "duplicate pose", "missing doc"},
            .guides = {"joints"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The arm\"});\n"
@@ -786,7 +786,7 @@ void registerMotionFunctions(Registry& r) {
                     "candidates: [{ id, values, residual, travel, limits_hit }], limits_hit: [joint], near_singular: boolean }.",
            .errors = {"unknown joint", "unknown anchor", "a goal that is not `a = b`"},
            .guides = {"joints"},
-           .setup = "create_component(\"Arm\", \"A bar 50 mm long along +X. Origin at its pivot.\");\n"
+           .setup = "create_component(\"Arm\", \"A bar 50 mm long along +X. Origin at its pivot.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
                     "declare_anchor(\"Arm\", \"tip_point\", \"point\", \"translate(origin, 50mm, 0mm, 0mm)\", \"End of the bar\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\nexpose_anchor(\"Arm\", \"tip_point\");\n"
@@ -1106,7 +1106,7 @@ void registerMotionFunctions(Registry& r) {
                     "Component uses, out_of_range?: the values outside their ranges }.",
            .errors = {"unknown Component, pose or joint", "a value out of range (without allow_out_of_range)"},
            .guides = {"joints"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The arm\"});\n"
@@ -1197,7 +1197,7 @@ void registerMotionFunctions(Registry& r) {
                     "at home (grid) [CM-4], sampled_ranges (random: each joint's range as sampled), not_checked: text }.",
            .errors = {"no mode or several modes", "unknown joint or pose", "a grid over an unbounded joint"},
            .guides = {"joints", "checks"},
-           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\");\n"
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                     "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot, Z is the axis\");\n"
                     "expose_anchor(\"Arm\", \"pivot_frame\");\n"
                     "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The arm\"});\n"

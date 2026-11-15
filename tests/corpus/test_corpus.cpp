@@ -205,7 +205,7 @@ private slots:
         script::Session ses(Project::newProject(""), {});
         runFile(ses, "edit", "founding_cylinder.edit.js");
         runFile(ses, "edit", "stack_shapes.edit.js");
-        auto r = run(ses, "edit", "create_component(\"t::B\", \"test\");\n"
+        auto r = run(ses, "edit", "create_component(\"t::B\", \"test\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                                   "add_instance(\"t::B\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
                                   "return add_constraint(\"t::B\", mate_coaxial(\"c.axis\", \"origin.z\"), {branch: \"opposite_direction\"}).chosen;");
         QVERIFY2(!r.isError, r.text.c_str());
@@ -213,13 +213,13 @@ private slots:
         r = run(ses, "query", "return String(get_instance_tree(\"t::B\")[0].z_axis[2]);");
         QCOMPARE(txt(r), QString("-1"));
         // An unknown name lists the names.
-        r = run(ses, "edit", "create_component(\"t::C\", \"test\");\n"
+        r = run(ses, "edit", "create_component(\"t::C\", \"test\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                              "add_instance(\"t::C\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
                              "add_constraint(\"t::C\", mate_coaxial(\"c.axis\", \"origin.z\"), {branch: \"aligned\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("same_direction") && txt(r).contains("opposite_direction"), r.text.c_str());
         // Proposals show the names next to the ids.
-        r = run(ses, "edit", "create_component(\"t::D\", \"test\");\n"
+        r = run(ses, "edit", "create_component(\"t::D\", \"test\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                              "add_instance(\"t::D\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
                              "add_constraint(\"t::D\", mate_coaxial(\"c.axis\", \"origin.z\"));");
         QVERIFY(r.isError);
@@ -315,7 +315,7 @@ private slots:
         int i = 0;
         for (auto& c : cases) {
             QString comp = QString("t::M%1").arg(i++);
-            QString script = QString("create_component(\"%1\", \"test\");\nadd_instance(\"%1\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
+            QString script = QString("create_component(\"%1\", \"test\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\nadd_instance(\"%1\", \"c\", \"shapes::Cylinder\", {doc: \"x\"});\n"
                                      "return add_constraint(\"%1\", %2).removed;").arg(comp, c.mate);
             auto r = run(ses, "edit", script);
             QVERIFY2(!r.isError, (std::string(c.mate) + ": " + r.text).c_str());
@@ -481,7 +481,7 @@ private slots:
     // [START-7] A constraint inside an instance takes part, flipped in the parent's solve.
     void retryInsideInstance() {
         script::Session ses(Project::newProject(""), {});
-        QString arm = scriptFile("retry_side.edit.js").replace("const C = \"Main\";", "const C = \"lab::Arm\";\ncreate_component(C, \"Arm\");")
+        QString arm = scriptFile("retry_side.edit.js").replace("const C = \"Main\";", "const C = \"lab::Arm\";\ncreate_component(C, \"Arm\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});")
                           .replace("return list_anchors(C);", "");
         auto r = run(ses, "edit", arm +
                                       "declare_dimension(C, \"p_height\", \"mm\", 0, \"Height of p\");\n"
@@ -589,7 +589,7 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         QString labels = txt(run(ses, "query", scriptFile("labels_list.query.js").replace("__COMPONENT__", "\"Main\"")));
         QCOMPARE(labels, QString("solid: handle:end, handle:rod:side, handle:rod:side, handle:rod:side, handle:start"));
-        r = run(ses, "edit", "create_component(\"lab::Ring\", \"Half ring\");\n"
+        r = run(ses, "edit", "create_component(\"lab::Ring\", \"Half ring\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                              "declare_layer(\"lab::Ring\", \"solid\", \"material\", \"materials::PLA\", \"Body\");\n"
                              "declare_anchor(\"lab::Ring\", \"spindle_axis\", \"axis\", \"axis_through(translate(origin, 20mm, 0mm, 0mm), origin.z)\", \"Spindle\");\n"
                              "create_sketch(\"lab::Ring\", \"sec\", \"origin.xz\");\n"
@@ -723,7 +723,7 @@ private slots:
         // [JX-3] From a parent, random samples stay inside the head's narrowed ranges and are named as the
         // parent sees them (head.pan, head.tilt), not by the servo's inner shaft.
         r = run(ses, "edit", "expose_anchor(\"pantilt::PanTiltHead\", \"origin\", {as: \"base_frame\"});\n"
-                             "create_component(\"Rig\", \"Test rig carrying the head\");\n"
+                             "create_component(\"Rig\", \"Test rig carrying the head\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                              "add_instance(\"Rig\", \"head\", \"pantilt::PanTiltHead\", {doc: \"The head\"});\n"
                              "add_constraint(\"Rig\", mate_fixed(\"head.base_frame\", \"origin\"));");
         QVERIFY2(!r.isError, r.text.c_str());
@@ -829,7 +829,7 @@ private slots:
         r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", obj}, {"pose", "nope"}});
         QVERIFY2(r.isError && txt(r).contains("no pose"), r.text.c_str());
         // [EXM-2] Not fully constrained: written, with a warning naming the free DOF.
-        r = ses.call("edit", {{"script", "create_component(\"Loose\", \"A head not placed yet\");\n"
+        r = ses.call("edit", {{"script", "create_component(\"Loose\", \"A head not placed yet\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                                          "add_instance(\"Loose\", \"head\", \"pantilt::PanTiltHead\", {doc: \"Head\"});\n"
                                          "return 1;"}});
         QVERIFY2(!r.isError, r.text.c_str());

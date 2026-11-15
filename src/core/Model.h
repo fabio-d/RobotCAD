@@ -117,6 +117,9 @@ struct Layer : MemberBase {
     // "cyl.solid" (an instance's exposed layer). Nothing fuses unless listed here.
     std::vector<std::string> merge;
     double meshTolerance = 0;          // [MESH-1] mm; 0 = the Component's
+    // [BOM-4] The face its printed parts lie on the bed with: a faces anchor of the Component (one planar
+    // face); empty = the largest planar face the part can stand on.
+    std::string printFace;
 };
 
 // [MOD-*] A modifier: cuts (or intersects) target layers with an operand.
@@ -259,6 +262,12 @@ struct Exposure {
 // Elements
 // ---------------------------------------------------------------------------
 
+// [BOM-1] The allowed values of Component::supplyMethod and ::manufacturingProcess.
+inline bool isSupplyMethod(const std::string& s) { return s == "purchased" || s == "manufactured" || s == "none"; }
+inline bool isManufacturingProcess(const std::string& s) {
+    return s == "fdm" || s == "resin" || s == "laser" || s == "cnc" || s == "other";
+}
+
 struct Component {
     std::string qualifiedName;
     std::string doc;
@@ -280,6 +289,12 @@ struct Component {
     // [MESH-1] Display and export mesh tolerance (chordal deviation), mm; 0 = the default, 0.05 mm,
     // which suits small parts only: a body much larger than its tolerance is refused [MESH-2].
     double meshTolerance = 0;
+    // [BOM-1..3] How the thing is obtained (PLAN_BOM.md): "purchased", "manufactured" or "none" (an assembly
+    // or holder without material bodies of its own); empty = not declared yet (a design problem, not a load
+    // problem, so older projects still open).
+    std::string supplyMethod;
+    std::string manufacturingProcess;   // manufactured: fdm | resin | laser | cnc | other
+    bool willGenerateBom = false;       // a product: it gets a bill of materials and a print plan
 
     bool isTemplate() const { return !parameters.empty(); }
     std::string shortName() const;

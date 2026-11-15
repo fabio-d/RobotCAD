@@ -1,7 +1,7 @@
 // Snap-fit enclosure, part 3: the assembly. The lid sits on the base's rim; its
 // hooks reach into the windows and its holes line up with the bosses.
 const E = "enclosure::Enclosure";
-create_component(E, "Snap-fit enclosure: base and lid, closed. Origin at the centre of the base's outside bottom face, Z up.");
+create_component(E, "Snap-fit enclosure: base and lid, closed. Origin at the centre of the base's outside bottom face, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(E, "base", "enclosure::Base", {doc: "The open box"});
 add_instance(E, "lid", "enclosure::Lid", {doc: "The lid, closed on the base"});
 add_constraint(E, mate_fixed("base.rim_frame", "lid.underside_frame"));

@@ -180,6 +180,40 @@ private slots:
         }
     }
 
+    // [BOM-1] The supply properties round-trip; an invalid value is a load problem; a missing one is not.
+    void supplyPropertiesInXml() {
+        Component c;
+        c.qualifiedName = "p::Part";
+        c.supplyMethod = "manufactured";
+        c.manufacturingProcess = "resin";
+        c.willGenerateBom = true;
+        Layer l;
+        l.name = "body";
+        l.printFace = "base";
+        c.layers.push_back(l);
+        const std::string xml = io::componentToXml(c);
+        QVERIFY2(xml.find("supply=\"manufactured\"") != std::string::npos && xml.find("process=\"resin\"") != std::string::npos &&
+                     xml.find("bom=\"true\"") != std::string::npos && xml.find("print-face=\"base\"") != std::string::npos,
+                 xml.c_str());
+        std::vector<Problem> problems;
+        auto back = io::componentFromXml(xml, "p/Part.component.xml", problems);
+        QVERIFY(back && problems.empty());
+        QCOMPARE(QString::fromStdString(back->supplyMethod), QString("manufactured"));
+        QCOMPARE(QString::fromStdString(back->manufacturingProcess), QString("resin"));
+        QVERIFY(back->willGenerateBom);
+        QCOMPARE(QString::fromStdString(back->layers.at(0).printFace), QString("base"));
+        // Not part of the build cache keys: how a thing is obtained changes no geometry.
+        const std::string geo = io::componentGeometryText(c);
+        QVERIFY2(geo.find("supply=") == std::string::npos && geo.find("print-face") == std::string::npos &&
+                     geo.find("bom=") == std::string::npos, geo.c_str());
+        problems.clear();
+        auto none = io::componentFromXml("<?xml version=\"1.0\"?>\n<component name=\"p::Old\" format=\"1\"/>\n", "p/Old.component.xml", problems);
+        QVERIFY(none && problems.empty() && none->supplyMethod.empty());
+        problems.clear();
+        auto bad = io::componentFromXml("<?xml version=\"1.0\"?>\n<component name=\"p::Bad\" format=\"1\" supply=\"stolen\"/>\n", "p/Bad.component.xml", problems);
+        QVERIFY(!problems.empty());
+    }
+
     void emptyDirectoryIsNewProject() {
         QTemporaryDir dir;
         std::vector<Problem> problems;

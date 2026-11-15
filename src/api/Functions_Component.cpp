@@ -116,33 +116,172 @@ Impl exposeImpl(const std::string& kind) {
 
 } // namespace
 
+namespace {
+// [BOM-1] A supply method and process that go together.
+void checkSupply(script::CallContext& ctx, const std::string& method, const std::optional<std::string>& process) {
+    if (!isSupplyMethod(method))
+        throw badArgument(ctx, "supply_method is \"purchased\", \"manufactured\" or \"none\", not " + q(method));
+    if (method == "manufactured") {
+        if (!process || process->empty())
+            throw badArgument(ctx, "a manufactured Component needs manufacturing_process: \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\"");
+        if (!isManufacturingProcess(*process))
+            throw badArgument(ctx, "manufacturing_process is \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\", not " + q(*process));
+    } else if (process && !process->empty()) {
+        throw badArgument(ctx, "manufacturing_process is only for manufactured Components (this one is " + method + ")");
+    }
+}
+} // namespace
+
 void registerComponentFunctions(Registry& r) {
     r.add({.name = "create_component",
            .category = "components",
            .readOnly = false,
            .args = {{"name", "string", "qualified name, e.g. \"shapes::Cylinder\"; folders are created as needed", false},
-                    {"doc", "string", "what it is; where its origin is and which way its axes point", false}},
+                    {"doc", "string", "what it is; where its origin is and which way its axes point", false},
+                    {"properties", "{ supply_method: string, manufacturing_process?: string, will_generate_bom?: boolean }",
+                     "how it is obtained [BOM-1]: supply_method \"purchased\" (bought: a screw, a servo), \"manufactured\" "
+                     "(made: then manufacturing_process \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\") or \"none\" "
+                     "(an assembly or holder with no material bodies of its own); will_generate_bom: true for a product "
+                     "(it gets a bill of materials and a print plan)", false}},
            .returns = "{ ok: true }",
            .summary = "Create an empty Component (a reusable definition, like a class)",
            .description = "Creates a new, empty Component. A Component is a definition, not a physical part: it may "
                           "hold geometry, other Components' instances, or both. Its doc must say where its origin is "
-                          "and which way its axes point.",
+                          "and which way its axes point. Its properties say how it is obtained, for the bill of "
+                          "materials [BOM-1]; set_supply_method and set_will_generate_bom change them later.",
            .reply = "{ ok: true }.",
-           .errors = {"name already used", "invalid qualified name", "missing doc"},
-           .guides = {"glossary", "sketches"},
-           .example = "create_component(\"shapes::Plate\", \"Flat plate. Origin at a bottom corner, Z up.\");",
+           .errors = {"name already used", "invalid qualified name", "missing doc", "missing or invalid supply_method",
+                      "manufacturing_process missing (manufactured) or given (purchased, none)"},
+           .guides = {"glossary", "sketches", "bom"},
+           .example = "create_component(\"shapes::Plate\", \"Flat plate. Origin at a bottom corner, Z up.\", "
+                      "{supply_method: \"manufactured\", manufacturing_process: \"fdm\"});",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string qn = argString(ctx, a, 0, "name");
                std::string doc = argString(ctx, a, 1, "doc");
+               QJSValue props = argObject(ctx, a, 2, "properties", false);
                if (!isValidQualifiedName(qn))
                    throw reject("invalid_name", "create_component: " + q(qn) + " is not a valid qualified name", {}, "glossary");
                if (ctx.project.elementExists(qn))
                    throw reject("duplicate_name", "create_component: an element named " + q(qn) + " already exists", {}, "glossary");
                requireDoc(ctx, doc, "a Component");
+               const auto method = field(props, "supply_method");
+               if (!method)
+                   throw badArgument(ctx, "properties.supply_method is required: \"purchased\", \"manufactured\" "
+                                          "(with manufacturing_process) or \"none\" (guide \"bom\")");
+               checkSupply(ctx, *method, field(props, "manufacturing_process"));
+               const bool bom = boolField(props, "will_generate_bom");
                Component& c = ctx.project.editComponent(qn);
                c.qualifiedName = qn;
                c.doc = doc;
+               c.supplyMethod = *method;
+               c.manufacturingProcess = field(props, "manufacturing_process").value_or("");
+               c.willGenerateBom = bom;
                ctx.touched.insert(qn);
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_supply_method",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"supply_method", "string", "\"purchased\", \"manufactured\" or \"none\"", false},
+                    {"manufacturing_process", "string", "manufactured only: \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\"", true}},
+           .returns = "{ ok: true }",
+           .summary = "How a Component is obtained: bought, made (and how), or neither (an assembly) [BOM-1]",
+           .description = "Sets the Component's supply method for the bill of materials [BOM-1]. \"purchased\": a "
+                          "bought part (a screw, a servo); the BOM lists it and does not look inside. \"manufactured\": "
+                          "made, by manufacturing_process (fdm and resin parts go to the print plan). \"none\": an "
+                          "assembly or a holder with no material bodies of its own. A Component without one is a "
+                          "problem in check_design and the Problems pane.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component", "invalid supply_method or manufacturing_process",
+                      "manufacturing_process missing (manufactured) or given (purchased, none)",
+                      "none for a Component with material layers"},
+           .guides = {"bom"},
+           .setup = "create_component(\"parts::Bracket\", \"A bracket. Origin at its base, Z up.\", {supply_method: \"none\"});",
+           .example = "return set_supply_method(\"parts::Bracket\", \"manufactured\", \"fdm\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string method = argString(ctx, a, 1, "supply_method");
+               auto process = optArgString(ctx, a, 2, "manufacturing_process");
+               checkSupply(ctx, method, process);
+               Component& c = ctx.editComponent(comp);
+               if (method == "none")
+                   for (auto& l : c.layers)
+                       if (l.kind == "material")
+                           throw reject("invalid_argument",
+                                        "set_supply_method: " + q(comp) + " has the material layer " + q(l.name) +
+                                            ", so it is purchased or manufactured, not none",
+                                        "none is for assemblies and holders without material bodies of their own", "bom");
+               c.supplyMethod = method;
+               c.manufacturingProcess = process.value_or("");
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_will_generate_bom",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"on", "boolean", "true: this Component is a product, with a bill of materials and a print plan", false}},
+           .returns = "{ ok: true }",
+           .summary = "Mark a Component as a product: it gets a bill of materials and a print plan [BOM-2]",
+           .description = "A product (a BOM root) gets a bill of materials (update_bom, bom) and a print plan "
+                          "(print_plan, edit_print_plan) [BOM-2]. Templates (Components with parameters) cannot be "
+                          "products: make a Component that instances one with its arguments. Roots are "
+                          "list_elements().filter(e => e.will_generate_bom).",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component", "a template"},
+           .guides = {"bom"},
+           .example = "return set_will_generate_bom(\"Main\", true);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               if (a.size() < 2 || !a[1].isBool()) throw badArgument(ctx, "on is true or false");
+               const bool on = a[1].toBool();
+               Component& c = ctx.editComponent(comp);
+               if (on && c.isTemplate())
+                   throw reject("invalid_argument", "set_will_generate_bom: " + q(comp) + " is a template (it has parameters)",
+                                "make a Component that instances it with its arguments, and mark that one", "bom");
+               c.willGenerateBom = on;
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_print_face",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"layer", "string", "one of its material layers", false},
+                    {"anchor", "string", "a faces anchor of the Component that finds one planar face; omit to go back to the default", true}},
+           .returns = "{ ok: true }",
+           .summary = "The face a printed part lies on the bed with [BOM-4]",
+           .description = "For the print plan and 3MF export [BOM-4]: the parts of this layer are turned so that this "
+                          "face lies on the bed. Name a faces anchor (declare_anchor with a faces query) that finds "
+                          "one planar face. Without one, the largest planar face the part can stand on is used.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component or layer", "not a material layer", "not a faces anchor"},
+           .guides = {"bom", "labels"},
+           .setup = "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                    "declare_layer(\"Main\", \"plate\", \"material\", \"materials::PLA\", \"The plate\");",
+           .example = "return set_print_face(\"Main\", \"plate\");",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string layer = argString(ctx, a, 1, "layer");
+               std::string anchor = optArgString(ctx, a, 2, "anchor").value_or("");
+               Component& c = ctx.editComponent(comp);
+               Layer* l = nullptr;
+               for (auto& x : c.layers)
+                   if (x.name == layer) l = &x;
+               if (!l) requireMemberExists(ctx, c, "layer", layer);
+               if (l->kind != "material")
+                   throw reject("invalid_argument", "set_print_face: " + q(layer) + " is a construction layer: nothing of it is printed",
+                                {}, "bom");
+               if (!anchor.empty()) {
+                   const Anchor* an = c.anchor(anchor);
+                   if (!an) requireMemberExists(ctx, c, "anchor", anchor);
+                   if (an->type != "faces")
+                       throw reject("invalid_argument", "set_print_face: " + q(anchor) + " is a " + an->type + " anchor, not a faces anchor",
+                                    "declare_anchor(..., \"faces\", <a query that finds one planar face>, ...)", "labels");
+               }
+               l->printFace = anchor;
                return reply(ctx, {{"ok", true}});
            }});
 
@@ -183,7 +322,7 @@ void registerComponentFunctions(Registry& r) {
            .reply = "{ ok: true }.",
            .errors = {"unknown Component", "still instantiated (the instances are named)"},
            .guides = {"glossary"},
-           .setup = "create_component(\"Scratch\", \"Temporary test Component\");",
+           .setup = "create_component(\"Scratch\", \"Temporary test Component\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});",
            .example = "delete_component(\"Scratch\");",
            .impl = [](script::CallContext& ctx, const Args& a) {
                std::string qn = argString(ctx, a, 0, "name");

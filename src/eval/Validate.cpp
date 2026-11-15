@@ -8,6 +8,7 @@
 #include "geom/Build.h"
 
 #include <optional>
+#include <functional>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -850,6 +851,69 @@ std::optional<std::vector<Problem>> recallValidation(const std::shared_ptr<const
     for (auto& k : kept())
         if (k.component == component && k.revision.lock() == revision) return k.problems;
     return std::nullopt;
+}
+
+std::vector<Problem> supplyProblems(const Project& project, const std::string& qn) {
+    std::vector<Problem> out;
+    const Component* root = project.component(qn);
+    if (!root) return out;
+    auto own = [&](const Component& c, const std::string& inProduct) {
+        auto add = [&](const std::string& code, const std::string& message, const std::string& hint) {
+            Problem p;
+            p.code = code;
+            p.component = qn;
+            p.message = (inProduct.empty() ? "" : "in the product " + q(qn) + ": ") + message;
+            p.hint = hint;
+            p.guide = "bom";
+            p.members = {c.qualifiedName};
+            out.push_back(p);
+        };
+        const std::string n = q(c.qualifiedName);
+        if (c.supplyMethod.empty())
+            add("supply_method_missing", n + " does not say how it is obtained (supply_method)",
+                "set_supply_method(\"" + c.qualifiedName + "\", \"purchased\" | \"manufactured\" (with a process) | \"none\")");
+        else if (c.supplyMethod == "manufactured" && c.manufacturingProcess.empty())
+            add("manufacturing_process_missing", n + " is manufactured but says not how (manufacturing_process)",
+                "set_supply_method(\"" + c.qualifiedName + "\", \"manufactured\", \"fdm\" | \"resin\" | \"laser\" | \"cnc\" | \"other\")");
+        else if (c.supplyMethod != "manufactured" && !c.manufacturingProcess.empty())
+            add("manufacturing_process_unexpected", n + " is " + c.supplyMethod + " but has a manufacturing_process",
+                "set_supply_method(\"" + c.qualifiedName + "\", \"" + c.supplyMethod + "\") drops it");
+        if (c.supplyMethod == "none")
+            for (auto& l : c.layers)
+                if (l.kind == "material") {
+                    add("supply_none_with_bodies", n + " has the supply method none but the material layer " + q(l.name),
+                        "none is for assemblies without material bodies of their own: set purchased or manufactured");
+                    break;
+                }
+        if (c.willGenerateBom && c.isTemplate())
+            add("bom_on_template", n + " is a template (it has parameters) and cannot be a product",
+                "set_will_generate_bom(\"" + c.qualifiedName + "\", false); mark a Component that instances it");
+        for (auto& l : c.layers) {
+            if (l.printFace.empty()) continue;
+            const Anchor* a = c.anchor(l.printFace);
+            if (!a || a->type != "faces")
+                add("print_face_invalid", "layer " + q(l.name) + " of " + n + ": its print face " + q(l.printFace) +
+                                              " is not a faces anchor of the Component",
+                    "set_print_face(\"" + c.qualifiedName + "\", \"" + l.name + "\") goes back to the default");
+        }
+    };
+    own(*root, "");
+    // A product: every Component in it must say how it is obtained (a purchased one is not looked into).
+    if (root->willGenerateBom) {
+        std::set<std::string> seen{qn};
+        std::function<void(const Component&)> walk = [&](const Component& c) {
+            if (c.supplyMethod == "purchased") return;
+            for (auto& in : c.instances) {
+                if (!seen.insert(in.component).second) continue;
+                if (const Component* cc = project.component(in.component)) {
+                    own(*cc, qn);
+                    walk(*cc);
+                }
+            }
+        };
+        walk(*root);
+    }
+    return out;
 }
 
 } // namespace rc::eval

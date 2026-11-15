@@ -4,7 +4,7 @@
 // boss, and a snap window in each long wall for the lid's hooks.
 create_material("materials::ABS", "#3C6E9E", "Acrylonitrile butadiene styrene, injection moulded");
 const B = "enclosure::Base";
-create_component(B, "Base of the snap-fit enclosure: an open box. Origin at the centre of the outside bottom face, Z up, X along the length.");
+create_component(B, "Base of the snap-fit enclosure: an open box. Origin at the centre of the outside bottom face, Z up, X along the length.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 const dims = [
   ["length", 80, "Outside length along X"], ["width", 50, "Outside width along Y"], ["height", 25, "Outside height along Z, floor to rim"],
   ["wall", 2, "Wall thickness"], ["floor", 2, "Floor thickness"], ["corner_radius", 5, "Outside radius of the vertical corners"],

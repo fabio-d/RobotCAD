@@ -5,7 +5,7 @@ declare_anchor(C, "side_surface", "surface", analytic("cylinder(axis, radius)"),
 expose_anchor(C, "side_surface");
 
 const K = "shapes::Cone";
-create_component(K, "Right circular cone. Origin at the centre of the base, Z along the axis towards the apex.");
+create_component(K, "Right circular cone. Origin at the centre of the base, Z along the axis towards the apex.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_dimension(K, "radius", "mm", 10, "Radius of the base");
 declare_dimension(K, "height", "mm", 15, "Distance from the base to the apex");
 declare_layer(K, "solid", "material", "materials::plastics::PLA", "The cone body");

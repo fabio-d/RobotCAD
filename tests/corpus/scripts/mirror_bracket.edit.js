@@ -2,7 +2,7 @@
 // mirrored one is placed with an explicitly mirrored frame (mirror-to-mirror mate).
 create_material("m::PLA", "#E0C060", "PLA");
 const F = "arm::Flap";
-create_component(F, "A small flap. Origin at its hinge, Z along the hinge axis.");
+create_component(F, "A small flap. Origin at its hinge, Z along the hinge axis.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(F, "flap", "material", "m::PLA", "The flap");
 create_sketch(F, "s", "origin.xy");
 add_sketch_entity(F, "s", rectangle("r", {width: 10, height: 8, centre: [0, -5]}));
@@ -14,7 +14,7 @@ add_feature(F, extrude("plate", {sketch: "s", distance: 2, layer: "flap"}));
 expose_anchor(F, "origin", {as: "hub_frame"});
 
 const B = "arm::Bracket";
-create_component(B, "A plate with an off-centre hole and a hinged flap. Origin at the mounting corner, Z up.");
+create_component(B, "A plate with an off-centre hole and a hinged flap. Origin at the mounting corner, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(B, "plate", "material", "m::PLA", "The plate");
 declare_layer(B, "hole", "construction", {role: "operand"}, "The hole");
 create_sketch(B, "s", "origin.xy");

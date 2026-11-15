@@ -100,7 +100,10 @@ chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
 (render_view) and measurements, mesh export (the export_mesh tool: STL or OBJ), and
 mirrored instances (the other-hand part; their frames are left-handed: read
 get_guide("mirroring") first), and blueprints (reference images to trace, added with the
-add_blueprint tool: get_guide("blueprints")). Not yet:
+add_blueprint tool: get_guide("blueprints")), and how each Component is obtained:
+create_component requires {supply_method: "purchased" | "manufactured" (with
+manufacturing_process) | "none"}; a product (will_generate_bom) gets a bill of materials
+and a print plan (get_guide("bom")). Not yet:
 closed loops, envelopes and snapshots, import, STEP and URDF export; their functions do not
 exist yet (get_guide("known_gaps")). Contact between
 bodies is not simulated. A solver that does not converge has not proven that no solution

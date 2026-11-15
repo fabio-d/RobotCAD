@@ -2,7 +2,7 @@
 // parent cuts it into the plate the servo sits on, in that instance only.
 create_material("materials::Aluminium", "#A8B0BC", "Aluminium plate stock");
 const P = "demo::Plate";
-create_component(P, "Rectangular plate. Origin at the bottom front-left corner, Z up.");
+create_component(P, "Rectangular plate. Origin at the bottom front-left corner, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(P, "solid", "material", "materials::Aluminium", "The plate body");
 create_sketch(P, "outline", "origin.xy");
 add_sketch_entity(P, "outline", rectangle("edge", {width: 60, height: 40, corner: [0, 0]}));
@@ -15,7 +15,7 @@ expose_anchor(P, "top_frame");
 expose_layer(P, "solid");
 
 const V = "demo::Servo";
-create_component(V, "A servo block. Origin at the centre of its base, Z up.");
+create_component(V, "A servo block. Origin at the centre of its base, Z up.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 declare_layer(V, "case", "material", "materials::Aluminium", "The servo case");
 declare_layer(V, "screw_clearance", "construction", {role: "operand"}, "Room for the two M3 mounting screws, downwards from the base");
 create_sketch(V, "base", "origin.xy");
@@ -38,7 +38,7 @@ expose_anchor(V, "screw_left_axis");
 expose_layer(V, "screw_clearance");
 
 const M = "demo::Mount";
-create_component(M, "Two identical plates; a servo sits on the left one. Origin at the left plate's bottom-left corner.");
+create_component(M, "Two identical plates; a servo sits on the left one. Origin at the left plate's bottom-left corner.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(M, "left_plate", P, {doc: "Plate carrying the servo"});
 add_instance(M, "right_plate", P, {doc: "Spare plate, not drilled"});
 add_instance(M, "servo", V, {doc: "The servo"});
