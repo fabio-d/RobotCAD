@@ -42,6 +42,7 @@ enum Counter : int {
     MotionSamplesMoved,  // [PERF-11] check_motion samples placed by moving the home bodies
     InterferenceCacheHits,   // [PERF-12] pairs whose common volume was known
     MeshCacheHits,       // [PERF-13] display meshes reused by shape identity
+    SceneLevelsMoved,    // [UI-M3] levels whose anchors and sketches were placed from home
     kCount
 };
 
@@ -52,7 +53,7 @@ inline const char* name(int c) {
                               "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses",
                               "geometry builds", "interference checks", "validations", "pose steps retried with geometry free",
                               "scene anchors+sketches", "scene bodies", "solve: jacobian", "solve: line search",
-                              "interference booleans", "interference overlaps", "motion samples moved, not rebuilt", "interference cache hits", "mesh cache hits"};
+                              "interference booleans", "interference overlaps", "motion samples moved, not rebuilt", "interference cache hits", "mesh cache hits", "scene levels placed from home"};
     return n[c];
 }
 

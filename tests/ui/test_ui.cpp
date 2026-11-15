@@ -300,6 +300,23 @@ private slots:
                 if (std::abs(bm[size_t(k)] - bh[size_t(k)]) > 0.5f) { ++movedBodies; break; }
         }
         QVERIFY(movedBodies > 0);
+        // A second pose moves the kept system again (from the pins of the first): still where a rebuild puts
+        // every body, anchor and curve.
+        std::map<std::string, double> pose2 = pose;
+        for (auto& [k, v] : pose2) v -= 0.9;
+        Scene moved2 = buildScene(*project, qn, problems, &pose2, nullptr, nullptr, project);
+        Scene rebuilt2 = buildScene(*project, qn, problems, &pose2);
+        QCOMPARE(moved2.bodies.size(), rebuilt2.bodies.size());
+        for (size_t i = 0; i < moved2.bodies.size(); ++i) {
+            const auto bm = box(moved2.bodies[i]), bb = box(rebuilt2.bodies[i]);
+            for (int k = 0; k < 6; ++k) QVERIFY2(std::abs(bm[size_t(k)] - bb[size_t(k)]) < 0.2f, moved2.bodies[i].id.c_str());
+        }
+        QCOMPARE(moved2.anchors.size(), rebuilt2.anchors.size());
+        for (size_t i = 0; i < moved2.anchors.size(); ++i) {
+            QCOMPARE(moved2.anchors[i].id, rebuilt2.anchors[i].id);
+            QVERIFY2((moved2.anchors[i].origin - rebuilt2.anchors[i].origin).length() < 1e-3f, moved2.anchors[i].id.c_str());
+        }
+        QCOMPARE(moved2.curves.size(), rebuilt2.curves.size());
     }
 
     // [PERF-13] Children are placed by location, so an edit that leaves the parts alone reuses their meshes

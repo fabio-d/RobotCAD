@@ -8,6 +8,11 @@
 #include "geom/Build.h"
 
 #include <optional>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <list>
 #include <mutex>
 #include <algorithm>
 #include <cmath>
@@ -642,6 +647,53 @@ ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Ch
     return out;
 }
 
+namespace {
+// [RED-5, PERF-14] The generic rank of the design blocks, cached by the system's content key (its unknowns
+// with exact values, blocks and expression graph: everything the rank depends on). An edit that leaves the
+// constraint system as it was (a doc, a feature, a layer) does not compute it again: on the dog it is three
+// sparse ranks of the whole assembly, about 0.5 s. ROBOTCAD_ANALYSIS_CACHE=off|verify, like the DOF report.
+int cachedGenericRank(const ComponentSystem& cs, const std::vector<double>& x, const std::vector<int>& blocks) {
+    static const int mode = [] {
+        const char* e = std::getenv("ROBOTCAD_ANALYSIS_CACHE");
+        return e && !std::strcmp(e, "off") ? 0 : e && !std::strcmp(e, "verify") ? 2 : 1;
+    }();
+    if (mode == 0) return cs.system().genericRank(x, blocks);
+    struct Key {
+        std::pair<std::uint64_t, std::uint64_t> content;
+        std::vector<int> blocks;
+        auto operator<=>(const Key&) const = default;
+    };
+    static std::mutex m;
+    static std::map<Key, int> cache;
+    static std::list<Key> order;   // oldest first
+    Key k{cs.contentKey(), blocks};
+    {
+        std::lock_guard<std::mutex> lock(m);
+        if (auto it = cache.find(k); it != cache.end()) {
+            if (mode == 2) {
+                const int fresh = cs.system().genericRank(x, blocks);
+                if (fresh != it->second) {
+                    std::fprintf(stderr, "rank cache mismatch for %s: %d cached, %d fresh\n",
+                                 cs.component().qualifiedName.c_str(), it->second, fresh);
+                    std::abort();
+                }
+            }
+            return it->second;
+        }
+    }
+    const int rank = cs.system().genericRank(x, blocks);
+    std::lock_guard<std::mutex> lock(m);
+    if (cache.emplace(k, rank).second) {
+        order.push_back(k);
+        if (order.size() > 256) {
+            cache.erase(order.front());
+            order.pop_front();
+        }
+    }
+    return rank;
+}
+} // namespace
+
 std::vector<Problem> validateComponent(const Project& project, const std::string& qn, ComponentSystem* solved) {
     solver::profile::Scope ps(solver::profile::Validations);
     std::vector<Problem> out;
@@ -673,7 +725,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         for (int b : blocks) nominal += sys.blocks[size_t(b)].nominal;
         int aux = 0;
         for (int b : blocks) aux += sys.blocks[size_t(b)].aux;
-        int rank = sys.genericRank(x, blocks);
+        int rank = cachedGenericRank(cs, x, blocks);
         if (rank - aux < nominal) {
             // Find the first constraint (in order) that is redundant with those before it.
             std::vector<int> prefix;
