@@ -1,6 +1,10 @@
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 // robotcad_compare: are two versions of a design the same, in results?
 //
-//   robotcad_compare <project A> <project B> <Component> [--samples N]
+//   robotcad_compare <project A> <project B> <Component> [--samples N] [--b-sequential-cuts]
 //
 // Builds the Component in both projects at its named poses and at N deterministic random joint
 // samples (default 6), and compares, matched by path:
@@ -101,6 +105,11 @@ int main(int argc, char** argv) {
     int samples = 6;
     for (int i = 4; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--samples") samples = std::atoi(argv[i + 1]);
+    // --b-sequential-cuts: B is built with each cut modifier on its own (PERF-18), A batched: the same project
+    // twice shows whether batching changes any result.
+    bool bSequential = false;
+    for (int i = 4; i < argc; ++i)
+        if (std::string(argv[i]) == "--b-sequential-cuts") bSequential = true;
     std::vector<Problem> pa, pb;
     Project A = io::loadProject(dirA, pa), B = io::loadProject(dirB, pb);
     if (!A.component(comp) || !B.component(comp)) {
@@ -131,7 +140,10 @@ int main(int argc, char** argv) {
     double worstXor = 0, worstAnchor = 0;
     std::set<std::string> axisDiffs, onlyA, onlyB;
     for (auto& [label, target] : targets) {
-        Snapshot a = take(A, comp, target), b = take(B, comp, target);
+        if (bSequential) { geom::setBatchCuts(true); geom::clearBuildCache(); }
+        Snapshot a = take(A, comp, target);
+        if (bSequential) { geom::setBatchCuts(false); geom::clearBuildCache(); }
+        Snapshot b = take(B, comp, target);
         std::printf("== %s\n", label.c_str());
         if (!a.ok || !b.ok) {
             std::printf("   A: %s  B: %s\n", a.ok ? "ok" : a.why.c_str(), b.ok ? "ok" : b.why.c_str());
@@ -149,14 +161,41 @@ int main(int argc, char** argv) {
             if (it == b.bodies.end()) { onlyA.insert("body " + key); ++bad; continue; }
             const geom::Body* bb = it->second;
             double va = volume(*ba->shape), vb = volume(*bb->shape);
-            double common = volume(BRepAlgoAPI_Common(*ba->shape, *bb->shape).Shape());
+            // Fuzzy, as the build's booleans: two copies of one solid have coincident faces, which an exact
+            // common can miss entirely.
+            double common = 0;
+            {
+                BRepAlgoAPI_Common op;
+                TopTools_ListOfShape args, tools;
+                args.Append(*ba->shape);
+                tools.Append(*bb->shape);
+                op.SetArguments(args);
+                op.SetTools(tools);
+                op.SetFuzzyValue(1e-5);
+                op.Build();
+                if (op.IsDone()) common = volume(op.Shape());
+            }
             double x = std::max(0.0, va + vb - 2 * common);
             worstXor = std::max(worstXor, x);
             ++compared;
+            auto faces = [](const TopoDS_Shape& sh) { int n = 0; for (TopExp_Explorer e(sh, TopAbs_FACE); e.More(); e.Next()) ++n; return n; };
+            const int fa = faces(*ba->shape), fb = faces(*bb->shape);
+            if (fa != fb) {
+                std::printf("   body %s: %d faces in A, %d in B (same solid split differently)\n", key.c_str(), fa, fb);
+                ++bad;
+            }
             const bool differ = x > 1e-6 * std::max(1.0, va);
             if (differ || ba->material != bb->material) {
                 std::printf("   body %s: volume A %.6f B %.6f, in one but not the other %.6f mm3, material %s / %s\n",
                             key.c_str(), va, vb, x, ba->material.c_str(), bb->material.c_str());
+                Bnd_Box xa, xb;
+                BRepBndLib::AddOptimal(*ba->shape, xa, false, false);
+                BRepBndLib::AddOptimal(*bb->shape, xb, false, false);
+                double a0, a1, a2, a3, a4, a5, b0, b1, b2, b3, b4, b5;
+                xa.Get(a0, a1, a2, a3, a4, a5);
+                xb.Get(b0, b1, b2, b3, b4, b5);
+                std::printf("     box A (%.4f %.4f %.4f)-(%.4f %.4f %.4f) B (%.4f %.4f %.4f)-(%.4f %.4f %.4f)\n", a0, a1, a2, a3,
+                            a4, a5, b0, b1, b2, b3, b4, b5);
                 ++bad;
             }
             if (ba->mirrored != bb->mirrored)

@@ -110,10 +110,14 @@ struct BuildCacheStats {
     uint64_t hits = 0, misses = 0, evictions = 0;
     uint64_t stepHits = 0, stepStores = 0;   // [BLD-C8] step nodes restored and stored
     uint64_t waits = 0;                      // [PERF-15] callers that waited for the same build in progress
+    uint64_t cutRuns = 0;                    // [PERF-18] runs of cuts applied as one boolean
     size_t entries = 0, bytes = 0;
 };
 BuildCacheStats buildCacheStats();
 void clearBuildCache();
+// [PERF-18] Consecutive cuts of one target as one boolean (default on; ROBOTCAD_BATCH_CUTS=0). For comparisons
+// and tests; the build cache does not know the setting, so clear it when switching.
+void setBatchCuts(bool on);
 
 // [LAY-5] Keep-out volumes must stay empty: material parts from outside the instance
 // that declares a keep-out must not enter it.

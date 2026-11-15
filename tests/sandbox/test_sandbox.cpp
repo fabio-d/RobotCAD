@@ -18,6 +18,10 @@
 #include <lib3mf_implicit.hpp>
 #include <zip.h>
 #include <set>
+#include <cmath>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp_Explorer.hxx>
 
 using namespace rc;
 using namespace rc::script;
@@ -997,6 +1001,76 @@ private slots:
         // Free again: accepted.
         auto later = ses.submit("query", s("return 2;"));
         QVERIFY(!later.result().isError);
+    }
+
+    void cutRunsMatchOneByOne() {
+        // [PERF-18] Consecutive cuts of one target are one boolean; the result is the one the cuts give one by one
+        // (same volume, same faces, same problems). Order holds: a feature between cuts ends a run (the bore
+        // cut after the boss goes through the boss); screw holes starting on a pocket's floor leave no split faces;
+        // a cut that misses still reports it (that run is applied one by one).
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"walls\", \"material\", \"materials::PLA\", \"Block\");\n"
+            "for (const n of [\"pocket\", \"holes\", \"slot\", \"bore\", \"far\"])\n"
+            "    declare_layer(\"Main\", n, \"construction\", {role: \"operand\"}, \"Operand \" + n);\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"pocket_outline\", {width: 10, height: 8, centre: [-10, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"slot_outline\", {width: 4, height: 20, centre: [3, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"bore_outline\", {radius: 1, centre: [12, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"far_outline\", {radius: 1, centre: [100, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", circle(\"boss_outline\", {radius: 3, centre: [12, 0]}));\n"
+            "create_sketch(\"Main\", \"floor\", \"translate(origin.xy, 0mm, 0mm, 4mm)\");\n"
+            "add_sketch_entity(\"Main\", \"floor\", circle(\"hole_a\", {radius: 1, centre: [-12, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"floor\", circle(\"hole_b\", {radius: 1, centre: [-8, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"block\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"walls\"}));\n"
+            "add_feature(\"Main\", extrude(\"pocket_volume\", {sketch: \"base\", profile: [\"pocket_outline\"], distance: 4, layer: \"pocket\"}));\n"
+            "add_feature(\"Main\", extrude(\"hole_volume\", {sketch: \"floor\", profile: [\"hole_a\", \"hole_b\"], distance: 10, layer: \"holes\"}));\n"
+            "add_feature(\"Main\", extrude(\"slot_volume\", {sketch: \"base\", profile: [\"slot_outline\"], distance: 3, layer: \"slot\"}));\n"
+            "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"base\", profile: [\"bore_outline\"], extent: \"through\", layer: \"bore\"}));\n"
+            "add_feature(\"Main\", extrude(\"far_volume\", {sketch: \"base\", profile: [\"far_outline\"], distance: 5, layer: \"far\"}));\n"
+            "add_modifier(\"Main\", \"pocket_cut\", \"cut\", \"pocket\", [\"walls\"], \"Pocket from below\");\n"
+            "add_modifier(\"Main\", \"holes_cut\", \"cut\", \"holes\", [\"walls\"], \"Holes from the pocket floor up\");\n"
+            "add_modifier(\"Main\", \"slot_cut\", \"cut\", \"slot\", [\"walls\"], \"Slot from below\");\n"
+            "add_feature(\"Main\", extrude(\"boss\", {sketch: \"base\", profile: [\"boss_outline\"], distance: 14, layer: \"walls\"}));\n"
+            "add_modifier(\"Main\", \"bore_cut\", \"cut\", \"bore\", [\"walls\"], \"Bore through the boss\");\n"
+            "add_modifier(\"Main\", \"far_cut\", \"cut\", \"far\", [\"walls\"], \"Misses the block\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto project = ses.revisions().current().project;
+        struct Result { double volume = 0; int faces = 0; std::set<std::string> codes; };
+        auto take = [&](bool batch) {
+            geom::setBatchCuts(batch);
+            geom::clearBuildCache();
+            eval::ComponentSystem cs(*project, *project->component("Main"), project->resolvedFor("Main"));
+            geom::BuildOptions noMesh;
+            noMesh.tessellate = false;
+            auto built = geom::build(*project, cs, noMesh);
+            Result out;
+            for (auto& p : built.problems) out.codes.insert(p.code);
+            for (auto& b : built.bodies)
+                if (b.layer == "walls" && b.shape) {
+                    GProp_GProps g;
+                    BRepGProp::VolumeProperties(*b.shape, g);
+                    out.volume += g.Mass();
+                    for (TopExp_Explorer ex(*b.shape, TopAbs_FACE); ex.More(); ex.Next()) ++out.faces;
+                }
+            return out;
+        };
+        const Result one = take(false);
+        const auto runsBefore = geom::buildCacheStats().cutRuns;
+        const Result batched = take(true);
+        QVERIFY2(geom::buildCacheStats().cutRuns > runsBefore, "pocket, holes and slot were not cut as one run");
+        geom::setBatchCuts(true);
+        geom::clearBuildCache();
+        QVERIFY2(std::fabs(one.volume - batched.volume) < 1e-6, qPrintable(QString("%1 vs %2").arg(one.volume).arg(batched.volume)));
+        QCOMPARE(batched.faces, one.faces);
+        QVERIFY(batched.codes == one.codes);
+        QVERIFY2(batched.codes.count("modifier_misses"), "the cut that misses is reported");
+        // The block, less pocket, holes, slot and bore, plus the boss above it (the bore goes through the boss).
+        const double pi = 3.14159265358979323846;
+        const double expected = 40 * 30 * 10 - 10 * 8 * 4 - 2 * pi * 1 * 1 * 6 - 4 * 20 * 3 + pi * 9 * 4 - pi * 1 * 14;
+        QVERIFY2(std::fabs(batched.volume - expected) < 0.05, qPrintable(QString("%1 vs %2").arg(batched.volume).arg(expected)));
     }
 
     void stepNodesReuseEarlierSteps() {

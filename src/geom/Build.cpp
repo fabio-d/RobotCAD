@@ -180,6 +180,7 @@ TopoDS_Edge makeEdge(const eval::EntityGeometry& g, const eval::Placement& pl, b
 }
 
 Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLabels* labels) {
+    solver::profile::Scope ps(solver::profile::Tessellations);
     Mesh m;
     // A topology copy (curves and surfaces shared), meshed: the mesh then depends only on the shape and
     // the tolerance. The mesher keeps a triangulation already on a face when it is fine enough, and
@@ -987,6 +988,181 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
     }
 }
 
+// [PERF-18] A run of consecutive cut modifiers with the same single target, as one boolean with all their
+// operands as tools: the target is intersected once instead of once per modifier (the dog's body frame takes
+// 21 cuts, a leg 16). Exactly what the modifiers do one by one when they cut disjoint places; whenever the
+// precise per-modifier answer matters (a modifier that misses, nothing left, a sliver, an invalid solid, a
+// kernel failure, an operand or target that does not resolve) it returns false and changes nothing, and the
+// caller applies them one by one, which reports that answer. ROBOTCAD_BATCH_CUTS=0 turns it off.
+std::atomic<int>& batchCutsSetting() {   // -1: from the environment
+    static std::atomic<int> v{-1};
+    return v;
+}
+bool batchCutsOn() {
+    static const bool env = [] {
+        const char* e = std::getenv("ROBOTCAD_BATCH_CUTS");
+        return !(e && std::string(e) == "0");
+    }();
+    const int v = batchCutsSetting().load();
+    return v < 0 ? env : v != 0;
+}
+
+std::atomic<uint64_t>& cutRunCount() {
+    static std::atomic<uint64_t> n{0};
+    return n;
+}
+
+bool applyCutRun(eval::ComponentSystem& cs, BuildResult& res, const std::vector<const Modifier*>& run) {
+    if (run.size() < 2) return false;
+    const std::string& tpath = run.front()->targets.front();
+    std::string why;
+    auto tWhere = resolveLayer(cs, tpath, why);
+    if (!tWhere) return false;
+    std::vector<size_t> targets;
+    for (size_t i = 0; i < res.bodies.size(); ++i)
+        if (bodyIn(res.bodies[i], *tWhere) && res.bodies[i].shape) targets.push_back(i);
+    if (targets.empty()) return false;
+    Bnd_Box tbox;
+    for (size_t i : targets) {
+        tbox.Update(res.bodies[i].bboxMin[0], res.bodies[i].bboxMin[1], res.bodies[i].bboxMin[2]);
+        tbox.Update(res.bodies[i].bboxMax[0], res.bodies[i].bboxMax[1], res.bodies[i].bboxMax[2]);
+    }
+    BRep_Builder bb;
+    TopoDS_Compound tool;
+    bb.MakeCompound(tool);
+    std::vector<LabelledShape> toolParts;
+    std::vector<std::vector<TopoDS_Shape>> toolsOf(run.size());   // each modifier's tool shapes
+    std::vector<std::pair<size_t, LabelledShape>> sizedKeep;      // through operands, shown at the size used
+    for (size_t k = 0; k < run.size(); ++k) {
+        auto opWhere = resolveLayer(cs, run[k]->operand, why);
+        if (!opWhere || *opWhere == *tWhere) return false;
+        bool any = false;
+        for (size_t i = 0; i < res.bodies.size(); ++i) {
+            const Body& ob = res.bodies[i];
+            if (!bodyIn(ob, *opWhere)) continue;
+            if (ob.through) {
+                auto sized = sizeThrough(*ob.through, tbox);
+                if (!sized) return false;
+                bb.Add(tool, sized->shape);
+                toolParts.push_back(*sized);
+                toolsOf[k].push_back(sized->shape);
+                sizedKeep.push_back({i, *sized});
+                any = true;
+            } else if (ob.shape) {
+                bb.Add(tool, *ob.shape);
+                toolParts.push_back({*ob.shape, ob.labels});
+                toolsOf[k].push_back(*ob.shape);
+                any = true;
+            }
+        }
+        if (!any) return false;
+    }
+    std::vector<Body> produced;
+    try {
+        // The tools fused first: tools that meet on a common face (screw holes starting on a recess's floor)
+        // then leave no split faces in the target, as the cuts one by one would not.
+        TopTools_ListOfShape fArgs, fTools;
+        fArgs.Append(toolParts[0].shape);
+        for (size_t k = 1; k < toolParts.size(); ++k) fTools.Append(toolParts[k].shape);
+        BRepAlgoAPI_Fuse fuse;
+        fuse.SetArguments(fArgs);
+        fuse.SetTools(fTools);
+        fuse.SetFuzzyValue(kFuzzy);
+        fuse.SetRunParallel(parallelBooleans());
+        fuse.SetNonDestructive(true);
+        fuse.Build();
+        if (!fuse.IsDone() || fuse.HasErrors()) return false;
+        fuse.SimplifyResult();
+        const TopoDS_Shape fused = fuse.Shape();
+        const LabelledShape fusedTool{fused, carryLabels(fuse, toolParts, fused)};
+        // A tool face as it is in the fused tool (pieces, or itself), for the history of the cut.
+        auto inFused = [&](const TopoDS_Shape& f) {
+            std::vector<TopoDS_Shape> out;
+            const TopTools_ListOfShape& mod = fuse.Modified(f);
+            if (!mod.IsEmpty())
+                for (TopTools_ListIteratorOfListOfShape it(mod); it.More(); it.Next()) out.push_back(it.Value());
+            else if (!fuse.IsDeleted(f))
+                out.push_back(f);
+            return out;
+        };
+        for (size_t i : targets) {
+            const Body& tb = res.bodies[i];
+            std::vector<LabelledShape> inputs{fusedTool, {*tb.shape, tb.labels}};
+            BRepAlgoAPI_Cut op;
+            setUpBoolean(op, *tb.shape, fused);
+            op.Build();
+            if (!op.IsDone() || op.HasErrors()) return false;
+            op.SimplifyResult();
+            const TopoDS_Shape out = op.Shape();
+            // Each modifier must take something away: some face of its tool is in the result.
+            for (auto& shapes : toolsOf) {
+                bool touched = false;
+                for (auto& sh : shapes) {
+                    for (TopExp_Explorer ex(sh, TopAbs_FACE); ex.More() && !touched; ex.Next())
+                        for (auto& f : inFused(ex.Current()))
+                            if (!op.IsDeleted(f)) { touched = true; break; }
+                    if (touched) break;
+                }
+                if (!touched) return false;
+            }
+            const FaceLabelsPtr outLabels = carryLabels(op, inputs, out);
+            auto solids = solidsOf(out);
+            if (solids.empty()) return false;
+            int index = 0;
+            for (auto& s2 : solids) {
+                ++index;
+                Bnd_Box sb;
+                BRepBndLib::AddOptimal(s2, sb, false, false);
+                if (sb.IsVoid()) return false;
+                double bx0, by0, bz0, bx1, by1, bz1;
+                sb.Get(bx0, by0, bz0, bx1, by1, bz1);
+                if (std::min({bx1 - bx0, by1 - by0, bz1 - bz0}) < kMinFeatureSize) return false;
+                std::string w2;
+                double vol;
+                if (!validSolid(s2, w2, vol)) return false;
+                Body nb = tb;
+                nb.name = solids.size() > 1 ? tb.layer + "#" + std::to_string(index) : tb.layer;
+                for (auto* m : run) nb.features.push_back(m->name);
+                nb.shape = std::make_shared<TopoDS_Shape>(s2);
+                nb.labels = outLabels ? restrictLabels(*outLabels, s2) : nullptr;
+                nb.through.reset();
+                nb.mesh = Mesh{};
+                nb.bboxMin[0] = bx0; nb.bboxMin[1] = by0; nb.bboxMin[2] = bz0;
+                nb.bboxMax[0] = bx1; nb.bboxMax[1] = by1; nb.bboxMax[2] = bz1;
+                produced.push_back(std::move(nb));
+            }
+        }
+    } catch (const Standard_Failure&) {
+        return false;
+    }
+    // Commit: as the modifiers one by one would leave it.
+    for (auto& [i, sized] : sizedKeep) {
+        Body& keep = res.bodies[i];
+        keep.shape = std::make_shared<TopoDS_Shape>(sized.shape);
+        keep.labels = sized.labels;
+        keep.mesh = Mesh{};
+        Bnd_Box kb;
+        BRepBndLib::AddOptimal(sized.shape, kb, false, false);
+        if (!kb.IsVoid()) kb.Get(keep.bboxMin[0], keep.bboxMin[1], keep.bboxMin[2], keep.bboxMax[0], keep.bboxMax[1], keep.bboxMax[2]);
+    }
+    std::sort(targets.rbegin(), targets.rend());
+    for (size_t i : targets) res.bodies.erase(res.bodies.begin() + long(i));
+    std::set<std::pair<std::string, std::string>> renumber;
+    for (auto& b : produced) {
+        renumber.insert({b.instance, b.layer});
+        res.bodies.push_back(std::move(b));
+    }
+    for (auto& [inst, lay] : renumber) {
+        std::vector<Body*> same;
+        for (auto& b : res.bodies)
+            if (b.instance == inst && b.layer == lay) same.push_back(&b);
+        for (size_t k = 0; k < same.size(); ++k) same[k]->name = same.size() > 1 ? lay + "#" + std::to_string(k + 1) : lay;
+    }
+    return true;
+}
+
+void setBatchCuts(bool on) { batchCutsSetting().store(on ? 1 : 0); }
+
 std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built) {
     std::vector<Problem> out;
     for (auto& k : built.bodies) {
@@ -1557,6 +1733,20 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     BuildResult res;
     const Component& comp = cs.component();
     const std::string& qn = comp.qualifiedName;
+    // ROBOTCAD_PROFILE: each Component's build time, its own part apart from its children's.
+    struct BuildTimer {
+        const std::string& qn;
+        bool on = solver::profile::enabled();
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        double children = 0, placing = 0, merges = 0, meshing = 0;
+        ~BuildTimer() {
+            if (!on) return;
+            const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (total >= 0.05)
+                std::fprintf(stderr, "[profile] build %s: %.3f s, own %.3f s (placing %.3f, merges %.3f, meshing %.3f)\n",
+                             qn.c_str(), total, total - children, placing, merges, meshing);
+        }
+    } buildTimer{qn};
     eval::AnchorEvaluator anchors(cs);
     auto geometry = cs.sketchGeometry();
     auto fail = [&](Problem p) { res.problems.push_back(std::move(p)); };
@@ -1579,10 +1769,13 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     // meshing the placed part, so the mesh depended on the path (a cache hit or not).
     BuildOptions childOpt = opt;
     childOpt.tessellate = false;
+    const auto loopStart = std::chrono::steady_clock::now();
     for (auto& name : cs.childNames()) {
         eval::ComponentSystem* child = cs.child(name);
         const Instance* decl = comp.instance(name);
+        const auto childStart = std::chrono::steady_clock::now();
         BuildResult sub = buildCached(project, *child, childOpt, memo);
+        buildTimer.children += std::chrono::duration<double>(std::chrono::steady_clock::now() - childStart).count();
         for (auto p : sub.problems) {
             p.message = "in instance " + q(name) + " (" + child->component().qualifiedName + "): " + p.message;
             p.component = qn;
@@ -1669,10 +1862,13 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             res.bodies.push_back(std::move(b));
         }
     }
+    buildTimer.placing = std::chrono::duration<double>(std::chrono::steady_clock::now() - loopStart).count() - buildTimer.children;
 
     // [LAY-6] Layers that collect child layers, before this Component's own steps:
     // own features then fuse with the merged bodies, and modifiers cut them.
+    const auto mergeStart = std::chrono::steady_clock::now();
     applyMerges(project, cs, res);
+    buildTimer.merges = std::chrono::duration<double>(std::chrono::steady_clock::now() - mergeStart).count();
 
     // This Component's own bodies of a layer (merged child bodies included).
     auto layerBodies = [&](const std::string& layerName) {
@@ -2242,6 +2438,29 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         if (si > firstStep) storeNode(si - 1);   // the state after the previous step
         const StepRef& st = steps[si];
         if (st.modifier) {
+            // [PERF-18] Consecutive cuts of the same single target: one boolean (nodes only after the run).
+            std::vector<const Modifier*> run;
+            if (batchCutsOn())
+                for (size_t sj = si; sj < steps.size() && steps[sj].modifier; ++sj) {
+                    const Modifier& m = *steps[sj].modifier;
+                    if (m.op != "cut" || m.targets.size() != 1 || m.targets != st.modifier->targets ||
+                        m.operand == m.targets.front() || !eval::requiresHolds(m.requires_, comp, cs.params()))
+                        break;
+                    // A through operand is sized from the target's box as the cuts before it left it: it starts a run.
+                    if (!run.empty()) {
+                        std::string why;
+                        auto where = resolveLayer(cs, m.operand, why);
+                        if (!where) break;
+                        if (std::any_of(res.bodies.begin(), res.bodies.end(), [&](const Body& b) { return b.through && bodyIn(b, *where); }))
+                            break;
+                    }
+                    run.push_back(&m);
+                }
+            if (run.size() > 1 && applyCutRun(cs, res, run)) {
+                cutRunCount().fetch_add(1);
+                si += run.size() - 1;
+                continue;
+            }
             applyModifiers(project, cs, res, &st.modifier->name);
             continue;
         }
@@ -2833,9 +3052,11 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             const Layer* l = cs.component().layer(b.layer);
             b.meshTolerance = l && l->meshTolerance > 0 ? l->meshTolerance : cs.component().meshTolerance;
         }
+    const auto meshStart = std::chrono::steady_clock::now();
     if (opt.tessellate)
         for (auto& b : res.bodies)
             if (b.shape && b.mesh.empty()) b.mesh = meshOfBody(b, opt);
+    buildTimer.meshing = std::chrono::duration<double>(std::chrono::steady_clock::now() - meshStart).count();
     if (restored && verifyMode()) {
         // [BLD-C4, BLD-C8] A restored node must give exactly what building every step gives.
         noStepNodes() = true;
@@ -3430,6 +3651,7 @@ BuildCacheStats buildCacheStats() {
     Cache& c = cache();
     std::lock_guard lock(c.mutex);
     BuildCacheStats s = c.stats;
+    s.cutRuns = cutRunCount().load();
     s.entries = c.entries.size();
     s.bytes = c.bytes;
     return s;
