@@ -56,6 +56,16 @@ int main(int argc, char** argv) {
     QDir().mkpath(dir);
     std::vector<rc::Problem> problems;
     rc::Project project = rc::io::loadProject(QDir(dir).absolutePath().toStdString(), problems);
+    // [PRJ-10] A file that did not load as it is: the project does not open, so nothing can save over it.
+    if (std::string why = rc::io::openRefusal(problems); !why.empty()) {
+        std::fprintf(stderr, "RobotCAD: %s\n", why.c_str());
+        QMessageBox box(QMessageBox::Critical, "RobotCAD", QString("The project %1 cannot be opened.").arg(QDir(dir).absolutePath()));
+        box.setInformativeText("Some of its files did not load as they are. Opening it anyway could lose or overwrite "
+                               "them on the next save. Fix them and open the project again.");
+        box.setDetailedText(QString::fromStdString(why));
+        if (QGuiApplication::platformName() != "offscreen") box.exec();
+        return 2;
+    }
 
     rc::script::Session session(std::move(project), problems);
     rc::mcp::McpServer server(&session);

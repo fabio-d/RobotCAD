@@ -64,6 +64,7 @@ std::string scriptText(const QJsonObject& args) {
 
 Session::Session(Project initial, std::vector<Problem> loadProblems, QObject* parent)
     : QObject(parent), revisions_(std::move(initial)), loadProblems_(std::move(loadProblems)) {
+    knownFiles_ = revisions_.current().project->loadedFiles;
     pool_.setMaxThreadCount(1);       // one call at a time, in arrival order [MCP-2]
     pool_.setExpiryTimeout(-1);
     pool_.setStackSize(64 * 1024 * 1024); // deep JavaScript recursion should fail cleanly, not crash
@@ -279,7 +280,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
     if (tool == "save") {
         auto cur = revisions_.current();
         if (cur.project->root.empty()) return {"This project has no directory; it cannot be saved.", {}, true};
-        io::saveProject(*cur.project);
+        io::saveProject(*cur.project, knownFiles_);
         revisions_.markSaved();
         return {"Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".", {}, false};
     }

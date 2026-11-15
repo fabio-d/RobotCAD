@@ -16,6 +16,7 @@
 #include "core/Problem.h"
 
 #include <map>
+#include <set>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,12 +55,20 @@ std::map<std::string, std::string> projectFiles(const Project& p);
 
 // Loads a project directory. A directory with no project files gives a new
 // project with one empty Component "Main" [PRJ-5]. Load-time problems are
-// appended; they never prevent opening.
+// appended: every one means something on disk was not read as it is (a file
+// skipped, renamed, partly read, or unreadable), so the project must not open
+// [PRJ-10]: see openRefusal.
 Project loadProject(const std::string& dir, std::vector<Problem>& problems);
 
+// [PRJ-10] Why a loaded project must not open (empty: it may). Any load problem refuses: a project that
+// opened without a file would lose it on the next save, or overwrite it with what was read.
+std::string openRefusal(const std::vector<Problem>& loadProblems);
+
 // Writes all project files atomically (temporary file + rename) [SAVE-5] and
-// removes element files of elements that no longer exist. Throws Rejection.
-void saveProject(const Project& p);
+// removes element files of elements that no longer exist [SAVE-6]: only files in
+// `known` (read at load or written by an earlier save of this session), never one
+// that appeared on disk meanwhile. `known` becomes the files written. Throws Rejection.
+void saveProject(const Project& p, std::set<std::string>& known);
 
 // Writes one file atomically.
 void writeFileAtomic(const std::string& path, const std::string& content);

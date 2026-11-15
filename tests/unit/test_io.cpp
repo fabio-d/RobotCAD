@@ -5,6 +5,8 @@
 
 #include <QTemporaryDir>
 #include <QtTest>
+#include <set>
+#include <unistd.h>
 
 using namespace rc;
 
@@ -86,7 +88,8 @@ private slots:
         m.qualifiedName = "materials::plastics::PLA"; m.colour = "#E0C060"; m.doc = "Polylactic acid";
         p.materials[m.qualifiedName] = std::make_shared<Material>(m);
         p.editResolved(c.qualifiedName).values["radius"] = 1.0 / 3.0;
-        io::saveProject(p);
+        std::set<std::string> known;
+        io::saveProject(p, known);
         auto files1 = io::projectFiles(p);
         std::vector<Problem> problems;
         Project q = io::loadProject(dir.path().toStdString(), problems);
@@ -101,8 +104,80 @@ private slots:
         q.components.erase(c.qualifiedName);
         q.resolved.erase(c.qualifiedName);
         q.root = dir.path().toStdString();
-        io::saveProject(q);
+        std::set<std::string> loaded = q.loadedFiles;
+        QVERIFY(loaded.count("shapes/Cylinder.component.xml"));
+        io::saveProject(q, loaded);
         QVERIFY(!QFile::exists(dir.filePath("shapes/Cylinder.component.xml")));
+    }
+
+    // [SAVE-6] A file that appeared on disk after the project was opened is never deleted by a save.
+    void saveKeepsFilesItNeverRead() {
+        QTemporaryDir dir;
+        Project p = Project::newProject(dir.path().toStdString());
+        std::set<std::string> known;
+        io::saveProject(p, known);
+        const std::string late = "<?xml version=\"1.0\"?>\n<component name=\"Late\" format=\"1\"/>\n";
+        io::writeFileAtomic(dir.filePath("Late.component.xml").toStdString(), late);
+        io::saveProject(p, known);
+        QVERIFY(QFile::exists(dir.filePath("Late.component.xml")));
+        // A Component this session wrote and then deleted: its file goes.
+        auto gone = std::make_shared<Component>(*p.component("Main"));
+        gone->qualifiedName = "Gone";
+        p.components["Gone"] = gone;
+        io::saveProject(p, known);
+        QVERIFY(QFile::exists(dir.filePath("Gone.component.xml")));
+        p.components.erase("Gone");
+        io::saveProject(p, known);
+        QVERIFY(!QFile::exists(dir.filePath("Gone.component.xml")));
+        QVERIFY(QFile::exists(dir.filePath("Late.component.xml")));
+    }
+
+    // [PRJ-10] Any load problem refuses to open the project: invalid file, orphan resolved values,
+    // unreadable file or directory. A clean project opens.
+    void loadProblemsRefuseToOpen() {
+        {
+            QTemporaryDir dir;
+            std::set<std::string> known;
+            io::saveProject(Project::newProject(dir.path().toStdString()), known);
+            std::vector<Problem> problems;
+            io::loadProject(dir.path().toStdString(), problems);
+            QVERIFY2(io::openRefusal(problems).empty(), io::openRefusal(problems).c_str());
+        }
+        auto refusal = [](const QString& path) {
+            std::vector<Problem> problems;
+            io::loadProject(path.toStdString(), problems);
+            return io::openRefusal(problems);
+        };
+        {
+            QTemporaryDir dir;
+            io::writeFileAtomic(dir.filePath("Main.component.xml").toStdString(),
+                                "<?xml version=\"1.0\"?>\n<component name=\"Main\" format=\"1\" colour=\"red\"/>\n");
+            const std::string why = refusal(dir.path());
+            QVERIFY2(why.find("Main.component.xml") != std::string::npos && why.find("unknown attribute") != std::string::npos, why.c_str());
+        }
+        {
+            QTemporaryDir dir;
+            std::set<std::string> known;
+            io::saveProject(Project::newProject(dir.path().toStdString()), known);
+            io::writeFileAtomic(dir.filePath("Ghost.resolved.xml").toStdString(),
+                                "<?xml version=\"1.0\"?>\n<resolved format=\"1\"/>\n");
+            QVERIFY2(refusal(dir.path()).find("Ghost") != std::string::npos, refusal(dir.path()).c_str());
+        }
+        if (::geteuid() != 0) {   // permissions do not stop root
+            QTemporaryDir dir;
+            std::set<std::string> known;
+            io::saveProject(Project::newProject(dir.path().toStdString()), known);
+            QFile::setPermissions(dir.filePath("Main.component.xml"), QFileDevice::Permissions());
+            QVERIFY2(refusal(dir.path()).find("cannot read") != std::string::npos, refusal(dir.path()).c_str());
+            QFile::setPermissions(dir.filePath("Main.component.xml"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            QDir(dir.path()).mkpath("locked");
+            io::writeFileAtomic(dir.filePath("locked/Part.component.xml").toStdString(),
+                                "<?xml version=\"1.0\"?>\n<component name=\"locked::Part\" format=\"1\"/>\n");
+            QFile::setPermissions(dir.filePath("locked"), QFileDevice::Permissions());
+            const std::string why = refusal(dir.path());
+            QFile::setPermissions(dir.filePath("locked"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            QVERIFY2(why.find("locked") != std::string::npos, why.c_str());
+        }
     }
 
     void emptyDirectoryIsNewProject() {

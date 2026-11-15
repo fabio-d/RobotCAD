@@ -21,4 +21,6 @@ The catalogue of problems and what to do about each.
 | check_failed | A declared check does not hold | Change the design, or the check if it no longer applies |
 | dof_unreliable | The DOF count may be wrong at this configuration | Avoid tangent, collinear or zero-size special cases, or note it |
 | invalid_file | A project file failed validation on load | Fix the named file, line and element |
+| unreadable_file | A project file or directory cannot be read | Check its permissions |
+| orphan_resolved_values | Resolved values on disk for a Component that does not exist | Delete the file, or restore the Component |
 | timeout / memory | The script took too long or used too much memory | Split the work |

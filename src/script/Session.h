@@ -100,6 +100,7 @@ private:
 
     RevisionStack revisions_;
     std::vector<Problem> loadProblems_;
+    std::set<std::string> knownFiles_;   // [SAVE-6] files on disk this session read or wrote
     mutable std::mutex monitorMutex_;
     std::vector<MonitorEntry> monitor_;
     int nextCallId_ = 1;

@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QDir>
 #include <QDirIterator>
+#include <optional>
 #include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
@@ -954,9 +955,40 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     p.root = dir.absolutePath().toStdString();
     bool anyFile = false;
 
+    auto unreadable = [&](const std::string& rel, const std::string& what) {
+        Problem pr;
+        pr.code = "unreadable_file";
+        pr.file = rel;
+        pr.message = "cannot read " + what + " `" + rel + "`";
+        pr.hint = "check its permissions";
+        pr.guide = "problems";
+        problems.push_back(pr);
+    };
+    // The text of an owned file; nullopt (and the problem) when it cannot be read.
+    auto readOwned = [&](const QString& rel) -> std::optional<std::string> {
+        QFile f(dir.filePath(rel));
+        if (!f.open(QIODevice::ReadOnly)) {
+            unreadable(rel.toStdString(), "the file");
+            return std::nullopt;
+        }
+        p.loadedFiles.insert(rel.toStdString());
+        return f.readAll().toStdString();
+    };
+    if (!dir.exists() || !QFileInfo(dir.absolutePath()).isReadable()) unreadable(dirPath, "the project directory");
+    {   // [PRJ-10] A directory that cannot be listed would hide its files.
+        QDirIterator di(dir.absolutePath(), QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+        while (di.hasNext()) {
+            QString abs = di.next();
+            QString rel = dir.relativeFilePath(abs);
+            if (rel.startsWith(".git")) continue;
+            QFileInfo fi(abs);
+            if (!fi.isReadable() || !fi.isExecutable()) unreadable(rel.toStdString(), "the directory");
+        }
+    }
     if (dir.exists("project.xml")) {
         anyFile = true;
-        p.settings = projectSettingsFromXml(readAll(dir.filePath("project.xml")), "project.xml", problems);
+        if (auto text = readOwned("project.xml"))
+            p.settings = projectSettingsFromXml(*text, "project.xml", problems);
     }
 
     std::map<std::string, std::string> origin; // qualified name -> file, for duplicate detection
@@ -974,7 +1006,9 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
         }
         anyFile = true;
         if (rel == "project.xml" || isBlueprintFile(rel)) continue;   // images: read with their Component
-        std::string text = readAll(dir.filePath(rel));
+        auto read = readOwned(rel);
+        if (!read) continue;
+        const std::string& text = *read;
         if (rel.endsWith(".component.xml")) {
             std::string qn = pathToQn(rel, ".component.xml");
             auto c = componentFromXml(text, relS, problems);
@@ -1037,7 +1071,11 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
         for (auto& b : c->blueprints) {
             const std::string rel = blueprintPath(qn, b);
             QFile f(dir.filePath(q(rel)));
-            if (!f.open(QIODevice::ReadOnly)) {
+            if (f.exists() && !f.open(QIODevice::ReadOnly)) {
+                unreadable(rel, "the blueprint image");
+                continue;
+            }
+            if (!f.isOpen()) {
                 Problem pr;
                 pr.code = "missing_file";
                 pr.file = rel;
@@ -1049,6 +1087,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
                 continue;
             }
             b.bytes = std::make_shared<const std::string>(f.readAll().toStdString());
+            p.loadedFiles.insert(rel);
         }
         cp = c;
     }
@@ -1056,11 +1095,10 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     for (auto it2 = p.resolved.begin(); it2 != p.resolved.end();) {
         if (!p.components.count(it2->first)) {
             Problem pr;
-            pr.severity = Severity::Warning;
             pr.code = "orphan_resolved_values";
             pr.file = resolvedPath(it2->first);
-            pr.message = "resolved values for `" + it2->first + "`, which does not exist; they are ignored and will "
-                         "be removed on the next save";
+            pr.message = "resolved values for `" + it2->first + "`, which does not exist";
+            pr.hint = "delete the file, or restore the Component it belongs to";
             problems.push_back(pr);
             it2 = p.resolved.erase(it2);
         } else ++it2;
@@ -1088,7 +1126,20 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     return p;
 }
 
-void saveProject(const Project& p) {
+std::string openRefusal(const std::vector<Problem>& loadProblems) {
+    if (loadProblems.empty()) return {};
+    std::string out = "The project cannot be opened: " + std::to_string(loadProblems.size()) +
+                      (loadProblems.size() == 1 ? " file problem" : " file problems") +
+                      ". Opening it anyway could lose or overwrite files on the next save. Fix the files and open it again.\n";
+    for (auto& p : loadProblems) {
+        out += "\n- " + (p.file.empty() ? std::string() : p.file + (p.line > 0 ? ":" + std::to_string(p.line) : "") + ": ") +
+               p.message;
+        if (!p.hint.empty()) out += " (" + p.hint + ")";
+    }
+    return out;
+}
+
+void saveProject(const Project& p, std::set<std::string>& known) {
     if (p.root.empty()) throw reject("save_failed", "the project has no directory to save to");
     QDir dir(q(p.root));
     auto files = projectFiles(p);
@@ -1098,13 +1149,12 @@ void saveProject(const Project& p) {
         if (readAll(q(path)) == content) continue;
         writeFileAtomic(path, content);
     }
-    // Remove owned files of elements that no longer exist.
-    QDirIterator it(dir.absolutePath(), QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        QString rel = dir.relativeFilePath(it.next());
-        if (rel.startsWith(".git/")) continue;
-        if (isOwnedFile(rel) && !files.count(rel.toStdString())) QFile::remove(dir.filePath(rel));
-    }
+    // [SAVE-6] Remove the files of elements that no longer exist: only files this session read at load or
+    // wrote itself, never one that appeared on disk meanwhile (it was never read, so it is not ours to drop).
+    for (auto& rel : known)
+        if (!files.count(rel) && isOwnedFile(q(rel))) QFile::remove(dir.filePath(q(rel)));
+    known.clear();
+    for (auto& [rel, content] : files) known.insert(rel);
     // [PRJ-9] Folders: every folder exists as a directory (an empty one too); a directory left empty
     // that is no longer a folder goes (deepest first; never one holding other files).
     std::set<QString> keep;
