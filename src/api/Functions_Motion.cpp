@@ -1457,7 +1457,7 @@ void registerMotionFunctions(Registry& r) {
                            }
                            const geom::BuildResult built = moved ? std::move(*moved) : geom::build(project, *sys, bo);
                            results[k].found = rigidFound;
-                           for (auto& p : geom::checkInterference(comp, built, [&](const geom::Body& a, const geom::Body& b) { return !sameLink(a, b); }, 1, false))
+                           for (auto& p : geom::checkInterference(comp, built, [&](const geom::Body& a, const geom::Body& b) { return !sameLink(a, b); }, 1))
                                results[k].found.push_back(p);
                            for (auto& p : geom::checkKeepOuts(comp, built)) results[k].found.push_back(p);
                        }

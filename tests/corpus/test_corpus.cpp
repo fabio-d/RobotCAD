@@ -1013,8 +1013,12 @@ private slots:
             QVERIFY2(diff.empty(), diff.c_str());
             QVERIFY(geom::compareMovedBuild(atHome, geom::build(p, posed, {.tessellate = false})) != "");   // the flaps did move
         }
+        // [PERF-12] Samples where one bracket's fold keeps its value: the pairs inside that bracket kept their
+        // relative placement, so their results come from the cache (verify mode recomputes each hit and compares).
+        const auto hitsBefore = geom::interferenceCacheHits();
         r = run(ses, "query", "return check_motion(\"Main\", {grid: {\"bracket_l.fold\": 3, \"bracket_r.fold\": 3}}).samples;");
         QVERIFY2(!r.isError && txt(r).trimmed() == "9", qPrintable(txt(r)));
+        QVERIFY2(geom::interferenceCacheHits() > hitsBefore, "no pair came from the cache");
         // The exported mesh of the mirrored part is a proper solid (triangles facing outward: positive volume).
         QTemporaryDir dir;
         auto e = ses.call("export_mesh", {{"component", "Main"}, {"file", dir.filePath("b.stl")}});

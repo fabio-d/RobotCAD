@@ -129,12 +129,15 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
 bool buildVerifyMode();
 std::string compareMovedBuild(const BuildResult& moved, const BuildResult& rebuilt);
 
+// [PERF-12] Pairs whose common volume came from the cache, since the start (tests).
+std::uint64_t interferenceCacheHits();
+
 // [CD-1] Material parts that share volume (touching is allowed); the pairs run in parallel [PERF-12]. Construction
 // layers and reference instances are excluded.
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
                                       const std::function<bool(const Body&, const Body&)>& includePair = {},
                                       int threads = 0,       // 0: all cores (ROBOTCAD_THREADS); 1: this thread
-                                      bool useCache = true); // [PERF-12] false for shapes used once (motion samples)
+                                      bool useCache = true); // [PERF-12] pair results cached by shapes and relative placement
 
 // ---------------------------------------------------------------------------
 // Query anchors on built geometry [ANC-4, QRY-*, REF-*]

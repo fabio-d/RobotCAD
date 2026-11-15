@@ -58,6 +58,7 @@
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -1043,8 +1044,10 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
                     b.through = t2;
                 }
                 if (b.shape) {
-                    // A copy, like placing a child in the build: samples run on several threads.
-                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, m->tr, true).Shape());
+                    // The home shape, located (not copied): the interference cache then knows pairs of links
+                    // that kept their relative placement [PERF-12]. Shared shapes are only read (the booleans
+                    // run non-destructive).
+                    b.shape = std::make_shared<TopoDS_Shape>(hb.shape->Moved(TopLoc_Location(m->tr)));
                     b.labels.reset();   // face labels name faces of the home shape
                     Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
                     for (int c = 0; c < 8; ++c) {
@@ -1102,7 +1105,8 @@ struct PairOverlap {
     double box[6] = {0, 0, 0, 0, 0, 0};
 };
 
-std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
+// The common volume (world frame), and the common shape itself when it has volume (for the cache).
+std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& sb, TopoDS_Shape* commonOut = nullptr) {
     try {
         // [PERF-10] Only the common volume is needed: no history, oriented boxes inside the
         // boolean, no inverted-solid check (bodies are valid solids). About 2x faster.
@@ -1132,6 +1136,7 @@ std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& 
             Bnd_Box box;
             BRepBndLib::AddOptimal(common.Shape(), box, false, false);
             if (!box.IsVoid()) box.Get(o.box[0], o.box[1], o.box[2], o.box[3], o.box[4], o.box[5]);
+            if (commonOut) *commonOut = common.Shape();
         }
         return o;
     } catch (const Standard_Failure&) {
@@ -1140,31 +1145,42 @@ std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& 
     return std::nullopt;
 }
 
-struct ShapeId {
-    const void* tshape = nullptr;
-    int orientation = 0;
-    std::array<double, 12> trsf{};
-    auto operator<=>(const ShapeId&) const = default;
+// [PERF-12] A pair's identity: both shapes (TShape and orientation) and B's placement relative to A's. Moving
+// both rigidly together (two links that keep their relative placement in a motion sample) keeps the key.
+// The relative transform is rounded (rotation to 1e-10, translation to 1e-7 mm): solver noise in a placement
+// that did not really change must not miss; a value at a rounding boundary only misses.
+struct PairKey {
+    const void* ta = nullptr;
+    const void* tb = nullptr;
+    int oa = 0, ob = 0;
+    std::array<long long, 12> rel{};
+    auto operator<=>(const PairKey&) const = default;
 };
-ShapeId shapeId(const TopoDS_Shape& s) {
-    ShapeId id;
-    id.tshape = s.TShape().get();
-    id.orientation = int(s.Orientation());
-    const gp_Trsf t = s.Location().Transformation();
+PairKey pairKey(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    PairKey k;
+    k.ta = a.TShape().get();
+    k.tb = b.TShape().get();
+    k.oa = int(a.Orientation());
+    k.ob = int(b.Orientation());
+    const gp_Trsf rel = a.Location().Transformation().Inverted().Multiplied(b.Location().Transformation());
     for (int r = 1; r <= 3; ++r)
-        for (int c = 1; c <= 4; ++c) id.trsf[size_t((r - 1) * 4 + c - 1)] = t.Value(r, c);
-    return id;
+        for (int c = 1; c <= 4; ++c) {
+            const double v = rel.Value(r, c);
+            k.rel[size_t((r - 1) * 4 + c - 1)] = std::llround(c == 4 ? v * 1e7 : v * 1e10);
+        }
+    return k;
 }
 struct OverlapEntry {
-    PairOverlap overlap;
-    TopoDS_Shape a, b;   // held, so that the shape behind an id cannot be freed and its address reused
+    double vol = 0;
+    TopoDS_Shape commonInA;   // the common shape in A's frame (when it has volume): centre and box follow A
+    TopoDS_Shape a, b;        // held, so that the shape behind a key cannot be freed and its address reused
 };
 std::mutex& overlapMutex() {
     static std::mutex m;
     return m;
 }
-std::map<std::pair<ShapeId, ShapeId>, OverlapEntry>& overlapCache() {
-    static std::map<std::pair<ShapeId, ShapeId>, OverlapEntry> c;
+std::map<PairKey, OverlapEntry>& overlapCache() {
+    static std::map<PairKey, OverlapEntry> c;
     return c;
 }
 bool overlapCacheOn() {
@@ -1176,17 +1192,40 @@ bool overlapCacheOn() {
 }
 std::optional<PairOverlap> cachedOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     if (!overlapCacheOn()) return std::nullopt;
-    std::lock_guard<std::mutex> lock(overlapMutex());
-    auto it = overlapCache().find({shapeId(a), shapeId(b)});
-    if (it == overlapCache().end()) return std::nullopt;
-    return it->second.overlap;
+    TopoDS_Shape commonInA;
+    PairOverlap o;
+    {
+        std::lock_guard<std::mutex> lock(overlapMutex());
+        auto it = overlapCache().find(pairKey(a, b));
+        if (it == overlapCache().end()) return std::nullopt;
+        o.vol = it->second.vol;
+        commonInA = it->second.commonInA;
+    }
+    if (o.vol > std::pow(kMinFeatureSize, 3) && !commonInA.IsNull()) {
+        // Back to the world frame with A's placement now: centre and box.
+        const TopoDS_Shape common = commonInA.Moved(a.Location());
+        GProp_GProps total;
+        for (auto& sd : solidsOf(common)) {
+            GProp_GProps g;
+            BRepGProp::VolumeProperties(sd, g);
+            total.Add(g);
+        }
+        o.centre = total.CentreOfMass();
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(common, box, false, false);
+        if (!box.IsVoid()) box.Get(o.box[0], o.box[1], o.box[2], o.box[3], o.box[4], o.box[5]);
+    }
+    return o;
 }
-void storeOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, const PairOverlap& o) {
+void storeOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, const PairOverlap& o, const TopoDS_Shape& common) {
     if (!overlapCacheOn()) return;
+    OverlapEntry e{o.vol, {}, a, b};
+    if (!common.IsNull()) e.commonInA = common.Moved(TopLoc_Location(a.Location().Transformation().Inverted()));
     std::lock_guard<std::mutex> lock(overlapMutex());
-    overlapCache()[{shapeId(a), shapeId(b)}] = OverlapEntry{o, a, b};
+    if (overlapCache().size() >= 100000) overlapCache().clear();   // a long random motion check: start over
+    overlapCache()[pairKey(a, b)] = std::move(e);
 }
-// Drops the entries whose shapes nothing but the cache holds any more (they can never be asked for again).
+std::atomic<std::uint64_t> overlapHits{0};
 void sweepOverlapCache() {
     std::lock_guard<std::mutex> lock(overlapMutex());
     auto& c = overlapCache();
@@ -1204,6 +1243,8 @@ void sweepOverlapCache() {
     }
 }
 } // namespace
+
+std::uint64_t interferenceCacheHits() { return overlapHits.load(); }
 
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
                                       const std::function<bool(const Body&, const Body&)>& includePair, int threads, bool useCache) {
@@ -1254,17 +1295,21 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                 }
             } slow{a, b};
             std::optional<PairOverlap> o = useCache ? cachedOverlap(*a.shape, *b.shape) : std::nullopt;
+            if (o) {
+                solver::profile::add(solver::profile::InterferenceCacheHits);
+                overlapHits.fetch_add(1, std::memory_order_relaxed);
+            }
             if (!o || verifyMode()) {
-                std::optional<PairOverlap> fresh = commonOf(*a.shape, *b.shape);
-                if (o && fresh && std::abs(o->vol - fresh->vol) > 1e-9 * std::max(1.0, fresh->vol)) {
+                TopoDS_Shape common;
+                std::optional<PairOverlap> fresh = commonOf(*a.shape, *b.shape, &common);
+                if (o && fresh && (std::abs(o->vol - fresh->vol) > 1e-9 * std::max(1.0, fresh->vol) ||
+                                   (fresh->vol > std::pow(kMinFeatureSize, 3) && o->centre.Distance(fresh->centre) > 1e-5))) {
                     std::fprintf(stderr, "interference cache mismatch for %s / %s: %.12g cached, %.12g fresh\n",
                                  bodyKey(a).c_str(), bodyKey(b).c_str(), o->vol, fresh->vol);
                     std::abort();
                 }
-                if (fresh && !o && useCache) storeOverlap(*a.shape, *b.shape, *fresh);
+                if (fresh && !o && useCache) storeOverlap(*a.shape, *b.shape, *fresh, common);
                 o = fresh;
-            } else {
-                solver::profile::add(solver::profile::InterferenceCacheHits);
             }
             if (!o || o->vol <= std::pow(kMinFeatureSize, 3)) return;
             solver::profile::add(solver::profile::InterferenceHits);
