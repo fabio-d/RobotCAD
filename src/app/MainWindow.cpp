@@ -1,4 +1,6 @@
 #include "app/MainWindow.h"
+#include "app/BomPanel.h"
+#include "app/PrintPlanPanel.h"
 #include "render/Blueprints.h"
 #include "app/Icons.h"
 
@@ -221,16 +223,24 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     monitor_ = new MonitorWindow(session_);
     monitor_->setWindowFlags(Qt::Widget);
     monitor_->hide();
+    bomPage_ = new BomPanel(session_);
+    bomPage_->hide();
+    planPage_ = new PrintPlanPanel(session_);
+    planPage_->hide();
 
     // Menus and tool bar.
     auto* file = menuBar()->addMenu("&File");
     auto* saveAct = file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
     saveAct->setToolTip("Write the current revision to disk");
     file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
-    file->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
     auto* view = menuBar()->addMenu("&View");
+    // [UI-T1] Special tabs: opened, or focused when open.
+    view->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
+    view->addAction("&Bill of Materials", this, [this] { showSpecial(bomPage_, "Bill of Materials"); });
+    view->addAction("&Print Plan", this, [this] { showSpecial(planPage_, "Print Plan"); });
+    view->addSeparator();
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
     auto* fitAct = view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
@@ -378,8 +388,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int i) {
         QWidget* page = tabs_->widget(i);
         tabs_->removeTab(i);
-        if (page == monitor_) {   // closed, not destroyed: File > MCP Monitor opens it again
-            monitor_->hide();
+        if (page == monitor_ || page == bomPage_ || page == planPage_) {   // closed, not destroyed: the View menu opens it again
+            page->hide();
             return;
         }
         tabList_.erase(std::remove_if(tabList_.begin(), tabList_.end(), [page](auto& t) { return t->page == page; }),
@@ -691,6 +701,7 @@ void MainWindow::onRevisionChanged() {
 }
 
 void MainWindow::onTabChanged() {
+    applyDockMode();
     refreshScreenshotState();   // [UI-SH1] each tab keeps its own screenshot
     if (Tab* t = currentTab()) applyContext(*t);
     else {
@@ -1414,10 +1425,29 @@ void MainWindow::lookAtBlueprint(const std::string& name) {
         statusBar()->showMessage(QString("Blueprint %1 is not drawn: its plane does not resolve (see Problems)").arg(q(name)), 8000);
 }
 
-void MainWindow::showMonitor() {
-    if (tabs_->indexOf(monitor_) < 0) tabs_->addTab(monitor_, "MCP Monitor");
-    monitor_->show();
-    tabs_->setCurrentWidget(monitor_);
+void MainWindow::showMonitor() { showSpecial(monitor_, "MCP Monitor"); }
+
+void MainWindow::showSpecial(QWidget* page, const QString& title) {
+    if (tabs_->indexOf(page) < 0) tabs_->addTab(page, title);
+    page->show();
+    tabs_->setCurrentWidget(page);
+}
+
+// [UI-T2] The Bill of Materials and Print Plan take the whole window: every dock is hidden there. Each
+// mode keeps its own layout (a dock reopened inside a special tab is remembered for special tabs), and
+// returning to a design tab restores the design layout.
+void MainWindow::applyDockMode() {
+    QWidget* page = tabs_->currentWidget();
+    const int mode = page && (page == bomPage_ || page == planPage_) ? 1 : 0;
+    if (mode == dockMode_) return;
+    layouts_[size_t(dockMode_)] = saveState();
+    dockMode_ = mode;
+    if (!layouts_[size_t(mode)].isEmpty()) {
+        restoreState(layouts_[size_t(mode)]);
+        return;
+    }
+    if (mode == 1)
+        for (auto* d : findChildren<QDockWidget*>()) d->hide();
 }
 
 // [UI-X4, EXM-*] The Component in the current tab, at the pose shown.

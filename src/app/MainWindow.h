@@ -105,6 +105,8 @@ private:
     void applyVisibility();
     void showSource();
     void showMonitor();
+    void showSpecial(QWidget* page, const QString& title);   // [UI-T1] open or focus a special tab
+    void applyDockMode();                                     // [UI-T2] docks per mode (design / special tab)
     void lookAtBlueprint(const std::string& name);
     void exportMesh();
     void setMode(View3D::Mode m);
@@ -133,7 +135,12 @@ private:
     void setBusy(bool on);
     std::unique_ptr<LatestJob<PanesResult>> panesJob_;
     void applyPanes(const PanesResult& r);
-    MonitorWindow* monitor_ = nullptr;      // a tab, opened from File > MCP Monitor
+    MonitorWindow* monitor_ = nullptr;      // a tab, opened from View > MCP Monitor
+    class BomPanel* bomPage_ = nullptr;     // [UI-T1] View > Bill of Materials
+    class PrintPlanPanel* planPage_ = nullptr;   // View > Print Plan
+    // [UI-T2] One saved dock layout per mode: 0 design tabs, 1 special tabs (BOM, Print Plan: no docks at first).
+    std::array<QByteArray, 2> layouts_;
+    int dockMode_ = 0;
     std::map<std::string, class MaterialPanel*> materialTabs_;   // open material tabs, by qualified name
     View3D::Mode mode_ = View3D::Mode::Select;
     QAction* screenshotAction_ = nullptr;

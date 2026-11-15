@@ -2,6 +2,8 @@
 #include <QJsonArray>
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
+#include "app/MainWindow.h"
+#include "mcp/McpServer.h"
 #include "app/Scene.h"
 #include "script/Session.h"
 #include "app/View3D.h"
@@ -10,6 +12,9 @@
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <QPainter>
 #include <QSignalSpy>
+#include <QAction>
+#include <QTabWidget>
+#include <QDockWidget>
 #include <QtTest>
 #include "eval/ComponentSystem.h"
 #include <array>
@@ -336,6 +341,41 @@ private slots:
         Scene after = buildScene(*ses.revisions().current().project, qn, problems);
         QCOMPARE(after.bodies.size(), before.bodies.size());
         QVERIFY2(geom::meshCacheHits() > hits, "no mesh was reused");
+    }
+
+    // [UI-T1, UI-T2] View > Bill of Materials / Print Plan open special tabs that hide every dock; a design
+    // tab gets its docks back; a dock reopened in a special tab is remembered for special tabs.
+    void specialTabsHideDocks() {
+        script::Session ses(Project::newProject(""), {});
+        mcp::McpServer server(&ses);   // not listening: the window only shows its address
+        MainWindow w(&ses, &server);
+        auto action = [&](const QString& text) -> QAction* {
+            for (auto* a : w.findChildren<QAction*>())
+                if (a->text() == text) return a;
+            return nullptr;
+        };
+        QVERIFY(action("MCP &Monitor"));
+        QVERIFY(action("&Bill of Materials"));
+        QVERIFY(action("&Print Plan"));
+        w.openComponent("Main");
+        auto* problems = w.findChild<QDockWidget*>("problems");
+        auto* outline = w.findChild<QDockWidget*>("outline");
+        QVERIFY(problems && outline);
+        QVERIFY(!problems->isHidden() && !outline->isHidden());
+        action("&Bill of Materials")->trigger();
+        for (auto* d : w.findChildren<QDockWidget*>()) QVERIFY2(d->isHidden(), qPrintable(d->objectName()));
+        problems->show();   // reopened inside a special tab
+        auto* tabs = w.findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        tabs->setCurrentIndex(0);   // the design tab
+        QVERIFY(!problems->isHidden() && !outline->isHidden());
+        action("&Print Plan")->trigger();
+        QVERIFY(!problems->isHidden());   // remembered for special tabs
+        QVERIFY(outline->isHidden());
+        action("&Bill of Materials")->trigger();   // already open: focused, not added again
+        int bomTabs = 0;
+        for (int i = 0; i < tabs->count(); ++i) bomTabs += tabs->tabText(i) == "Bill of Materials";
+        QCOMPARE(bomTabs, 1);
     }
 
     void screenshots() {
