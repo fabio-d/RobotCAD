@@ -70,5 +70,6 @@ void registerMathFunctions(Registry& r);
 void registerInstanceFunctions(Registry& r);
 void registerLabelFunctions(Registry& r);
 void registerMotionFunctions(Registry& r);
+void registerBomFunctions(Registry& r);
 
 } // namespace rc::api

@@ -292,6 +292,65 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("not a faces anchor"), qPrintable(txt(r)));
     }
 
+    // [BOM-5..8] The bill of materials: identical copies grouped, a copy cut by a containing Component is a
+    // variant (named by the modifier, with the @instance id), purchased items counted and not looked into;
+    // update_bom reports changes; bom() says when the design changed since.
+    void billOfMaterials() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Plate\", \"A plate. Origin at its centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Plate\", \"body\", \"material\", \"materials::PLA\", \"The plate\");\n"
+            "create_sketch(\"p::Plate\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Plate\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"p::Plate\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 4, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "expose_layer(\"p::Plate\", \"body\");\n"
+            "create_component(\"p::Screw\", \"A bought screw. Origin at its head, Z along it.\", {supply_method: \"purchased\"});\n"
+            "declare_layer(\"p::Screw\", \"steel\", \"material\", \"materials::PLA\", \"The screw\");\n"
+            "create_sketch(\"p::Screw\", \"s\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Screw\", \"s\", circle(\"shank\", {radius: 1.5}));\n"
+            "add_constraint(\"p::Screw\", sketch(\"s\", coincident(\"shank.centre\", \"origin\")));\n"
+            "add_feature(\"p::Screw\", extrude(\"pin\", {sketch: \"s\", profile: [\"shank\"], distance: 10, layer: \"steel\"}), {doc: \"The shank\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (const n of [\"plate_a\", \"plate_b\"]) add_instance(\"Main\", n, \"p::Plate\", {doc: \"A plate\"});\n"
+            "for (const n of [\"s1\", \"s2\", \"s3\"]) add_instance(\"Main\", n, \"p::Screw\", {doc: \"A screw\"});\n"
+            "declare_layer(\"Main\", \"hole\", \"construction\", {role: \"operand\"}, \"Room for a cable\");\n"
+            "create_sketch(\"Main\", \"h\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"h\", circle(\"bore\", {radius: 3}));\n"
+            "add_constraint(\"Main\", sketch(\"h\", coincident(\"bore.centre\", \"origin\")));\n"
+            "add_feature(\"Main\", extrude(\"bore_volume\", {sketch: \"h\", profile: [\"bore\"], extent: \"through\", layer: \"hole\"}));\n"
+            "add_modifier(\"Main\", \"cable_hole\", \"cut\", \"hole\", [\"plate_b.body\"], \"A cable hole in one plate\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("return JSON.stringify(bom(\"Main\"));"));
+        QVERIFY2(txt(r).contains("\"stale\":true") && txt(r).contains("update_bom"), qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError && txt(r).contains("2 made parts") && txt(r).contains("1 purchased items (3 in all)") &&
+                     txt(r).contains("First bill"), qPrintable(txt(r)));
+        r = ses.call("query", s("const b = bom(\"Main\"); return JSON.stringify([b.stale, b.parts.map(p => [p.id, p.quantity, p.variant || \"\", (p.cut_by || []).join(\"+\")]), b.problems.map(p => p.code)]);"));
+        QVERIFY2(txt(r).contains("[false,") && txt(r).contains("[\"p::Plate.body\",1,\"plain\",\"\"]") &&
+                     txt(r).contains("[\"p::Plate.body@plate_b\",1,\"cut by cable_hole\",\"cable_hole\"]") &&
+                     txt(r).contains("[\"p::Screw\",3,\"\",\"\"]") && txt(r).contains("part_variants"),
+                 qPrintable(txt(r)));
+        // A doc does not make it stale; a size does, and the reason names the Component.
+        r = ses.call("edit", s("set_doc(\"p::Plate\", \"A plate. Origin at its centre, Z up. Printed flat.\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("return bom(\"Main\").stale;"));
+        QCOMPARE(txt(r).trimmed(), QString("false"));
+        r = ses.call("edit", s("remove_member(\"Main\", \"modifier\", \"cable_hole\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("const b = bom(\"Main\"); return b.stale + \" \" + b.reason;"));
+        QVERIFY2(txt(r).startsWith("true") && txt(r).contains("`Main` changed"), qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(txt(r).contains("Re-counted: p::Plate.body: 1 -> 2") && txt(r).contains("Removed parts: p::Plate.body@plate_b"), qPrintable(txt(r)));
+        // Undo makes the design as before: the snapshot (made after) is stale again; undo does not touch it.
+        r = ses.call("undo", {});
+        r = ses.call("query", s("const b = bom(\"Main\"); return b.stale + \" \" + b.parts.length;"));
+        QVERIFY2(txt(r).startsWith("true 2"), qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "p::Plate"}});
+        QVERIFY2(r.isError && txt(r).contains("not a product"), qPrintable(txt(r)));
+    }
+
     void cutBodiesKeepTheirNumbers() {
         // A cut through a layer of two separate blocks, each staying one piece: they stay `pads#1` and
         // `pads#2` (each target was named alone, so both came out as `pads`).

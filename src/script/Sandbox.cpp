@@ -442,7 +442,7 @@ std::string placementReport(const Project& before, const Project& after, const s
 }
 
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
-                       const Limits& limits) {
+                       const Limits& limits, const bom::Store* bomStore) {
     ScriptResult res;
     const auto started = std::chrono::steady_clock::now();
     QJSEngine engine;   // no extensions installed [SBX-1]
@@ -451,6 +451,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     ctx.editMode = edit;
     ctx.project = start;
     ctx.revisions = revisions;
+    ctx.bomStore = bomStore;
     Host host;
     host.ctx = &ctx;
 

@@ -192,7 +192,7 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
     Limits limits = limits_;
     if (timeLimitS) limits.timeoutMs = int(*timeLimitS * 1000);
     const auto t0 = std::chrono::steady_clock::now();
-    ScriptResult r = runScript(source, edit, *start.project, &revisions_, limits);
+    ScriptResult r = runScript(source, edit, *start.project, &revisions_, limits, &bomStore_);
     const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     entry.trace = r.trace;
     ToolReply reply;
@@ -284,6 +284,27 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         revisions_.markSaved();
         return {"Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".", {}, false};
     }
+    if (tool == "update_bom") {
+        // [BOM-8] A direct tool: builds, groups and draws the product's parts and stores the snapshot, outside
+        // the design (no revision, no undo).
+        const std::string root = args.value("root").toString().toStdString();
+        auto cur = revisions_.current();
+        const Component* c = cur.project->component(root);
+        if (!c) return {"update_bom needs `root`: a product (a Component with will_generate_bom). " +
+                            std::string(root.empty() ? "" : "`" + root + "` does not exist."), {}, true};
+        if (!c->willGenerateBom)
+            return {"`" + root + "` is not a product: set_will_generate_bom(\"" + root + "\", true) in an edit makes it one "
+                    "(get_guide(\"bom\")). Products: list_elements().filter(e => e.will_generate_bom).", {}, true};
+        auto before = bomStore_.get(root);
+        bom::Snapshot s = bom::compute(*cur.project, root);
+        std::string text = bom::changes(before && before->snapshot ? &*before->snapshot : nullptr, s);
+        bomStore_.setSnapshot(root, std::move(s));
+        text += "\nStored with the project's plans, apart from the design's history (undo does not change it); it "
+                "reaches disk with save.";
+        emit bomChanged(QString::fromStdString(root));
+        emit savedChanged();
+        return {text, {}, false};
+    }
     if (tool == "export_mesh") {
         // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
         auto cur = revisions_.current();
@@ -338,6 +359,7 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"undo", desc("undo"), schema({}), false},
         {"redo", desc("redo"), schema({}), false},
         {"save", desc("save"), schema({}), false},
+        {"update_bom", desc("update_bom"), schema({{"root", "string", "the product: a Component with will_generate_bom", true}}), false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},
                  {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
@@ -366,6 +388,12 @@ std::string Session::serverInstructions() {
     s += unsupportedJavaScript();
     s += "\n";
     return s;
+}
+
+void Session::setPartNote(const std::string& root, const std::string& part, const std::string& text) {
+    bomStore_.setNote(root, part, text);
+    emit bomChanged(QString::fromStdString(root));
+    emit savedChanged();
 }
 
 std::vector<std::string> Session::guideTopics() {

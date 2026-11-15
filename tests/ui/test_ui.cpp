@@ -3,6 +3,7 @@
 #include "app/HelpWindow.h"
 #include "app/MaterialPanel.h"
 #include "app/MainWindow.h"
+#include "app/BomPanel.h"
 #include "mcp/McpServer.h"
 #include "app/Scene.h"
 #include "script/Session.h"
@@ -376,6 +377,53 @@ private slots:
         int bomTabs = 0;
         for (int i = 0; i < tabs->count(); ++i) bomTabs += tabs->tabText(i) == "Bill of Materials";
         QCOMPARE(bomTabs, 1);
+    }
+
+    // [BOM-9] The BOM tab shows the snapshot: a Component per row with its total, variants below; the banner
+    // when the design changed since.
+    void bomPanelShowsSnapshot() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", {{"script",
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Plate\", \"A plate. Origin at its centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Plate\", \"body\", \"material\", \"materials::PLA\", \"The plate\");\n"
+            "create_sketch(\"p::Plate\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Plate\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"p::Plate\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 4, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "create_component(\"p::Screw\", \"A bought screw. Origin at its head.\", {supply_method: \"purchased\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (const n of [\"a\", \"b\"]) add_instance(\"Main\", n, \"p::Plate\", {doc: \"A plate\"});\n"
+            "for (const n of [\"s1\", \"s2\", \"s3\"]) add_instance(\"Main\", n, \"p::Screw\", {doc: \"A screw\"});"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        BomPanel panel(&ses);
+        panel.refresh();
+        auto* tree = panel.findChild<QTreeWidget*>();
+        QVERIFY(tree);
+        QCOMPARE(tree->topLevelItemCount(), 0);   // no snapshot yet
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        panel.refresh();
+        QCOMPARE(tree->topLevelItemCount(), 2);
+        QStringList rows;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            rows << tree->topLevelItem(i)->text(0) + "|" + tree->topLevelItem(i)->text(1) + "|" + tree->topLevelItem(i)->text(2);
+        QVERIFY2(rows.contains("p::Plate|2|manufactured: fdm") && rows.contains("p::Screw|3|purchased"), qPrintable(rows.join("; ")));
+        auto banner = [&] {
+            for (auto* l : panel.findChildren<QLabel*>())
+                if (l->text().contains("out of date")) return l->isVisibleTo(&panel);
+            return false;
+        };
+        QVERIFY(!banner());
+        r = ses.call("edit", {{"script", "set_sketch_values(\"p::Plate\", \"base\", {\"outline.width\": 50});"}});
+        if (r.isError) r = ses.call("edit", {{"script", "add_feature(\"p::Plate\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 6, layer: \"body\"}), {replace: true});"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        panel.refresh();
+        QVERIFY(banner());
+        tree->setCurrentItem(tree->topLevelItem(0));   // selecting a part fills the details
+        bool detail = false;
+        for (auto* l : panel.findChildren<QLabel*>()) detail |= l->text().contains("Volume:");
+        QVERIFY(detail);
     }
 
     void screenshots() {

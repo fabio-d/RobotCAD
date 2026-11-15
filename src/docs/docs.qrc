@@ -33,5 +33,6 @@
     <file>tools/export_mesh.md</file>
     <file>tools/add_blueprint.md</file>
     <file>tools/undo.md</file>
+    <file>tools/update_bom.md</file>
   </qresource>
 </RCC>

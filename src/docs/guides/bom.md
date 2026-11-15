@@ -51,3 +51,29 @@ set_print_face("parts::Bracket", "body");   // back to the default
 ```
 
 `print_face_invalid` is reported when the named anchor is not a faces anchor of the Component.
+
+## The bill of materials
+A product's BOM is a stored snapshot, because making it builds the whole product [BOM-8]:
+
+- The **update_bom tool** makes it again from the design as it is now (not a script function, so it is never called
+  in a loop). Its reply says what changed: new, removed and re-counted parts.
+- **`bom(root)`** in a script reads the snapshot (cheap): its parts, problems, and `stale: true` with the reason when
+  the design changed since. Call update_bom then.
+- The window's **View > Bill of Materials** shows it, with a banner and an Update button when it is out of date.
+
+What is a part [BOM-5]:
+
+- A **final body**: one connected solid of a material layer, after layer merges and modifiers. A child merged into
+  its parent's layer is part of the parent's body. Construction layers and reference instances are left out.
+- A **purchased** Component is one item, counted per instance; nothing inside it is listed.
+- Identical copies are one part with a quantity. A copy that a containing Component cuts differently (a modifier on
+  that one instance) is a **variant**: `cut by <modifier>`, `plain`, or `variant 2` when that is the same. A mirrored
+  copy is the other-hand part: `mirrored`. `part_variants` (info) lists them, in case it was not meant.
+- Part ids: `Component.layer` (`Component.layer#2` for a layer's second body), plus `@<first instance>` for a
+  variant, e.g. `legs::Femur.shell@front_right.femur`; a purchased item's id is its Component.
+- `parts_look_identical` (info): two different Components make parts with the same volume, area and moments (a
+  duplicated Component?).
+
+The snapshot and the part notes are kept **apart from the design's history**: undo and redo do not change them, the
+user can change them in the window at any time (read before changing), and they reach disk only with save, together
+with the design.

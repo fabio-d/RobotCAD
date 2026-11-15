@@ -225,6 +225,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     monitor_->hide();
     bomPage_ = new BomPanel(session_);
     bomPage_->hide();
+    connect(bomPage_, &BomPanel::findInView, this, [this](QString comp, QString id) {
+        openComponent(comp);
+        highlightInView(id.toStdString());
+    });
     planPage_ = new PrintPlanPanel(session_);
     planPage_->hide();
 
@@ -238,7 +242,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* view = menuBar()->addMenu("&View");
     // [UI-T1] Special tabs: opened, or focused when open.
     view->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
-    view->addAction("&Bill of Materials", this, [this] { showSpecial(bomPage_, "Bill of Materials"); });
+    view->addAction("&Bill of Materials", this, [this] {
+        if (Tab* t = currentTab()) bomPage_->preselect(t->component);   // [BOM-9] the current design's product
+        showSpecial(bomPage_, "Bill of Materials");
+    });
     view->addAction("&Print Plan", this, [this] { showSpecial(planPage_, "Print Plan"); });
     view->addSeparator();
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);

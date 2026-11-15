@@ -21,6 +21,7 @@
 #include <optional>
 #include <mutex>
 #include <set>
+#include "api/Bom.h"
 
 namespace rc::script {
 
@@ -71,6 +72,10 @@ public:
     const RevisionStack& revisions() const { return revisions_; }
     std::vector<MonitorEntry> monitor() const;
     std::vector<Problem> loadProblems() const { return loadProblems_; }
+    // [BOM-8] Bills of materials, part notes and print plans of the products (not in the revisions).
+    const bom::Store& bomStore() const { return bomStore_; }
+    // [BOM-8] The user's note on a part (from the window; the model uses set_part_note). Not a revision.
+    void setPartNote(const std::string& root, const std::string& part, const std::string& text);
     bool unsaved() const { return !revisions_.isSaved(); }
     Limits& limits() { return limits_; }
 
@@ -92,6 +97,7 @@ signals:
     void showRequested(QString component, QString pose, QVariantMap values, QString note);
     void monitorChanged();
     void savedChanged();   // the project was saved (or became unsaved) without a new revision
+    void bomChanged(QString root);   // [BOM-8] a snapshot, note or print plan changed
 
 private:
     ToolReply dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry);
@@ -101,6 +107,7 @@ private:
     RevisionStack revisions_;
     std::vector<Problem> loadProblems_;
     std::set<std::string> knownFiles_;   // [SAVE-6] files on disk this session read or wrote
+    bom::Store bomStore_;                // [BOM-8] snapshots, notes, print plans: outside the revisions
     mutable std::mutex monitorMutex_;
     std::vector<MonitorEntry> monitor_;
     int nextCallId_ = 1;

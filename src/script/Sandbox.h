@@ -46,7 +46,7 @@ struct ScriptResult {
 };
 
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
-                       const Limits& limits = {});
+                       const Limits& limits = {}, const bom::Store* bomStore = nullptr);
 
 // JavaScript features that do not work in this interpreter (recorded for the
 // server instructions [SBX-5, O-11]).

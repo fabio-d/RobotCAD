@@ -17,6 +17,10 @@
 #include <string>
 #include <vector>
 
+namespace rc::bom {
+class Store;
+}
+
 namespace rc::script {
 
 struct Image {
@@ -62,6 +66,7 @@ struct CallContext {
     // [START-11] Retry candidates confirmed in the script: Component -> candidate id.
     std::map<std::string, std::string> retryChoices;
     const RevisionStack* revisions = nullptr;
+    const bom::Store* bomStore = nullptr;   // [BOM-8] the session's BOM data (bom(), print_plan())
     std::optional<ShowRequest> show;        // [Q-8] the last show_pose of the script
 
     // Lookups that reject with "did you mean" [REP-5].
