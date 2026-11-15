@@ -1421,6 +1421,7 @@ void registerMotionFunctions(Registry& r) {
                // every modifier's boolean: seconds per sample on the dog).
                const geom::BuildResult atHome = geom::build(ctx.project, *cs, bo);
                const std::vector<Problem> rigidFound = geom::checkInterference(comp, atHome, sameLink);
+               const geom::HomeFrames frames = geom::homeFrames(atHome, *cs);
                const bool moveBodies = [] {
                    const char* e = std::getenv("ROBOTCAD_MOTION_REBUILD");
                    return !(e && *e && *e != '0');
@@ -1446,7 +1447,7 @@ void registerMotionFunctions(Registry& r) {
                            }
                            results[k].solved = true;
                            std::optional<geom::BuildResult> moved;
-                           if (moveBodies) moved = geom::movedToPose(atHome, *cs, *sys);
+                           if (moveBodies) moved = geom::movedToPose(atHome, frames, *sys);
                            if (moved) solver::profile::add(solver::profile::MotionSamplesMoved);
                            if (moved && geom::buildVerifyMode()) {
                                const std::string diff = geom::compareMovedBuild(*moved, geom::build(project, *sys, bo));

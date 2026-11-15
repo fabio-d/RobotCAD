@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 
 #include "app/View3D.h"
 #include "core/Model.h"
@@ -14,8 +15,10 @@ namespace rc::app {
 // At `pose` (canonical joint path -> value; null or empty = home), moved there from home.
 // [UI-R2] `start`: solved values of the same system at a nearby pose (the one on screen) to move
 // from instead of from home: short moves while a slider is dragged. `solved` receives the values.
+// [UI-M3] `revision`: the shared revision `project` is (when it has one). The build at home is then kept for
+// it, and a pose moves the home bodies and meshes instead of rebuilding [PERF-11].
 Scene buildScene(const Project& project, const std::string& component, std::vector<Problem>& problems,
                  const std::map<std::string, double>* pose = nullptr, const std::vector<double>* start = nullptr,
-                 std::vector<double>* solved = nullptr);
+                 std::vector<double>* solved = nullptr, const std::shared_ptr<const Project>& revision = nullptr);
 
 } // namespace rc::app

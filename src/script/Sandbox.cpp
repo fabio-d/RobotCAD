@@ -401,13 +401,16 @@ std::string dirText(const Eigen::Vector3d& v) {
     return vecText(v);
 }
 
-std::string placementReport(const Project& before, const Project& after, const std::string& qn) {
+std::string placementReport(const Project& before, const Project& after, const std::string& qn,
+                            eval::ComponentSystem* solved = nullptr) {
     const Component* c = after.component(qn);
     if (!c) return {};
     const Component* old = before.component(qn);
     std::ostringstream o;
     try {
-        eval::ComponentSystem cs(after, *c, after.resolvedFor(qn));
+        std::optional<eval::ComponentSystem> own;
+        if (!solved) own.emplace(after, *c, after.resolvedFor(qn));
+        eval::ComponentSystem& cs = solved ? *solved : *own;
         eval::AnchorEvaluator ae(cs);
         for (auto& an : c->anchors) {
             if (an.type == "faces" || an.type == "edges") continue;
@@ -598,6 +601,9 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         // repeating every problem for each containing Component.
         std::vector<std::string> alsoBroken;
         std::set<std::string> failed;   // Components whose errors are already listed
+        // The system resolveComponent solved, per Component: validation and the change report reuse it
+        // (each one is seconds of building and solving on a large assembly).
+        std::map<std::string, std::unique_ptr<eval::ComponentSystem>> solvedSystems;
         for (auto& qn : order) {
             if (!ctx.project.component(qn)) continue;
             const bool dependent = !touchedSet.count(qn);
@@ -612,7 +618,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
             // Store the solved state of every touched Component (new unknowns get their values).
             try {
                 eval::Choice none;
-                eval::resolveComponent(ctx.project, qn, none);
+                eval::resolveComponent(ctx.project, qn, none, &solvedSystems[qn]);
             } catch (const Rejection& r) {
                 errors.push_back(asDependent(r.problem));
                 continue;
@@ -626,7 +632,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 errors.push_back(asDependent(p));
                 continue;
             }
-            auto problems = eval::validateComponent(ctx.project, qn);
+            auto problems = eval::validateComponent(ctx.project, qn, solvedSystems[qn].get());
             std::vector<Problem> compErrors;
             for (auto& p : problems)
                 if (p.severity == Severity::Error) compErrors.push_back(p);
@@ -641,6 +647,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                         if (c.id == chosen->second) pick = &c;
                 if (pick) {
                     ctx.project.editResolved(qn).values = pick->values.values;
+                    solvedSystems.erase(qn);   // other values now: validated and reported afresh
                     ctx.flags.push_back("retry: " + qn + " uses candidate " + pick->id + " (" + pick->description +
                                         ") because the nearest solution was rejected: " + compErrors[0].message);
                     problems = eval::validateComponent(ctx.project, qn);
@@ -673,6 +680,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 if (p.severity == Severity::Error) continue;
                 warnings.push_back("[" + qn + "] " + p.message);
             }
+            res.validated[qn] = problems;
             // An error inside an instance of a Component that already failed above is the same problem
             // again ("in instance `plate` (parts::Plate): ..."): name the instance once instead.
             for (auto& p : compErrors) {
@@ -713,8 +721,12 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 o << "\n" << qn << ": deleted";
                 continue;
             }
+            auto kept = solvedSystems.find(qn);
+            eval::ComponentSystem* reuse = kept != solvedSystems.end() ? kept->second.get() : nullptr;
             try {
-                eval::ComponentSystem cs(ctx.project, *ctx.project.component(qn), ctx.project.resolvedFor(qn));
+                std::optional<eval::ComponentSystem> own;
+                if (!reuse) own.emplace(ctx.project, *ctx.project.component(qn), ctx.project.resolvedFor(qn));
+                eval::ComponentSystem& cs = reuse ? *reuse : *own;
                 auto d = cs.dofReport();
                 o << "\n" << qn << ": design DOF " << d.designDof;
                 if (d.designDof > 0) o << " (" << eval::freeValuesNote(d.designDof) << ")";
@@ -724,7 +736,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                 if (d.unreliable) o << " (count unreliable here)";
             } catch (const Rejection&) {
             }
-            o << placementReport(start, ctx.project, qn);
+            o << placementReport(start, ctx.project, qn, reuse);
         }
         for (auto& f : ctx.flags) o << "\nflag: " << f;
         for (auto& w : warnings) o << "\nwarning: " << w;

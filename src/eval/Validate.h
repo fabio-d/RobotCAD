@@ -8,6 +8,7 @@
 #include "eval/ComponentSystem.h"
 
 #include <Eigen/Geometry>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -77,12 +78,23 @@ std::vector<std::string> dependentsOf(const Project& project, const std::set<std
 
 // Re-solves a Component from its stored values after a structural edit and stores the result.
 // Rejects on non-convergence or a branch change that was not confirmed.
-ChangeOutcome resolveComponent(Project& project, const std::string& component, const Choice& choice = {});
+// `solved` (when given) receives the solved system, for validateComponent and the change report.
+ChangeOutcome resolveComponent(Project& project, const std::string& component, const Choice& choice = {},
+                               std::unique_ptr<ComponentSystem>* solved = nullptr);
 
 // Full validation of one Component, run at the end of every edit script
 // [SCR-4]: parameters, references, redundancy, solving, declared checks.
 // Returns the problems found (errors reject the transaction).
-std::vector<Problem> validateComponent(const Project& project, const std::string& component);
+// `solved`: a system of this project's Component already solved at its stored values (resolveComponent's),
+// used instead of building and solving another one.
+std::vector<Problem> validateComponent(const Project& project, const std::string& component, ComponentSystem* solved = nullptr);
+
+// [UI-R1] The validation an edit ran on what became a revision, kept for that revision (held weakly), so
+// the window's problems pane does not run it again.
+void rememberValidation(const std::shared_ptr<const Project>& revision, const std::string& component,
+                        std::vector<Problem> problems);
+std::optional<std::vector<Problem>> recallValidation(const std::shared_ptr<const Project>& revision,
+                                                     const std::string& component);
 
 // Declared checks evaluated at the current resolved values [CHK-2].
 std::vector<Problem> evaluateChecks(ComponentSystem& cs);

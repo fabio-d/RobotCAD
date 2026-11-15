@@ -8,6 +8,7 @@
 #include "geom/Build.h"
 
 #include <optional>
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -603,10 +604,12 @@ std::vector<std::string> dependentsOf(const Project& project, const std::set<std
     return order;
 }
 
-ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Choice& choice) {
+ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Choice& choice,
+                               std::unique_ptr<ComponentSystem>* solved) {
     const Component& comp = requireComponent(project, qn);
     ComponentSystem base(project, comp, project.resolvedFor(qn));
-    ComponentSystem cs(project, comp, project.resolvedFor(qn));
+    auto csp = std::make_unique<ComponentSystem>(project, comp, project.resolvedFor(qn));
+    ComponentSystem& cs = *csp;
     auto r = cs.solve();
     if (!r.converged)
         throw componentRejection(qn, "no_solution",
@@ -635,10 +638,11 @@ ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Ch
     project.editResolved(qn).values = cs.resolvedValues().values;
     out.dof = cs.dofReport();
     for (auto& w : cs.warnings()) out.flags.push_back(w);
+    if (solved) *solved = std::move(csp);
     return out;
 }
 
-std::vector<Problem> validateComponent(const Project& project, const std::string& qn) {
+std::vector<Problem> validateComponent(const Project& project, const std::string& qn, ComponentSystem* solved) {
     solver::profile::Scope ps(solver::profile::Validations);
     std::vector<Problem> out;
     const Component* comp = project.component(qn);
@@ -648,9 +652,13 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         out.push_back(p);
     };
     try {
-        ComponentSystem cs(project, *comp, project.resolvedFor(qn));
+        std::optional<ComponentSystem> own;
+        if (!solved) own.emplace(project, *comp, project.resolvedFor(qn));
+        ComponentSystem& cs = solved ? *solved : *own;
         auto& sys = cs.system();
-        auto r = cs.solve();
+        solver::SolveResult r;
+        r.converged = true;
+        if (!solved) r = cs.solve();
         if (!r.converged) {
             withComponent(Problem{Severity::Error, "no_solution",
                                   "no solution found for " + q(qn) + " (residual " + expr::formatNumber(r.residual) +
@@ -757,6 +765,39 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
         out.push_back(p);
     }
     return out;
+}
+
+namespace {
+struct KeptValidation {
+    std::weak_ptr<const Project> revision;
+    std::string component;
+    std::vector<Problem> problems;
+};
+std::mutex& keptMutex() {
+    static std::mutex m;
+    return m;
+}
+std::vector<KeptValidation>& kept() {
+    static std::vector<KeptValidation> v;
+    return v;
+}
+} // namespace
+
+void rememberValidation(const std::shared_ptr<const Project>& revision, const std::string& component,
+                        std::vector<Problem> problems) {
+    std::lock_guard<std::mutex> lock(keptMutex());
+    auto& v = kept();
+    std::erase_if(v, [](auto& k) { return k.revision.expired(); });
+    if (v.size() >= 64) v.erase(v.begin());
+    v.push_back({revision, component, std::move(problems)});
+}
+
+std::optional<std::vector<Problem>> recallValidation(const std::shared_ptr<const Project>& revision,
+                                                     const std::string& component) {
+    std::lock_guard<std::mutex> lock(keptMutex());
+    for (auto& k : kept())
+        if (k.component == component && k.revision.lock() == revision) return k.problems;
+    return std::nullopt;
 }
 
 } // namespace rc::eval

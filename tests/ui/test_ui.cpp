@@ -11,6 +11,8 @@
 #include <QPainter>
 #include <QSignalSpy>
 #include <QtTest>
+#include "eval/ComponentSystem.h"
+#include <array>
 
 using namespace rc;
 using namespace rc::app;
@@ -253,6 +255,53 @@ private slots:
 
     // Pictures of the real views for a person to look at: ROBOTCAD_UI_SHOTS=<dir>, with
     // QT_QPA_PLATFORM=xcb (a window appears briefly). Skipped otherwise.
+    // [UI-M3, PERF-11] With its revision, a pose moves the home bodies and meshes instead of rebuilding:
+    // the same triangles as at home, where a rebuild at the pose puts them (verify mode also compares the
+    // geometry with a rebuild and aborts on a difference).
+    void sceneAtPoseMovesTheHomeBuild() {
+        script::Session ses(Project::newProject(""), {});
+        QFile f(QString(ROBOTCAD_SOURCE_DIR) + "/tests/corpus/scripts/pan_tilt.edit.js");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        auto r = ses.call("edit", {{"script", QString::fromUtf8(f.readAll())}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        auto project = ses.revisions().current().project;
+        const std::string qn = "pantilt::PanTiltHead";
+        std::map<std::string, double> pose;
+        {
+            eval::ComponentSystem cs(*project, *project->component(qn), project->resolvedFor(qn));
+            QVERIFY(cs.solve().converged);
+            pose = cs.jointValues();
+        }
+        QVERIFY(!pose.empty());
+        for (auto& [k, v] : pose) v += 0.4;
+        std::vector<Problem> problems;
+        Scene home = buildScene(*project, qn, problems, nullptr, nullptr, nullptr, project);
+        Scene moved = buildScene(*project, qn, problems, &pose, nullptr, nullptr, project);
+        Scene rebuilt = buildScene(*project, qn, problems, &pose);   // no revision: built at the pose
+        QCOMPARE(moved.bodies.size(), rebuilt.bodies.size());
+        QCOMPARE(moved.bodies.size(), home.bodies.size());
+        auto box = [](const SceneBody& b) {
+            std::array<float, 6> bb{1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f};
+            for (size_t i = 0; i + 2 < b.mesh.positions.size(); i += 3)
+                for (int k = 0; k < 3; ++k) {
+                    bb[size_t(k)] = std::min(bb[size_t(k)], b.mesh.positions[i + size_t(k)]);
+                    bb[size_t(k) + 3] = std::max(bb[size_t(k) + 3], b.mesh.positions[i + size_t(k)]);
+                }
+            return bb;
+        };
+        int movedBodies = 0;
+        for (size_t i = 0; i < moved.bodies.size(); ++i) {
+            const auto &m = moved.bodies[i], &h = home.bodies[i], &b = rebuilt.bodies[i];
+            QCOMPARE(m.id, b.id);
+            QCOMPARE(m.mesh.indices.size(), h.mesh.indices.size());   // the home triangles, moved
+            const auto bm = box(m), bb = box(b), bh = box(h);
+            for (int k = 0; k < 6; ++k) QVERIFY2(std::abs(bm[size_t(k)] - bb[size_t(k)]) < 0.2f, m.id.c_str());
+            for (int k = 0; k < 6; ++k)
+                if (std::abs(bm[size_t(k)] - bh[size_t(k)]) > 0.5f) { ++movedBodies; break; }
+        }
+        QVERIFY(movedBodies > 0);
+    }
+
     void screenshots() {
         QString dir = qEnvironmentVariable("ROBOTCAD_UI_SHOTS");
         if (dir.isEmpty() || QGuiApplication::platformName() == "offscreen") QSKIP("set ROBOTCAD_UI_SHOTS and use xcb");

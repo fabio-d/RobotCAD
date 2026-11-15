@@ -10,6 +10,8 @@
 //   failure nothing is applied [SCR-3, SCR-4].
 #pragma once
 
+#include <map>
+
 #include "core/Revisions.h"
 #include "script/Context.h"
 
@@ -36,6 +38,7 @@ struct ScriptResult {
     std::optional<Project> project;   // edit: the new project state when ok
     std::vector<TraceEntry> trace;
     std::vector<std::string> changed; // Components touched by an edit
+    std::map<std::string, std::vector<Problem>> validated;   // edit: each accepted Component's validation
     double scriptSeconds = 0;         // the script itself (what the time limit covers)
     std::vector<std::string> flags;
     int line = 0;                     // script line of the failure

@@ -8,6 +8,11 @@
 #include "eval/Loops.h"
 
 #include <functional>
+#include "geom/Build.h"
+#include <cstdlib>
+#include <cstdio>
+#include <algorithm>
+#include <mutex>
 
 namespace rc::app {
 
@@ -91,15 +96,77 @@ void addLevel(eval::ComponentSystem& cs, const std::string& path, Scene& scene, 
 
 } // namespace
 
+namespace {
+// [UI-M3] The build at home of a revision's Component, for moving to poses (a few, for several tabs).
+struct HomeScene {
+    std::weak_ptr<const Project> revision;
+    std::string component;
+    geom::BuildResult built;
+    geom::HomeFrames frames;
+};
+std::mutex& homeMutex() {
+    static std::mutex m;
+    return m;
+}
+std::vector<std::shared_ptr<const HomeScene>>& homeScenes() {
+    static std::vector<std::shared_ptr<const HomeScene>> v;
+    return v;
+}
+std::shared_ptr<const HomeScene> findHome(const Project& project, const std::string& qn) {
+    std::lock_guard<std::mutex> lock(homeMutex());
+    auto& v = homeScenes();
+    std::erase_if(v, [](auto& h) { return h->revision.expired(); });
+    for (auto& h : v)
+        if (h->component == qn && h->revision.lock().get() == &project) return h;
+    return nullptr;
+}
+void keepHome(const std::shared_ptr<const Project>& revision, const std::string& qn, const geom::BuildResult& built,
+              const eval::ComponentSystem& cs) {
+    auto h = std::make_shared<HomeScene>();
+    h->revision = revision;
+    h->component = qn;
+    h->built = built;
+    h->frames = geom::homeFrames(built, cs);
+    std::lock_guard<std::mutex> lock(homeMutex());
+    auto& v = homeScenes();
+    if (v.size() >= 4) v.erase(v.begin());
+    v.push_back(std::move(h));
+}
+bool sceneRebuilds() {
+    static const bool on = [] {
+        const char* e = std::getenv("ROBOTCAD_MOTION_REBUILD");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+} // namespace
+
 Scene buildScene(const Project& project, const std::string& qn, std::vector<Problem>& problems,
                  const std::map<std::string, double>* pose, const std::vector<double>* start,
-                 std::vector<double>* solved) {
+                 std::vector<double>* solved, const std::shared_ptr<const Project>& revision) {
     Scene scene;
     const Component* comp = project.component(qn);
     if (!comp) return scene;
     try {
+        const bool posed = pose && !pose->empty();
+        const bool keep = revision && revision.get() == &project && !sceneRebuilds();
+        std::shared_ptr<const HomeScene> home = keep && posed ? findHome(project, qn) : nullptr;
+        if (keep && posed && !home) {
+            // The build at home, kept for this revision: the next poses only move it.
+            eval::ComponentSystem hcs(project, *comp, project.resolvedFor(qn));
+            if (hcs.solve().converged) {
+                auto hb = geom::build(project, hcs);
+                if (!hb.problems.empty() && std::any_of(hb.problems.begin(), hb.problems.end(),
+                                                        [](const Problem& p) { return p.severity == Severity::Error; })) {
+                    // a failing build is shown as it is, at the pose
+                } else {
+                    keepHome(revision, qn, hb, hcs);
+                    home = findHome(project, qn);
+                }
+            }
+        }
         eval::ComponentSystem cs(project, *comp, project.resolvedFor(qn));
-        if (pose && !pose->empty()) {
+        if (posed) {
             // [UI-M2] The user's pose: placements follow the joints from home, or from `start`.
             solver::SolveResult r;
             if (start && start->size() == cs.system().unknowns.size()) {
@@ -120,7 +187,23 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             scene.blueprints = render::blueprintDraws(*comp, cs.anchors(), &why);
             for (auto& w : why) problems.push_back(Problem{Severity::Warning, "blueprint", w, {}, {}, "blueprints"});
         }
-        auto built = geom::build(project, cs);
+        // [PERF-11] At a pose: the home bodies and meshes moved, when nothing but placements changed.
+        std::optional<geom::BuildResult> moved;
+        if (home) moved = geom::movedToPose(home->built, home->frames, cs, {.meshes = true});
+        if (moved) {
+            solver::profile::add(solver::profile::MotionSamplesMoved);
+            if (geom::buildVerifyMode()) {
+                const std::string diff = geom::compareMovedBuild(*moved, geom::build(project, cs, {.tessellate = false}));
+                if (!diff.empty()) {
+                    std::fprintf(stderr, "view: moved build differs from the rebuild at the pose: %s\n", diff.c_str());
+                    std::abort();
+                }
+            }
+        }
+        auto built = moved ? std::move(*moved) : geom::build(project, cs);
+        if (keep && !posed && !findHome(project, qn) &&
+            std::none_of(built.problems.begin(), built.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; }))
+            keepHome(revision, qn, built, cs);   // home already built: kept for the poses to come
         std::optional<solver::profile::Scope> bodiesScope(std::in_place, solver::profile::SceneBodies);
         for (auto& p : built.problems) problems.push_back(p);
         for (auto& b : built.bodies) {

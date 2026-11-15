@@ -1,4 +1,5 @@
 #include "script/Session.h"
+#include "eval/Validate.h"
 
 #include "api/BlueprintTool.h"
 #include "api/Export.h"
@@ -207,6 +208,7 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
     if (r.ok && edit && r.project) {
         // [SCR-3] One successful edit is exactly one revision.
         Revision rv = revisions_.pushEdit(std::move(*r.project), "edit", entry.callId);
+        for (auto& [qn, problems] : r.validated) eval::rememberValidation(rv.project, qn, problems);
         entry.revisionId = rv.id;
         reply.text += "\nrevision #" + std::to_string(rv.id);
         reply.text += " (unsaved)";

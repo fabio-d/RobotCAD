@@ -962,18 +962,61 @@ std::string roomForHint(const std::string& component, const Body& a, const Body&
 }
 } // namespace
 
+namespace {
+const eval::ComponentSystem* systemAtPath(const eval::ComponentSystem& root, const std::string& path) {
+    const eval::ComponentSystem* s = &root;
+    size_t from = 0;
+    while (s && from < path.size()) {
+        size_t to = path.find('/', from);
+        if (to == std::string::npos) to = path.size();
+        s = s->child(path.substr(from, to - from));
+        from = to + 1;
+    }
+    return s;
+}
+bool motionDebug() {
+    static const bool on = std::getenv("ROBOTCAD_MOTION_DEBUG") != nullptr;
+    return on;
+}
+} // namespace
+
+HomeFrames homeFrames(const BuildResult& atHome, const eval::ComponentSystem& home) {
+    HomeFrames f;
+    for (auto& u : home.system().unknowns) f.unknowns.push_back({u.path, int(u.role), u.value});
+    for (auto& b : atHome.bodies) {
+        if (b.instance.empty() || f.frames.count(b.instance)) continue;
+        if (const eval::ComponentSystem* s = systemAtPath(home, b.instance)) {
+            HomeFrames::Frame fr;
+            s->worldTransform(fr.R, fr.t);
+            f.frames.emplace(b.instance, fr);
+        }
+    }
+    return f;
+}
+
 std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::ComponentSystem& home,
                                        const eval::ComponentSystem& posed) {
-    const auto& hu = home.system().unknowns;
+    return movedToPose(atHome, homeFrames(atHome, home), posed);
+}
+
+std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFrames& home, const eval::ComponentSystem& posed,
+                                       const MoveOptions& opt) {
+    const auto& hu = home.unknowns;
     const auto& pu = posed.system().unknowns;
-    if (hu.size() != pu.size()) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: %zu vs %zu unknowns\n", hu.size(), pu.size()); return std::nullopt; }
+    if (hu.size() != pu.size()) {
+        if (motionDebug()) std::fprintf(stderr, "movedToPose: %zu vs %zu unknowns\n", hu.size(), pu.size());
+        return std::nullopt;
+    }
     for (size_t i = 0; i < hu.size(); ++i) {
-        if (hu[i].path != pu[i].path) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: path %s vs %s\n", hu[i].path.c_str(), pu[i].path.c_str()); return std::nullopt; }
-        if (hu[i].role != solver::UnknownRole::Dimension && hu[i].role != solver::UnknownRole::Geometry) continue;
+        if (hu[i].path != pu[i].path) {
+            if (motionDebug()) std::fprintf(stderr, "movedToPose: path %s vs %s\n", hu[i].path.c_str(), pu[i].path.c_str());
+            return std::nullopt;
+        }
+        if (hu[i].role != int(solver::UnknownRole::Dimension) && hu[i].role != int(solver::UnknownRole::Geometry)) continue;
         if (std::abs(hu[i].value - pu[i].value) > 1e-9 * std::max(1.0, std::abs(hu[i].value))) {
-            if (std::getenv("ROBOTCAD_MOTION_DEBUG"))
+            if (motionDebug())
                 std::fprintf(stderr, "movedToPose: %s (role %d) %.12g at home, %.12g posed\n", hu[i].path.c_str(),
-                             int(hu[i].role), hu[i].value, pu[i].value);
+                             hu[i].role, hu[i].value, pu[i].value);
             return std::nullopt;
         }
     }
@@ -986,30 +1029,18 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
         gp_Trsf tr;
     };
     std::map<std::string, Move> moves;
-    auto systemAt = [](const eval::ComponentSystem& root, const std::string& path) -> const eval::ComponentSystem* {
-        const eval::ComponentSystem* s = &root;
-        size_t from = 0;
-        while (s && from < path.size()) {
-            size_t to = path.find('/', from);
-            if (to == std::string::npos) to = path.size();
-            s = s->child(path.substr(from, to - from));
-            from = to + 1;
-        }
-        return s;
-    };
     auto moveOf = [&](const std::string& inst) -> const Move* {
         auto it = moves.find(inst);
         if (it != moves.end()) return &it->second;
-        const eval::ComponentSystem* hs = systemAt(home, inst);
-        const eval::ComponentSystem* ps = systemAt(posed, inst);
-        if (!hs || !ps) return nullptr;
-        Eigen::Matrix3d Rh, Rp;
-        Eigen::Vector3d th, tp;
-        hs->worldTransform(Rh, th);
+        auto hf = home.frames.find(inst);
+        const eval::ComponentSystem* ps = systemAtPath(posed, inst);
+        if (hf == home.frames.end() || !ps) return nullptr;
+        Eigen::Matrix3d Rp;
+        Eigen::Vector3d tp;
         ps->worldTransform(Rp, tp);
         Move m;
-        m.D = Rp * Rh.transpose();
-        m.d = tp - m.D * th;
+        m.D = Rp * hf->second.R.transpose();
+        m.d = tp - m.D * hf->second.t;
         m.identity = (m.D - Eigen::Matrix3d::Identity()).norm() < 1e-12 && m.d.norm() < 1e-9;
         if (!m.identity) {
             Eigen::Quaterniond qd(m.D);
@@ -1019,15 +1050,27 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
         }
         return &moves.emplace(inst, m).first->second;
     };
+    auto movePoints = [](std::vector<float>& xyz, const Move& m, bool directions) {
+        for (size_t i = 0; i + 2 < xyz.size(); i += 3) {
+            Eigen::Vector3d p(xyz[i], xyz[i + 1], xyz[i + 2]);
+            p = directions ? Eigen::Vector3d(m.D * p) : Eigen::Vector3d(m.D * p + m.d);
+            xyz[i] = float(p.x());
+            xyz[i + 1] = float(p.y());
+            xyz[i + 2] = float(p.z());
+        }
+    };
     BuildResult out;
     out.problems = atHome.problems;
     out.bodies.reserve(atHome.bodies.size());
     for (const auto& hb : atHome.bodies) {
         Body b = hb;
-        b.mesh = Mesh{};
+        if (!opt.meshes) b.mesh = Mesh{};
         if (!b.instance.empty()) {
             const Move* m = moveOf(b.instance);
-            if (!m) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: no system for %s\n", b.instance.c_str()); return std::nullopt; }
+            if (!m) {
+                if (motionDebug()) std::fprintf(stderr, "movedToPose: no system for %s\n", b.instance.c_str());
+                return std::nullopt;
+            }
             if (!m->identity) {
                 if (b.through) {
                     // A through operand not yet sized: its direction and profile edges move like a shape.
@@ -1048,7 +1091,9 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
                     // that kept their relative placement [PERF-12]. Shared shapes are only read (the booleans
                     // run non-destructive).
                     b.shape = std::make_shared<TopoDS_Shape>(hb.shape->Moved(TopLoc_Location(m->tr)));
-                    b.labels.reset();   // face labels name faces of the home shape
+                    // Face labels map faces of the home shape; their order (what the view reads) is the
+                    // same on the located shape, a lookup by face is not: kept only for the view.
+                    if (!opt.meshes) b.labels.reset();
                     Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
                     for (int c = 0; c < 8; ++c) {
                         Eigen::Vector3d p((c & 1) ? hb.bboxMax[0] : hb.bboxMin[0], (c & 2) ? hb.bboxMax[1] : hb.bboxMin[1],
@@ -1058,6 +1103,11 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::Co
                         hi = hi.cwiseMax(p);
                     }
                     for (int k = 0; k < 3; ++k) { b.bboxMin[k] = lo[k]; b.bboxMax[k] = hi[k]; }
+                }
+                if (opt.meshes) {
+                    movePoints(b.mesh.positions, *m, false);
+                    movePoints(b.mesh.normals, *m, true);
+                    for (auto& e : b.mesh.edges) movePoints(e, *m, false);
                 }
             }
         }
@@ -3150,6 +3200,9 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
                 if (b.shape && b.mesh.empty()) {
                     b.mesh = tessellateBody(b, opt);
                     added = true;
+                    if (solver::profile::enabled())
+                        std::fprintf(stderr, "[profile] cache hit meshed %s/%s: %zu triangles\n", cs.component().qualifiedName.c_str(),
+                                     bodyKey(b).c_str(), b.mesh.indices.size() / 3);
                 }
             if (added) {
                 std::lock_guard lock(c.mutex);

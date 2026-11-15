@@ -124,6 +124,26 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
 // sketch value differs between the two systems (then build at the pose). No meshes.
 std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::ComponentSystem& home,
                                        const eval::ComponentSystem& posed);
+// What movedToPose needs of the home system, taken once (check_motion, the view's pose).
+struct HomeFrames {
+    struct Unknown {
+        std::string path;
+        int role = 0;
+        double value = 0;
+    };
+    struct Frame {
+        Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+        Eigen::Vector3d t = Eigen::Vector3d::Zero();
+    };
+    std::vector<Unknown> unknowns;
+    std::map<std::string, Frame> frames;   // world transform of each body's instance, at home
+};
+HomeFrames homeFrames(const BuildResult& atHome, const eval::ComponentSystem& home);
+struct MoveOptions {
+    bool meshes = false;   // [UI-M2] move the display meshes too (and keep face labels, by index)
+};
+std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFrames& home, const eval::ComponentSystem& posed,
+                                       const MoveOptions& opt = {});
 // Verify mode (ROBOTCAD_BUILD_CACHE=verify): whether a moved build matches a rebuild at the pose, body by
 // body (volume, centre of mass, face count). Empty when it does, else the first difference.
 bool buildVerifyMode();

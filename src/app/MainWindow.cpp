@@ -641,7 +641,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
         r.pose = pose;
         r.exact = exact;
         if (project->component(comp))
-            r.scene = buildScene(*project, comp, r.problems, &pose, start.empty() ? nullptr : &start, &r.solved);
+            r.scene = buildScene(*project, comp, r.problems, &pose, start.empty() ? nullptr : &start, &r.solved, project);
         return r;
     });
 }
@@ -1243,7 +1243,9 @@ void MainWindow::refreshProblems() {
         r.component = comp;
         const Component* c = project->component(comp);
         if (!c) return r;
-        r.problems = eval::validateComponent(*project, comp);
+        // The edit that made this revision validated it already (when it changed this Component).
+        if (auto kept = eval::recallValidation(project, comp)) r.problems = std::move(*kept);
+        else r.problems = eval::validateComponent(*project, comp);
         try {
             eval::ComponentSystem cs(*project, *c, project->resolvedFor(comp));
             auto d = cs.dofReport();
