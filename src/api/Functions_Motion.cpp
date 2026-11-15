@@ -2,7 +2,9 @@
 // motion checks [JNT-*, JX-*, POSE-*, GM-*, IK-*, CM-*].
 #include "api/Motion.h"
 #include "solver/Profile.h"
+#include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <tuple>
 #include <mutex>
 #include "eval/Anchors.h"
@@ -1185,8 +1187,9 @@ void registerMotionFunctions(Registry& r) {
                           "the region of joint values where it occurs. random: samples joint space (deterministic "
                           "with `seed`) [SCR-7]. Joints not named stay at home; `exclude` keeps joints at home in "
                           "random mode [CM-3]. The reply states its limits: a clear result covers the samples only, "
-                          "not the motion between them [CM-5]. Cost: each sample rebuilds the geometry, typically 20-100 ms; a script "
-                          "has 120 s, so keep to a few hundred samples per call and split larger checks.",
+                          "not the motion between them [CM-5]. Cost: each sample moves the parts and tests the pairs from different "
+                          "links, typically 20-100 ms on small designs and seconds on large assemblies; a script has 120 s "
+                          "(time_limit), so keep to a few hundred samples per call and split larger checks.",
            .reply = "{ samples, clear: no problem at any sample, problems: [{ code, message, members, at: first pose "
                     "(joint values), count }], segments?: per path segment { from, to, clear, first_problem_at: "
                     "fraction }, regions?: per problem { message, ranges: { joint: [lo, hi] } }, effective_ranges?: "
@@ -1414,11 +1417,14 @@ void registerMotionFunctions(Registry& r) {
                    int la = mech.linkOf(a.instance), lb = mech.linkOf(b.instance);
                    return la >= 0 && la == lb;
                };
-               std::vector<Problem> rigidFound;
-               {
-                   auto atHome = geom::build(ctx.project, *cs, bo);
-                   rigidFound = geom::checkInterference(comp, atHome, sameLink);
-               }
+               // [PERF-11] Samples move the home bodies instead of rebuilding (a rebuild at a new pose redoes
+               // every modifier's boolean: seconds per sample on the dog).
+               const geom::BuildResult atHome = geom::build(ctx.project, *cs, bo);
+               const std::vector<Problem> rigidFound = geom::checkInterference(comp, atHome, sameLink);
+               const bool moveBodies = [] {
+                   const char* e = std::getenv("ROBOTCAD_MOTION_REBUILD");
+                   return !(e && *e && *e != '0');
+               }();
                {
                    constexpr size_t kChunk = 16;
                    std::atomic<bool> stop{false};
@@ -1439,9 +1445,19 @@ void registerMotionFunctions(Registry& r) {
                                continue;
                            }
                            results[k].solved = true;
-                           auto built = geom::build(project, *sys, bo);
+                           std::optional<geom::BuildResult> moved;
+                           if (moveBodies) moved = geom::movedToPose(atHome, *cs, *sys);
+                           if (moved) solver::profile::add(solver::profile::MotionSamplesMoved);
+                           if (moved && geom::buildVerifyMode()) {
+                               const std::string diff = geom::compareMovedBuild(*moved, geom::build(project, *sys, bo));
+                               if (!diff.empty()) {
+                                   std::fprintf(stderr, "check_motion: moved build differs from the rebuild at sample %zu: %s\n", k, diff.c_str());
+                                   std::abort();
+                               }
+                           }
+                           const geom::BuildResult built = moved ? std::move(*moved) : geom::build(project, *sys, bo);
                            results[k].found = rigidFound;
-                           for (auto& p : geom::checkInterference(comp, built, [&](const geom::Body& a, const geom::Body& b) { return !sameLink(a, b); }))
+                           for (auto& p : geom::checkInterference(comp, built, [&](const geom::Body& a, const geom::Body& b) { return !sameLink(a, b); }, 1, false))
                                results[k].found.push_back(p);
                            for (auto& p : geom::checkKeepOuts(comp, built)) results[k].found.push_back(p);
                        }

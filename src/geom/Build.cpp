@@ -4,6 +4,10 @@
 #include "eval/Loops.h"
 
 #include <cctype>
+#include <chrono>
+#include <array>
+#include <atomic>
+#include <thread>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -847,7 +851,20 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                         "check where the operand is (render_view with both layers)", Severity::Warning);
             std::sort(targets.rbegin(), targets.rend());
             for (size_t i : targets) res.bodies.erase(res.bodies.begin() + long(i));
-            for (auto& b : produced) res.bodies.push_back(std::move(b));
+            std::set<std::pair<std::string, std::string>> renumber;   // (instance, layer) of the results
+            for (auto& b : produced) {
+                renumber.insert({b.instance, b.layer});
+                res.bodies.push_back(std::move(b));
+            }
+            // Bodies are numbered per layer, not per target: two bodies of one layer that each stay one
+            // piece must not both be called by the bare layer name.
+            for (auto& [inst, lay] : renumber) {
+                std::vector<Body*> same;
+                for (auto& b : res.bodies)
+                    if (b.instance == inst && b.layer == lay) same.push_back(&b);
+                for (size_t k = 0; k < same.size(); ++k)
+                    same[k]->name = same.size() > 1 ? lay + "#" + std::to_string(k + 1) : lay;
+            }
             // operandBodies indices may have shifted
             operandBodies.clear();
             for (size_t i = 0; i < res.bodies.size(); ++i)
@@ -944,9 +961,254 @@ std::string roomForHint(const std::string& component, const Body& a, const Body&
 }
 } // namespace
 
+std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::ComponentSystem& home,
+                                       const eval::ComponentSystem& posed) {
+    const auto& hu = home.system().unknowns;
+    const auto& pu = posed.system().unknowns;
+    if (hu.size() != pu.size()) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: %zu vs %zu unknowns\n", hu.size(), pu.size()); return std::nullopt; }
+    for (size_t i = 0; i < hu.size(); ++i) {
+        if (hu[i].path != pu[i].path) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: path %s vs %s\n", hu[i].path.c_str(), pu[i].path.c_str()); return std::nullopt; }
+        if (hu[i].role != solver::UnknownRole::Dimension && hu[i].role != solver::UnknownRole::Geometry) continue;
+        if (std::abs(hu[i].value - pu[i].value) > 1e-9 * std::max(1.0, std::abs(hu[i].value))) {
+            if (std::getenv("ROBOTCAD_MOTION_DEBUG"))
+                std::fprintf(stderr, "movedToPose: %s (role %d) %.12g at home, %.12g posed\n", hu[i].path.c_str(),
+                             int(hu[i].role), hu[i].value, pu[i].value);
+            return std::nullopt;
+        }
+    }
+    // Each instance's move from home to the pose: D = Rp * Rh^T (a rotation also for mirrored frames),
+    // d = tp - D * th.
+    struct Move {
+        bool identity = true;
+        Eigen::Matrix3d D = Eigen::Matrix3d::Identity();
+        Eigen::Vector3d d = Eigen::Vector3d::Zero();
+        gp_Trsf tr;
+    };
+    std::map<std::string, Move> moves;
+    auto systemAt = [](const eval::ComponentSystem& root, const std::string& path) -> const eval::ComponentSystem* {
+        const eval::ComponentSystem* s = &root;
+        size_t from = 0;
+        while (s && from < path.size()) {
+            size_t to = path.find('/', from);
+            if (to == std::string::npos) to = path.size();
+            s = s->child(path.substr(from, to - from));
+            from = to + 1;
+        }
+        return s;
+    };
+    auto moveOf = [&](const std::string& inst) -> const Move* {
+        auto it = moves.find(inst);
+        if (it != moves.end()) return &it->second;
+        const eval::ComponentSystem* hs = systemAt(home, inst);
+        const eval::ComponentSystem* ps = systemAt(posed, inst);
+        if (!hs || !ps) return nullptr;
+        Eigen::Matrix3d Rh, Rp;
+        Eigen::Vector3d th, tp;
+        hs->worldTransform(Rh, th);
+        ps->worldTransform(Rp, tp);
+        Move m;
+        m.D = Rp * Rh.transpose();
+        m.d = tp - m.D * th;
+        m.identity = (m.D - Eigen::Matrix3d::Identity()).norm() < 1e-12 && m.d.norm() < 1e-9;
+        if (!m.identity) {
+            Eigen::Quaterniond qd(m.D);
+            qd.normalize();
+            m.tr.SetRotation(gp_Quaternion(qd.x(), qd.y(), qd.z(), qd.w()));
+            m.tr.SetTranslationPart(gp_Vec(m.d.x(), m.d.y(), m.d.z()));
+        }
+        return &moves.emplace(inst, m).first->second;
+    };
+    BuildResult out;
+    out.problems = atHome.problems;
+    out.bodies.reserve(atHome.bodies.size());
+    for (const auto& hb : atHome.bodies) {
+        Body b = hb;
+        b.mesh = Mesh{};
+        if (!b.instance.empty()) {
+            const Move* m = moveOf(b.instance);
+            if (!m) { if (std::getenv("ROBOTCAD_MOTION_DEBUG")) std::fprintf(stderr, "movedToPose: no system for %s\n", b.instance.c_str()); return std::nullopt; }
+            if (!m->identity) {
+                if (b.through) {
+                    // A through operand not yet sized: its direction and profile edges move like a shape.
+                    auto t2 = std::make_shared<Through>(*b.through);
+                    Eigen::Vector3d d = m->D * Eigen::Vector3d(b.through->dir[0], b.through->dir[1], b.through->dir[2]);
+                    for (int k = 0; k < 3; ++k) t2->dir[k] = d[k];
+                    BRepBuilderAPI_Transform mv(*b.through->faces, m->tr, true);
+                    t2->faces = std::make_shared<TopoDS_Shape>(mv.Shape());
+                    t2->sideLabels.clear();
+                    for (auto& [e, l] : b.through->sideLabels) {
+                        TopoDS_Shape me = mv.ModifiedShape(e);
+                        if (!me.IsNull() && me.ShapeType() == TopAbs_EDGE) t2->sideLabels.push_back({TopoDS::Edge(me), l});
+                    }
+                    b.through = t2;
+                }
+                if (b.shape) {
+                    // A copy, like placing a child in the build: samples run on several threads.
+                    b.shape = std::make_shared<TopoDS_Shape>(BRepBuilderAPI_Transform(*b.shape, m->tr, true).Shape());
+                    b.labels.reset();   // face labels name faces of the home shape
+                    Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e300), hi = Eigen::Vector3d::Constant(-1e300);
+                    for (int c = 0; c < 8; ++c) {
+                        Eigen::Vector3d p((c & 1) ? hb.bboxMax[0] : hb.bboxMin[0], (c & 2) ? hb.bboxMax[1] : hb.bboxMin[1],
+                                          (c & 4) ? hb.bboxMax[2] : hb.bboxMin[2]);
+                        p = m->D * p + m->d;
+                        lo = lo.cwiseMin(p);
+                        hi = hi.cwiseMax(p);
+                    }
+                    for (int k = 0; k < 3; ++k) { b.bboxMin[k] = lo[k]; b.bboxMax[k] = hi[k]; }
+                }
+            }
+        }
+        out.bodies.push_back(std::move(b));
+    }
+    return out;
+}
+
+std::string compareMovedBuild(const BuildResult& moved, const BuildResult& rebuilt) {
+    if (moved.bodies.size() != rebuilt.bodies.size())
+        return std::to_string(moved.bodies.size()) + " bodies moved, " + std::to_string(rebuilt.bodies.size()) + " rebuilt";
+    for (size_t i = 0; i < moved.bodies.size(); ++i) {
+        const Body &a = moved.bodies[i], &b = rebuilt.bodies[i];
+        const std::string who = a.instance + "/" + a.name;
+        if (a.instance != b.instance || a.name != b.name || a.layer != b.layer) return "body " + std::to_string(i) + ": " + who + " vs " + b.instance + "/" + b.name;
+        if (bool(a.shape) != bool(b.shape)) return who + ": shape on one side only";
+        if (!a.shape) continue;
+        GProp_GProps ga, gb;
+        BRepGProp::VolumeProperties(*a.shape, ga);
+        BRepGProp::VolumeProperties(*b.shape, gb);
+        if (std::abs(ga.Mass() - gb.Mass()) > 1e-6 * std::max(1.0, std::abs(gb.Mass())) + 1e-6)
+            return who + ": volume " + std::to_string(ga.Mass()) + " moved, " + std::to_string(gb.Mass()) + " rebuilt";
+        if (std::abs(gb.Mass()) > 1e-9 && ga.CentreOfMass().Distance(gb.CentreOfMass()) > 1e-4)
+            return who + ": centre of mass " + std::to_string(ga.CentreOfMass().Distance(gb.CentreOfMass())) + " mm apart";
+        int fa = 0, fb = 0;
+        for (TopExp_Explorer ex(*a.shape, TopAbs_FACE); ex.More(); ex.Next()) ++fa;
+        for (TopExp_Explorer ex(*b.shape, TopAbs_FACE); ex.More(); ex.Next()) ++fb;
+        if (fa != fb) return who + ": " + std::to_string(fa) + " faces moved, " + std::to_string(fb) + " rebuilt";
+    }
+    return {};
+}
+
+namespace {
+// [PERF-12] The common volume of two material bodies, and a cache of it. A shape the build did not redo
+// keeps its identity (the build cache and step nodes share shapes), so a pair whose two shapes and
+// placements are unchanged since the last check is not computed again: a second check_design, or one after
+// an edit that changed a single part, redoes only the pairs that changed. Entries hold their shapes and are
+// dropped as soon as nothing else holds them, so the cache keeps no old geometry alive.
+// ROBOTCAD_INTERFERENCE_CACHE=off disables it; verify mode (ROBOTCAD_BUILD_CACHE=verify) recomputes every hit.
+bool verifyMode();
+
+struct PairOverlap {
+    double vol = 0;
+    gp_Pnt centre;
+    double box[6] = {0, 0, 0, 0, 0, 0};
+};
+
+std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& sb) {
+    try {
+        // [PERF-10] Only the common volume is needed: no history, oriented boxes inside the
+        // boolean, no inverted-solid check (bodies are valid solids). About 2x faster.
+        BRepAlgoAPI_Common common;
+        TopTools_ListOfShape args, tools;
+        args.Append(sa);
+        tools.Append(sb);
+        common.SetArguments(args);
+        common.SetTools(tools);
+        common.SetFuzzyValue(kFuzzy);
+        common.SetToFillHistory(false);
+        common.SetUseOBB(true);
+        common.SetCheckInverted(false);
+        common.SetNonDestructive(true);   // the shapes are shared by threads and by the cache: never touch them
+        common.Build();
+        if (!common.IsDone()) return std::nullopt;
+        PairOverlap o;
+        GProp_GProps total;
+        for (auto& sd : solidsOf(common.Shape())) {
+            GProp_GProps g;
+            BRepGProp::VolumeProperties(sd, g);
+            total.Add(g);
+            o.vol += g.Mass();
+        }
+        if (o.vol > std::pow(kMinFeatureSize, 3)) {
+            o.centre = total.CentreOfMass();
+            Bnd_Box box;
+            BRepBndLib::AddOptimal(common.Shape(), box, false, false);
+            if (!box.IsVoid()) box.Get(o.box[0], o.box[1], o.box[2], o.box[3], o.box[4], o.box[5]);
+        }
+        return o;
+    } catch (const Standard_Failure&) {
+    } catch (const std::exception&) {   // never out of a pool thread
+    }
+    return std::nullopt;
+}
+
+struct ShapeId {
+    const void* tshape = nullptr;
+    int orientation = 0;
+    std::array<double, 12> trsf{};
+    auto operator<=>(const ShapeId&) const = default;
+};
+ShapeId shapeId(const TopoDS_Shape& s) {
+    ShapeId id;
+    id.tshape = s.TShape().get();
+    id.orientation = int(s.Orientation());
+    const gp_Trsf t = s.Location().Transformation();
+    for (int r = 1; r <= 3; ++r)
+        for (int c = 1; c <= 4; ++c) id.trsf[size_t((r - 1) * 4 + c - 1)] = t.Value(r, c);
+    return id;
+}
+struct OverlapEntry {
+    PairOverlap overlap;
+    TopoDS_Shape a, b;   // held, so that the shape behind an id cannot be freed and its address reused
+};
+std::mutex& overlapMutex() {
+    static std::mutex m;
+    return m;
+}
+std::map<std::pair<ShapeId, ShapeId>, OverlapEntry>& overlapCache() {
+    static std::map<std::pair<ShapeId, ShapeId>, OverlapEntry> c;
+    return c;
+}
+bool overlapCacheOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("ROBOTCAD_INTERFERENCE_CACHE");
+        return !(e && std::string(e) == "off");
+    }();
+    return on;
+}
+std::optional<PairOverlap> cachedOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    if (!overlapCacheOn()) return std::nullopt;
+    std::lock_guard<std::mutex> lock(overlapMutex());
+    auto it = overlapCache().find({shapeId(a), shapeId(b)});
+    if (it == overlapCache().end()) return std::nullopt;
+    return it->second.overlap;
+}
+void storeOverlap(const TopoDS_Shape& a, const TopoDS_Shape& b, const PairOverlap& o) {
+    if (!overlapCacheOn()) return;
+    std::lock_guard<std::mutex> lock(overlapMutex());
+    overlapCache()[{shapeId(a), shapeId(b)}] = OverlapEntry{o, a, b};
+}
+// Drops the entries whose shapes nothing but the cache holds any more (they can never be asked for again).
+void sweepOverlapCache() {
+    std::lock_guard<std::mutex> lock(overlapMutex());
+    auto& c = overlapCache();
+    std::map<const void*, int> held;
+    for (auto& [k, e] : c) {
+        ++held[e.a.TShape().get()];
+        ++held[e.b.TShape().get()];
+    }
+    for (auto it = c.begin(); it != c.end();) {
+        const void *pa = it->second.a.TShape().get(), *pb = it->second.b.TShape().get();
+        // Each TopoDS_Shape in the cache holds one reference to its TShape.
+        const bool deadA = it->second.a.TShape()->GetRefCount() <= held[pa];
+        const bool deadB = it->second.b.TShape()->GetRefCount() <= held[pb];
+        it = (deadA || deadB) ? c.erase(it) : std::next(it);
+    }
+}
+} // namespace
+
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
-                                      const std::function<bool(const Body&, const Body&)>& includePair) {
+                                      const std::function<bool(const Body&, const Body&)>& includePair, int threads, bool useCache) {
     solver::profile::Scope ps(solver::profile::InterferenceChecks);
+    sweepOverlapCache();
     // [CD-1] Two different material bodies must not share volume. Touching is
     // fine (the common part has no volume); construction layers and reference
     // instances never count.
@@ -967,61 +1229,91 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
         std::snprintf(buf, sizeof buf, "%.4g", std::fabs(v) < 1e-6 ? 0.0 : v);
         return std::string(buf);
     };
+    // The pairs whose boxes meet, then one exact boolean each: in parallel (largest shapes first, so
+    // the threads finish together), the results kept in pair order (the same with any thread count).
+    std::vector<std::pair<size_t, size_t>> pairs;
     for (size_t i = 0; i < items.size(); ++i)
         for (size_t j = i + 1; j < items.size(); ++j) {
             if (items[i].box.IsOut(items[j].box)) continue;
-            const Body& a = *items[i].body;
-            const Body& b = *items[j].body;
-            if (includePair && !includePair(a, b)) continue;
-            solver::profile::add(solver::profile::InterferencePairs);
-            try {
-                // [PERF-10] Only the common volume is needed: no history, oriented boxes inside the
-                // boolean, no inverted-solid check (bodies are valid solids). About 2x faster.
-                BRepAlgoAPI_Common common;
-                TopTools_ListOfShape args, tools;
-                args.Append(*a.shape);
-                tools.Append(*b.shape);
-                common.SetArguments(args);
-                common.SetTools(tools);
-                common.SetFuzzyValue(kFuzzy);
-                common.SetToFillHistory(false);
-                common.SetUseOBB(true);
-                common.SetCheckInverted(false);
-                common.Build();
-                if (!common.IsDone()) continue;
-                double vol = 0;
-                gp_Pnt centre;
-                GProp_GProps total;
-                for (auto& sd : solidsOf(common.Shape())) {
-                    GProp_GProps g;
-                    BRepGProp::VolumeProperties(sd, g);
-                    total.Add(g);
-                    vol += g.Mass();
-                }
-                if (vol <= std::pow(kMinFeatureSize, 3)) continue;
-                solver::profile::add(solver::profile::InterferenceHits);
-                centre = total.CentreOfMass();
-                Bnd_Box box;
-                BRepBndLib::AddOptimal(common.Shape(), box, false, false);
-                double x0, y0, z0, x1, y1, z1;
-                box.Get(x0, y0, z0, x1, y1, z1);
-                Problem p;
-                p.code = "interference";
-                p.component = component;
-                p.message = "parts `" + bodyKey(a) + "` and `" + bodyKey(b) + "` overlap: " + num(vol) +
-                            " mm3 in common, centred at (" + num(centre.X()) + ", " + num(centre.Y()) + ", " +
-                            num(centre.Z()) + "), spanning " + num(x1 - x0) + " x " + num(y1 - y0) + " x " +
-                            num(z1 - z0) + " mm";
-                p.hint = "move one of them; if they are meant to be one part, give them one layer (or merge the "
-                         "instance layers with declare_layer {merge}); if one should make room for the other (a part "
-                         "sitting in a pocket of another), cut it out with its own layer as the operand: " +
-                         roomForHint(component, a, b);
-                p.guide = "layers";
-                p.members = {bodyKey(a), bodyKey(b)};
-                out.push_back(p);
-            } catch (const Standard_Failure&) {
-            }
+            if (includePair && !includePair(*items[i].body, *items[j].body)) continue;
+            pairs.emplace_back(i, j);
         }
+    std::vector<std::optional<Problem>> found(pairs.size());
+    auto testPair = [&](size_t k) {
+            const Body& a = *items[pairs[k].first].body;
+            const Body& b = *items[pairs[k].second].body;
+            solver::profile::add(solver::profile::InterferencePairs);
+            // ROBOTCAD_PROFILE: pairs that take long are named (which pairs cost the time).
+            struct SlowPair {
+                const Body &a, &b;
+                std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                ~SlowPair() {
+                    if (!solver::profile::enabled()) return;
+                    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    if (s >= 0.2) std::fprintf(stderr, "[profile] interference pair %.2f s: %s / %s\n", s, bodyKey(a).c_str(), bodyKey(b).c_str());
+                }
+            } slow{a, b};
+            std::optional<PairOverlap> o = useCache ? cachedOverlap(*a.shape, *b.shape) : std::nullopt;
+            if (!o || verifyMode()) {
+                std::optional<PairOverlap> fresh = commonOf(*a.shape, *b.shape);
+                if (o && fresh && std::abs(o->vol - fresh->vol) > 1e-9 * std::max(1.0, fresh->vol)) {
+                    std::fprintf(stderr, "interference cache mismatch for %s / %s: %.12g cached, %.12g fresh\n",
+                                 bodyKey(a).c_str(), bodyKey(b).c_str(), o->vol, fresh->vol);
+                    std::abort();
+                }
+                if (fresh && !o && useCache) storeOverlap(*a.shape, *b.shape, *fresh);
+                o = fresh;
+            } else {
+                solver::profile::add(solver::profile::InterferenceCacheHits);
+            }
+            if (!o || o->vol <= std::pow(kMinFeatureSize, 3)) return;
+            solver::profile::add(solver::profile::InterferenceHits);
+            const double vol = o->vol;
+            const gp_Pnt centre = o->centre;
+            const double x0 = o->box[0], y0 = o->box[1], z0 = o->box[2], x1 = o->box[3], y1 = o->box[4], z1 = o->box[5];
+            Problem p;
+            p.code = "interference";
+            p.component = component;
+            p.message = "parts `" + bodyKey(a) + "` and `" + bodyKey(b) + "` overlap: " + num(vol) +
+                        " mm3 in common, centred at (" + num(centre.X()) + ", " + num(centre.Y()) + ", " +
+                        num(centre.Z()) + "), spanning " + num(x1 - x0) + " x " + num(y1 - y0) + " x " +
+                        num(z1 - z0) + " mm";
+            p.hint = "move one of them; if they are meant to be one part, give them one layer (or merge the "
+                     "instance layers with declare_layer {merge}); if one should make room for the other (a part "
+                     "sitting in a pocket of another), cut it out with its own layer as the operand: " +
+                     roomForHint(component, a, b);
+            p.guide = "layers";
+            p.members = {bodyKey(a), bodyKey(b)};
+            found[k] = std::move(p);
+    };
+    // Faces of both shapes: a rough cost, to start the large pairs first.
+    std::vector<size_t> order(pairs.size());
+    for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+    if (pairs.size() > 1 && threads != 1) {
+        std::vector<size_t> faces(items.size(), 0);
+        for (size_t i = 0; i < items.size(); ++i)
+            for (TopExp_Explorer ex(*items[i].body->shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces[i];
+        std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) {
+            return faces[pairs[x].first] * faces[pairs[x].second] > faces[pairs[y].first] * faces[pairs[y].second];
+        });
+    }
+    int n = threads > 0 ? threads : int(std::max(1u, std::thread::hardware_concurrency()));
+    if (threads <= 0)
+        if (const char* e = std::getenv("ROBOTCAD_THREADS")) n = std::max(1, std::atoi(e));
+    n = int(std::min<size_t>(size_t(n), pairs.size()));
+    if (n <= 1) {
+        for (size_t k : order) testPair(k);
+    } else {
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> pool;
+        for (int t = 0; t < n; ++t)
+            pool.emplace_back([&] {
+                for (size_t q; (q = next.fetch_add(1)) < order.size();) testPair(order[q]);
+            });
+        for (auto& th : pool) th.join();
+    }
+    for (auto& p : found)
+        if (p) out.push_back(std::move(*p));
     return out;
 }
 
@@ -2553,6 +2845,9 @@ bool& noStepNodes() {
 }
 bool stepNodesOn() { return cacheMode() != CacheMode::Off; }
 bool verifyMode() { return cacheMode() == CacheMode::Verify; }
+} // namespace
+bool buildVerifyMode() { return verifyMode(); }
+namespace {
 
 // Step nodes kept per Component and parameters: a Component has a few dozen steps; the latest
 // version's chain and some of the previous one fit.

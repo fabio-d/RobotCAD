@@ -39,6 +39,8 @@ enum Counter : int {
     SolveLineSearch,
     InterferencePairs,
     InterferenceHits,
+    MotionSamplesMoved,  // [PERF-11] check_motion samples placed by moving the home bodies
+    InterferenceCacheHits,   // [PERF-12] pairs whose common volume was known
     kCount
 };
 
@@ -49,7 +51,7 @@ inline const char* name(int c) {
                               "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses",
                               "geometry builds", "interference checks", "validations", "pose steps retried with geometry free",
                               "scene anchors+sketches", "scene bodies", "solve: jacobian", "solve: line search",
-                              "interference booleans", "interference overlaps"};
+                              "interference booleans", "interference overlaps", "motion samples moved, not rebuilt", "interference cache hits"};
     return n[c];
 }
 

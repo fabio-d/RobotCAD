@@ -994,6 +994,27 @@ private slots:
         r = run(ses, "query", "return get_mechanism(\"Main\", {brief: true}).text;");
         QVERIFY2(txt(r).contains("bracket_r.fold") && txt(r).contains("mirrored: positive turns clockwise"), qPrintable(txt(r)));
         QVERIFY2(!txt(r).contains("bracket_l.fold revolute, L0-L1, axis +Y (mirrored"), qPrintable(txt(r)));
+        // [PERF-11] check_motion moves the home bodies instead of rebuilding: the same as a rebuild at the
+        // pose, also inside a mirrored instance (verify mode compares every sample and aborts on a difference).
+        {
+            eval::ComponentSystem home(p, *p.component("Main"), p.resolvedFor("Main"));
+            QVERIFY(home.solve().converged);
+            const auto atHome = geom::build(p, home, {.tessellate = false});
+            eval::ComponentSystem posed(p, *p.component("Main"), p.resolvedFor("Main"));
+            QVERIFY(posed.solve().converged);
+            auto target = posed.jointValues();
+            QVERIFY(target.size() == 2);
+            double sign = 1;
+            for (auto& [k, v] : target) { v += sign * 0.6; sign = -sign; }
+            QVERIFY(posed.moveToPose(target).converged);
+            auto moved = geom::movedToPose(atHome, home, posed);
+            QVERIFY2(moved.has_value(), "the moved path was not taken");
+            const std::string diff = geom::compareMovedBuild(*moved, geom::build(p, posed, {.tessellate = false}));
+            QVERIFY2(diff.empty(), diff.c_str());
+            QVERIFY(geom::compareMovedBuild(atHome, geom::build(p, posed, {.tessellate = false})) != "");   // the flaps did move
+        }
+        r = run(ses, "query", "return check_motion(\"Main\", {grid: {\"bracket_l.fold\": 3, \"bracket_r.fold\": 3}}).samples;");
+        QVERIFY2(!r.isError && txt(r).trimmed() == "9", qPrintable(txt(r)));
         // The exported mesh of the mirrored part is a proper solid (triangles facing outward: positive volume).
         QTemporaryDir dir;
         auto e = ses.call("export_mesh", {{"component", "Main"}, {"file", dir.filePath("b.stl")}});

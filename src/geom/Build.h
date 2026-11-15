@@ -4,6 +4,8 @@
 // classified [KRN-6..9]. No kernel exception reaches the caller.
 #pragma once
 
+#include <optional>
+
 #include <functional>
 #include "core/Problem.h"
 #include "eval/Anchors.h"
@@ -116,10 +118,23 @@ void clearBuildCache();
 // that declares a keep-out must not enter it.
 std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResult& built);
 
-// [CD-1] Material parts that share volume (touching is allowed). Construction
+// [PERF-11] The build at a pose, from the build at home: every body moved rigidly with its instance's
+// frame (home -> pose). Valid because nothing but placements and joint values changes with the pose
+// [MOT-5] and a modifier's operand is in its target's link [MOD-6]. Returns nothing when a dimension or
+// sketch value differs between the two systems (then build at the pose). No meshes.
+std::optional<BuildResult> movedToPose(const BuildResult& atHome, const eval::ComponentSystem& home,
+                                       const eval::ComponentSystem& posed);
+// Verify mode (ROBOTCAD_BUILD_CACHE=verify): whether a moved build matches a rebuild at the pose, body by
+// body (volume, centre of mass, face count). Empty when it does, else the first difference.
+bool buildVerifyMode();
+std::string compareMovedBuild(const BuildResult& moved, const BuildResult& rebuilt);
+
+// [CD-1] Material parts that share volume (touching is allowed); the pairs run in parallel [PERF-12]. Construction
 // layers and reference instances are excluded.
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
-                                      const std::function<bool(const Body&, const Body&)>& includePair = {});
+                                      const std::function<bool(const Body&, const Body&)>& includePair = {},
+                                      int threads = 0,       // 0: all cores (ROBOTCAD_THREADS); 1: this thread
+                                      bool useCache = true); // [PERF-12] false for shapes used once (motion samples)
 
 // ---------------------------------------------------------------------------
 // Query anchors on built geometry [ANC-4, QRY-*, REF-*]

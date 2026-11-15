@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QtTest>
+#include <set>
 
 using namespace rc;
 using namespace rc::script;
@@ -232,6 +233,33 @@ private slots:
         r = ses.call("edit", s("remove_member(\"Main\", \"dimension\", \"a\");\n"
                                "declare_dimension(\"Main\", \"a\", \"mm\", 3, \"A again\");"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
+    }
+
+    void cutBodiesKeepTheirNumbers() {
+        // A cut through a layer of two separate blocks, each staying one piece: they stay `pads#1` and
+        // `pads#2` (each target was named alone, so both came out as `pads`).
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "declare_layer(\"Main\", \"pads\", \"material\", \"materials::PLA\", \"Two pads\");\n"
+            "declare_layer(\"Main\", \"bore\", \"construction\", {role: \"operand\"}, \"Bore volumes\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"left\", {width: 20, height: 20, centre: [-20, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"right\", {width: 20, height: 20, centre: [20, 0]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"slot\", {width: 50, height: 4, centre: [0, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"pad_blocks\", {sketch: \"base\", profile: [\"left\", \"right\"], distance: 10, layer: \"pads\"}), {doc: \"The pads\"});\n"
+            "add_feature(\"Main\", extrude(\"slot_volume\", {sketch: \"base\", profile: [\"slot\"], distance: 3, layer: \"bore\"}));\n"
+            "add_modifier(\"Main\", \"slot_cut\", \"cut\", \"bore\", [\"pads\"], \"A shallow slot across both pads\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto project = ses.revisions().current().project;
+        eval::ComponentSystem cs(*project, *project->component("Main"), project->resolvedFor("Main"));
+        geom::BuildOptions noMesh;
+        noMesh.tessellate = false;
+        auto built = geom::build(*project, cs, noMesh);
+        std::set<std::string> names;
+        for (auto& b : built.bodies)
+            if (b.layer == "pads") names.insert(b.name);
+        QVERIFY2(names == (std::set<std::string>{"pads#1", "pads#2"}), (names.empty() ? std::string("none") : *names.begin()).c_str());
     }
 
     void stepsChangeInPlace() {
