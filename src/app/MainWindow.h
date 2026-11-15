@@ -75,6 +75,7 @@ private:
         };
         std::unique_ptr<LatestJob<SceneResult>> sceneJob;
         bool fitPending = false;              // fit the camera to the next scene (a new tab)
+        bool panesWaiting = false;            // [PERF-17] problems and DOF asked before the first scene
         std::vector<Problem> sceneProblems;   // from building the scene (e.g. a pose it could not reach)
         // [UI-R2] The solution on screen (a drag preview moves from it), and exact poses solved
         // from home for this revision (returning to one is immediate).

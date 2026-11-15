@@ -2362,8 +2362,16 @@ std::pair<std::uint64_t, std::uint64_t> ComponentSystem::contentKey() const {
         h.pod(char(bl.posePin));
         h.pod(char(bl.pinnedByParent));
     }
-    h.pod(sys_.graph.size());
-    for (size_t i = 0; i < sys_.graph.size(); ++i) {
+    // [PERF-16] Only the nodes the rows depend on: rows are graph nodes and a node refers to earlier ones only,
+    // so [0, highest row] is everything the equations read. Nodes appended later (checks, anchors, sketch planes
+    // and curves evaluated on this system) no longer change the key: one DOF report per system, not one per
+    // sequence of evaluations before it.
+    int last = -1;
+    for (auto& bl : sys_.blocks)
+        for (int r : bl.rows) last = std::max(last, r);
+    const size_t used = size_t(last + 1);
+    h.pod(used);
+    for (size_t i = 0; i < used; ++i) {
         const auto& n = sys_.graph.node(int(i));
         h.pod(n.op);
         h.pod(n.a);

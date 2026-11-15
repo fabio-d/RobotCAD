@@ -7,6 +7,7 @@
 #include "io/ProjectIO.h"
 #include "mcp/McpServer.h"
 #include "script/Session.h"
+#include "solver/Profile.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -23,6 +24,7 @@
 #include <cstdio>
 
 int main(int argc, char** argv) {
+    rc::solver::timing::start();
     QSurfaceFormat fmt;
     fmt.setVersion(3, 3);
     fmt.setProfile(QSurfaceFormat::CoreProfile);
@@ -79,6 +81,7 @@ int main(int argc, char** argv) {
                 qPrintable(server.url()));
     std::fflush(stdout);
 
+    rc::solver::timing::mark("loaded");
     rc::app::MainWindow window(&session, &server);
     window.show();
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));

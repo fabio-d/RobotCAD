@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 namespace rc::solver::profile {
 
@@ -110,3 +111,24 @@ inline void report(const char* what) {
 }
 
 } // namespace rc::solver::profile
+
+namespace rc::solver::timing {
+
+// [PERF-B1] ROBOTCAD_TIMING=1: "[timing] <seconds since start> <event>" on stderr, for tools/bench.py
+// (first view shown, panes filled). Off: one static bool test.
+inline bool enabled() {
+    static const bool on = [] { const char* e = std::getenv("ROBOTCAD_TIMING"); return e && *e && *e != '0'; }();
+    return on;
+}
+inline std::chrono::steady_clock::time_point start() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    return t0;
+}
+inline void mark(const std::string& what) {
+    if (!enabled()) return;
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start()).count();
+    std::fprintf(stderr, "[timing] %.3f %s\n", s, what.c_str());
+    std::fflush(stderr);
+}
+
+} // namespace rc::solver::timing

@@ -14,6 +14,7 @@
 #include "eval/Validate.h"
 #include "expr/Units.h"
 #include "io/ProjectIO.h"
+#include "solver/Profile.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -658,6 +659,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                 const bool keep = !tp->fitPending;
                 tp->fitPending = false;
                 tp->view->setScene(std::move(r.scene), keep);
+                solver::timing::mark("scene " + tp->component);
                 if (currentTab() == tp) applyVisibility();
                 if (!tp->pendingFind.empty() && currentTab() == tp) {   // asked before the scene was there
                     auto [id, instance] = tp->pendingFind.front();
@@ -674,7 +676,8 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                     if (tp->exactPoses.size() > 64) tp->exactPoses.clear();
                     tp->exactPoses[r.pose] = r.solved;
                 }
-                bool changed = !(r.problems.empty() && tp->sceneProblems.empty());
+                bool changed = !(r.problems.empty() && tp->sceneProblems.empty()) || tp->panesWaiting;
+                tp->panesWaiting = false;
                 tp->sceneProblems = std::move(r.problems);
                 if (changed && currentTab() == tp) refreshProblems();
             },
@@ -1292,6 +1295,14 @@ void MainWindow::refreshProblems() {
     if (!panesJob_)
         panesJob_ = std::make_unique<LatestJob<PanesResult>>(
             this, [this](PanesResult r) { applyPanes(r); }, [this](bool on) { setBusy(on); });
+    // [PERF-17] Render first: until a tab shows its first scene, validation and the DOF report wait for it, so
+    // the first build has the machine to itself (and they then find it in the build cache). Later refreshes
+    // (edits, poses) run beside the scene as before.
+    if (!t->shownProject) {
+        t->panesWaiting = true;
+        applyPanes(PanesResult{});   // not another tab's results meanwhile
+        return;
+    }
     auto project = projectFor(*t);
     std::string comp = t->component;
     panesJob_->request([project, comp]() {
@@ -1358,6 +1369,7 @@ void MainWindow::applyPanes(const PanesResult& r) {
     }
     for (auto& p : r.problems) add(p);
     for (auto& p : t->sceneProblems) add(p);
+    solver::timing::mark("panes " + r.component);
     inspector_->setRowCount(0);
     if (!r.error.empty()) dofLabel_->setText(q(r.error));
     else

@@ -75,6 +75,7 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <condition_variable>
 #include <optional>
 #include <cstdint>
 #include <cstdlib>
@@ -2960,6 +2961,11 @@ constexpr size_t kVersionsPerLineage = 4;
 struct Cache {
     std::mutex mutex;
     std::map<BuildKey, CacheEntry> entries;
+    // [PERF-15] Keys being built now: a second caller waits for the first (the window's scene and its
+    // validation ask for the same first build at once) and then takes the hit. Keys form a DAG [BLD-C7],
+    // so a builder never waits on a key it holds.
+    std::set<BuildKey> building;
+    std::condition_variable built;
     size_t bytes = 0;
     uint64_t tick = 0;
     BuildCacheStats stats;
@@ -3302,15 +3308,36 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
     Cache& c = cache();
     std::optional<BuildResult> hit;
     {
-        std::lock_guard lock(c.mutex);
-        if (auto it = c.entries.find(key); it != c.entries.end()) {
-            it->second.lastUse = ++c.tick;
-            ++c.stats.hits;
-            hit = it->second.result;   // shapes shared, meshes copied
-        } else {
-            ++c.stats.misses;
+        std::unique_lock lock(c.mutex);
+        for (;;) {
+            if (auto it = c.entries.find(key); it != c.entries.end()) {
+                it->second.lastUse = ++c.tick;
+                ++c.stats.hits;
+                hit = it->second.result;   // shapes shared, meshes copied
+                break;
+            }
+            if (!c.building.count(key)) {   // ours to build (also when the one we waited for stored nothing)
+                c.building.insert(key);
+                ++c.stats.misses;
+                break;
+            }
+            ++c.stats.waits;
+            c.built.wait(lock, [&] { return !c.building.count(key); });
         }
     }
+    struct Release {   // the key is no longer being built: on return and on a throw
+        Cache& c;
+        BuildKey key;
+        bool on;
+        ~Release() {
+            if (!on) return;
+            {
+                std::lock_guard lock(c.mutex);
+                c.building.erase(key);
+            }
+            c.built.notify_all();
+        }
+    } release{c, key, !hit};
     if (hit) {
         if (opt.tessellate) {
             // Cached without meshes (a validation build): mesh the shapes now, once, and keep the meshes.
@@ -3351,6 +3378,7 @@ BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const
     BuildResult res = buildUncached(project, cs, opt, memo);
     size_t bytes = approxBytes(res);
     std::lock_guard lock(c.mutex);
+    c.building.erase(key);   // stored (or not) under this lock: a waiter wakes to the entry
     if (bytes <= kMaxBytes / 4 && !c.entries.count(key)) {
         BuildKey lineage;
         {
