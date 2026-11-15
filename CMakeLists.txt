@@ -44,6 +44,13 @@ file(GLOB ENGINE_SOURCES CONFIGURE_DEPENDS
   src/render/*.cpp src/render/*.h
   src/mcp/*.cpp src/mcp/*.h)
 
+# Thin static archives (GNU ar): the libraries only point at the object files already in the build
+# instead of copying them (the engine's would be ~370 MB of debug info, written again on every change).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+  set(CMAKE_CXX_ARCHIVE_APPEND "<CMAKE_AR> qT <TARGET> <LINK_FLAGS> <OBJECTS>")
+endif()
+
 add_library(robotcad_engine STATIC
   ${ENGINE_SOURCES}
   ${BISON_ExprParser_OUTPUTS}
