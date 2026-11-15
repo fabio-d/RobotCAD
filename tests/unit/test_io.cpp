@@ -163,6 +163,15 @@ private slots:
                                 "<?xml version=\"1.0\"?>\n<resolved format=\"1\"/>\n");
             QVERIFY2(refusal(dir.path()).find("Ghost") != std::string::npos, refusal(dir.path()).c_str());
         }
+        {   // [PLAN-6] A print plan without its product, and an invalid one.
+            QTemporaryDir dir;
+            std::set<std::string> known;
+            io::saveProject(Project::newProject(dir.path().toStdString()), known);
+            io::writeFileAtomic(dir.filePath("Ghost.printplan.json").toStdString(), "{\"format\": 1, \"root\": \"Ghost\"}");
+            QVERIFY2(refusal(dir.path()).find("Ghost") != std::string::npos, refusal(dir.path()).c_str());
+            io::writeFileAtomic(dir.filePath("Ghost.printplan.json").toStdString(), "{not json");
+            QVERIFY2(refusal(dir.path()).find("not valid") != std::string::npos, refusal(dir.path()).c_str());
+        }
         if (::geteuid() != 0) {   // permissions do not stop root
             QTemporaryDir dir;
             std::set<std::string> known;

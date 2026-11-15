@@ -25,11 +25,13 @@
     <file>server_instructions.md</file>
     <file>tools/describe_api.md</file>
     <file>tools/edit.md</file>
+    <file>tools/edit_print_plan.md</file>
     <file>tools/get_guide.md</file>
     <file>tools/list_api.md</file>
     <file>tools/query.md</file>
     <file>tools/redo.md</file>
     <file>tools/save.md</file>
+    <file>tools/set_part_note.md</file>
     <file>tools/export_mesh.md</file>
     <file>tools/add_blueprint.md</file>
     <file>tools/undo.md</file>

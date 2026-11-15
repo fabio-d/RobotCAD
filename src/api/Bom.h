@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -64,17 +65,64 @@ QVariantMap toVariant(const Part& p, const std::map<std::string, std::string>& n
 QVariantMap toVariant(const Snapshot* s, const std::string& root, bool stale, const std::string& reason,
                       const std::map<std::string, std::string>& notes);
 
-// The BOM data of every product of a session: snapshots and part notes (print plans come with phase 4).
+// [PLAN-1] A print plan: groups (one 3MF each), each with the parts it prints. A part may be split across
+// groups; counts are for one product (more is spares).
+struct PlanEntry {
+    std::string part;   // part id
+    int count = 0;
+};
+struct PlanGroup {
+    std::string name;
+    std::string settings;      // free text: what to print it with (shown, not interpreted)
+    std::string templateFile;  // a PrusaSlicer project 3MF whose settings the export copies [PLAN-5]
+    bool done = false;
+    std::vector<PlanEntry> entries;
+};
+struct Plan {
+    std::vector<PlanGroup> groups;
+    std::array<double, 3> bed{250, 210, 220};   // mm, for the "larger than the bed" check
+};
+// Printed parts are the ones a print plan holds: made by fdm or resin.
+inline bool isPrinted(const Part& p) { return !p.purchased && (p.process == "fdm" || p.process == "resin"); }
+
+// The BOM data of every product of a session: snapshot, part notes and print plan.
 // Thread-safe: tools write on the worker thread, the window reads on the GUI thread.
 struct RootData {
     std::optional<Snapshot> snapshot;
     std::map<std::string, std::string> notes;   // by part id
+    Plan plan;
+    bool empty() const { return !snapshot && notes.empty() && plan.groups.empty(); }
 };
+
+// [PLAN-6] The file of a product's BOM data, next to its Component: "robots/Dog.printplan.json".
+std::string planFilePath(const std::string& root);
+std::string toJson(const RootData& d, const std::string& root);
+// nullopt with `error` when the text is not a valid plan file.
+std::optional<RootData> fromJson(const std::string& text, std::string* error);
+
+// [PLAN-3] How each printed part is assigned: needed (the BOM's quantity), assigned (over all groups).
+struct Assignment {
+    std::string part;
+    int needed = 0, assigned = 0;
+};
+std::vector<Assignment> assignments(const RootData& d);
+// [PLAN-4] Parts not fully assigned (Ungrouped), entries whose part no longer exists, parts larger than the
+// bed, spares (more assigned than needed, info).
+std::vector<Problem> planProblems(const RootData& d, const std::string& root);
+// [PLAN-2] Applies plan operations, all or none: add_group, rename_group, delete_group, set_group, assign
+// (set a part's count in a group; 0 removes it), move (count from one group to another). Returns a short
+// summary, or throws Rejection.
+std::string applyPlanOperations(RootData& d, const QVariantList& operations);
+QVariantMap planToVariant(const RootData* d, const std::string& root, bool stale, const std::string& reason);
 class Store {
 public:
     std::optional<RootData> get(const std::string& root) const;
     void setSnapshot(const std::string& root, Snapshot s);
     void setNote(const std::string& root, const std::string& part, const std::string& text);
+    void setPlan(const std::string& root, Plan plan);
+    void set(const std::string& root, RootData data);   // at load
+    // Changes a product's data under the lock (all or none: `f` may throw, then nothing changes).
+    void update(const std::string& root, const std::function<void(RootData&)>& f);
     std::vector<std::string> roots() const;
     bool dirty() const;             // changed since the last save (or load)
     void markSaved();

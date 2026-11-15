@@ -42,6 +42,41 @@ void registerBomFunctions(Registry& r) {
                static const std::map<std::string, std::string> none;
                return ctx.toJS(bom::toVariant(s, root, !s || !reason.empty(), reason, d ? d->notes : none));
            }});
+
+    r.add({.name = "print_plan",
+           .category = "bom",
+           .readOnly = true,
+           .args = {{"root", "string", "a product (a Component with will_generate_bom)", false}},
+           .returns = "{ root, stale, reason?, bed, groups: [...], ungrouped: [...], problems: [...] }",
+           .summary = "A product's print plan: groups of printed parts, what is not assigned yet, its problems [PLAN-*]",
+           .description = "Returns the product's print plan: its groups (one 3MF each), the printed parts (fdm and "
+                          "resin) each holds, the parts not fully assigned (ungrouped) and the plan's problems "
+                          "(part_ungrouped, part_missing, part_larger_than_bed, part_spares). Change it with the "
+                          "edit_print_plan tool; the user may change it in View > Print Plan at any time, so read "
+                          "it before changing it. Kept apart from the design's history (undo does not change it).",
+           .reply = "{ root, stale: the bill of materials is out of date (reason), bed: [x, y, z] mm, groups: [{ name, "
+                    "settings, template, done, entries: [{ part, count, missing? }] }], ungrouped: [{ part, count }], "
+                    "problems: [{ severity, code, message, hint }] }.",
+           .errors = {"unknown Component", "not a product"},
+           .guides = {"bom"},
+           .setup = "set_will_generate_bom(\"Main\", true);",
+           .example = "return print_plan(\"Main\").groups.length;",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string root = argString(ctx, a, 0, "root");
+               const Component& c = ctx.component(root);
+               if (!c.willGenerateBom)
+                   throw reject("not_a_product", "print_plan: " + q(root) + " is not a product",
+                                "set_will_generate_bom(\"" + root + "\", true) makes it one", "bom");
+               std::optional<bom::RootData> d;
+               if (ctx.bomStore) d = ctx.bomStore->get(root);
+               std::string reason;
+               bool stale = !d || !d->snapshot;
+               if (!stale) {
+                   reason = bom::staleReason(*d->snapshot, bom::stalenessKeys(ctx.project, root));
+                   stale = !reason.empty();
+               }
+               return ctx.toJS(bom::planToVariant(d ? &*d : nullptr, root, stale, reason));
+           }});
 }
 
 } // namespace rc::api

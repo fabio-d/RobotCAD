@@ -4,6 +4,7 @@
 #include "app/MaterialPanel.h"
 #include "app/MainWindow.h"
 #include "app/BomPanel.h"
+#include "app/PrintPlanPanel.h"
 #include "mcp/McpServer.h"
 #include "app/Scene.h"
 #include "script/Session.h"
@@ -13,6 +14,8 @@
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <QPainter>
 #include <QSignalSpy>
+#include <QFrame>
+#include <QSpinBox>
 #include <QAction>
 #include <QTabWidget>
 #include <QDockWidget>
@@ -424,6 +427,47 @@ private slots:
         bool detail = false;
         for (auto* l : panel.findChildren<QLabel*>()) detail |= l->text().contains("Volume:");
         QVERIFY(detail);
+    }
+
+    // [PLAN-2] The Print Plan tab: a section per group plus Ungrouped; changes from the tab with its own undo.
+    void printPlanPanelEdits() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", {{"script",
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Foot\", \"A foot. Origin at its centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Foot\", \"body\", \"material\", \"materials::PLA\", \"The foot\");\n"
+            "create_sketch(\"p::Foot\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Foot\", \"base\", rectangle(\"outline\", {width: 20, height: 20, centre: [0, 0]}));\n"
+            "add_feature(\"p::Foot\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 5, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (let i = 0; i < 4; ++i) add_instance(\"Main\", \"foot\" + i, \"p::Foot\", {doc: \"A foot\"});"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        PrintPlanPanel panel(&ses);
+        panel.refresh();
+        auto sections = [&] { return panel.findChildren<QFrame*>("group").size(); };
+        QCOMPARE(sections(), 0);
+        QVERIFY(panel.findChild<QFrame*>("ungrouped"));
+        QVERIFY(panel.apply({QVariantMap{{"op", "add_group"}, {"name", "Plate 1"}},
+                             QVariantMap{{"op", "move"}, {"part", "p::Foot.body"}, {"to", "Plate 1"}, {"count", 3}}}));
+        QApplication::processEvents();
+        QCOMPARE(sections(), 1);
+        auto d = ses.bomStore().get("Main");
+        QCOMPARE(d->plan.groups.at(0).entries.at(0).count, 3);
+        QVERIFY(ses.unsaved());
+        // The tile's spin box splits: 2 here, the rest back to Ungrouped.
+        auto* spin = panel.findChild<QSpinBox*>();
+        QVERIFY(spin);
+        spin->setValue(2);
+        emit spin->editingFinished();
+        QApplication::processEvents();
+        QCOMPARE(ses.bomStore().get("Main")->plan.groups.at(0).entries.at(0).count, 2);
+        panel.undo();
+        QCOMPARE(ses.bomStore().get("Main")->plan.groups.at(0).entries.at(0).count, 3);
+        panel.undo();
+        QCOMPARE(int(ses.bomStore().get("Main")->plan.groups.size()), 0);
     }
 
     void screenshots() {

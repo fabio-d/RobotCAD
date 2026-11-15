@@ -77,3 +77,26 @@ What is a part [BOM-5]:
 The snapshot and the part notes are kept **apart from the design's history**: undo and redo do not change them, the
 user can change them in the window at any time (read before changing), and they reach disk only with save, together
 with the design.
+
+## Print plans
+A product's print plan arranges its printed parts (manufactured with `fdm` or `resin`) in **groups**: one 3MF each,
+e.g. a plate, or a set of plates printed with the same settings [PLAN-1]. Each group has a name, a settings summary
+(free text), a PrusaSlicer template (a project 3MF saved from PrusaSlicer's window: its printer, filament and print
+settings are copied into the export) and a done mark.
+
+- `print_plan(root)` reads it: groups with their entries (part, count), the parts not fully assigned
+  (`ungrouped`), and problems: `part_ungrouped`, `part_missing` (a group holds a part the BOM no longer has),
+  `part_larger_than_bed` (no orientation fits the bed), `part_spares` (more than needed: info, not an error).
+- The **edit_print_plan tool** changes it: operations applied in order, all or none: `add_group`, `rename_group`,
+  `delete_group`, `set_group` (settings, template, done), `assign` (a part's count in a group; 0 removes it),
+  `move` (from a group, or from Ungrouped when `from` is omitted, to a group).
+- A part may be split across groups (4 of 8 feet on each of two plates). Counts are for one product; more is spares.
+- After update_bom, entries keep their part ids; a part that is gone shows as missing until removed; new parts are
+  ungrouped.
+- The **set_part_note tool** keeps a note on a part (where to buy it, how to print it).
+
+The user edits plans in View > Print Plan at any time (drag tiles between groups, split a count, groups and their
+settings), with that tab's own undo. So **read the plan before changing it**. Like the BOM, plans are kept apart
+from the design's history (undo does not touch them) and reach disk only with **save**, together with the design,
+in `<Product>.printplan.json` beside the product's Component. The window's unsaved mark and the question on close
+count plan changes too.

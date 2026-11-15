@@ -357,6 +357,8 @@ public:
     std::vector<std::string> folders;          // [PRJ-9] explicit folders "a::b" (create_folder), kept even when empty
     std::vector<std::string> unknownFiles;     // adopted unknown files, relative paths
     std::set<std::string> loadedFiles;         // [SAVE-6] owned files read when the project was opened
+    // [PLAN-6] The print plan files read at load (product -> JSON text); the session takes them from here.
+    std::map<std::string, std::string> printPlanTexts;
 
     const Component* component(const std::string& qn) const;
     const Material* material(const std::string& qn) const;

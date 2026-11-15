@@ -9,6 +9,9 @@
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QtTest>
+#include <QFile>
+#include <QJsonObject>
+#include <QTemporaryDir>
 #include <set>
 
 using namespace rc;
@@ -349,6 +352,84 @@ private slots:
         QVERIFY2(txt(r).startsWith("true 2"), qPrintable(txt(r)));
         r = ses.call("update_bom", {{"root", "p::Plate"}});
         QVERIFY2(r.isError && txt(r).contains("not a product"), qPrintable(txt(r)));
+    }
+
+    // [PLAN-1..6] Print plans: operations all or none, ungrouped / spares / missing parts, kept apart from undo,
+    // the unsaved marker, written with save next to the product and read back at load.
+    void printPlans() {
+        QTemporaryDir dir;
+        Project start = Project::newProject(dir.path().toStdString());
+        Session ses(std::move(start), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Foot\", \"A foot. Origin at its centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Foot\", \"body\", \"material\", \"materials::PLA\", \"The foot\");\n"
+            "create_sketch(\"p::Foot\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Foot\", \"base\", rectangle(\"outline\", {width: 20, height: 20, centre: [0, 0]}));\n"
+            "add_feature(\"p::Foot\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 5, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "create_component(\"p::Beam\", \"A long beam. Origin at one end.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Beam\", \"body\", \"material\", \"materials::PLA\", \"The beam\");\n"
+            "create_sketch(\"p::Beam\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Beam\", \"base\", rectangle(\"outline\", {width: 400, height: 10, centre: [200, 0]}));\n"
+            "add_feature(\"p::Beam\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 10, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (let i = 0; i < 8; ++i) add_instance(\"Main\", \"foot\" + i, \"p::Foot\", {doc: \"A foot\"});\n"
+            "add_instance(\"Main\", \"beam\", \"p::Beam\", {doc: \"The beam\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "add_group"}, {"name", "A"}}}}});
+        QVERIFY2(r.isError && txt(r).contains("update_bom first"), qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY(ses.unsaved());
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Plate 1"}, {"settings", "PLA, 0.2 mm"}},
+            QJsonObject{{"op", "add_group"}, {"name", "Plate 2"}},
+            QJsonObject{{"op", "move"}, {"part", "p::Foot.body"}, {"to", "Plate 1"}, {"count", 4}},
+            QJsonObject{{"op", "move"}, {"part", "p::Foot.body"}, {"to", "Plate 2"}, {"count", 3}}}}});
+        QVERIFY2(!r.isError && txt(r).contains("moved 4"), qPrintable(txt(r)));
+        r = ses.call("query", s("const p = print_plan(\"Main\"); return JSON.stringify([p.groups.map(g => g.name + \":\" + g.entries.map(e => e.part + \"x\" + e.count)), p.ungrouped.map(u => u.part + \"x\" + u.count), p.problems.map(x => x.code).sort()]);"));
+        QVERIFY2(txt(r).contains("Plate 1:p::Foot.bodyx4") && txt(r).contains("Plate 2:p::Foot.bodyx3") &&
+                     txt(r).contains("p::Foot.bodyx1") && txt(r).contains("p::Beam.bodyx1") && txt(r).contains("part_ungrouped"),
+                 qPrintable(txt(r)));
+        // All or none: the second operation fails, the first does not happen.
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Plate 3"}},
+            QJsonObject{{"op", "assign"}, {"part", "p::Nothing.body"}, {"group", "Plate 3"}, {"count", 1}}}}});
+        QVERIFY2(r.isError && txt(r).contains("not a printed part"), qPrintable(txt(r)));
+        r = ses.call("query", s("return print_plan(\"Main\").groups.length;"));
+        QCOMPARE(txt(r).trimmed(), QString("2"));
+        // Spares (info) and a part larger than the bed (the 400 mm beam on the default bed).
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "assign"}, {"part", "p::Foot.body"}, {"group", "Plate 2"}, {"count", 6}},
+            QJsonObject{{"op", "move"}, {"part", "p::Beam.body"}, {"to", "Plate 1"}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("return print_plan(\"Main\").problems.map(x => x.code).sort().join(\",\");"));
+        QVERIFY2(txt(r).contains("part_spares") && txt(r).contains("part_larger_than_bed") && !txt(r).contains("part_ungrouped"), qPrintable(txt(r)));
+        r = ses.call("set_part_note", {{"root", "Main"}, {"part", "p::Foot.body"}, {"text", "Print with a brim"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        // Undo changes the design, not the plan.
+        r = ses.call("edit", s("set_doc(\"p::Foot\", \"A foot. Origin at its centre. TPU later.\");"));
+        r = ses.call("undo", {});
+        r = ses.call("query", s("return print_plan(\"Main\").groups.length + \" \" + bom(\"Main\").parts.filter(p => p.note).length;"));
+        QCOMPARE(txt(r).trimmed(), QString("2 1"));
+        // Saved with the design, next to the product; the marker clears; read back at load.
+        r = ses.call("save", {});
+        QVERIFY2(!r.isError && txt(r).contains("print plans of 1 product"), qPrintable(txt(r)));
+        QVERIFY(!ses.unsaved());
+        QVERIFY(QFile::exists(dir.filePath("Main.printplan.json")));
+        std::vector<Problem> problems;
+        Project back = io::loadProject(dir.path().toStdString(), problems);
+        QVERIFY2(io::openRefusal(problems).empty(), io::openRefusal(problems).c_str());
+        Session again(std::move(back), {});
+        r = again.call("query", s("const p = print_plan(\"Main\"); return p.stale + \" \" + p.groups.map(g => g.name).join(\"|\") + \" \" + bom(\"Main\").parts.find(x => x.id == \"p::Foot.body\").note;"));
+        QCOMPARE(txt(r).trimmed(), QString("false Plate 1|Plate 2 Print with a brim"));
+        QVERIFY(!again.unsaved());
+        // A stale BOM: save says so (gently).
+        r = again.call("edit", s("add_instance(\"Main\", \"foot8\", \"p::Foot\", {doc: \"One more foot\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = again.call("save", {});
+        QVERIFY2(txt(r).contains("no longer matches the design"), qPrintable(txt(r)));
     }
 
     void cutBodiesKeepTheirNumbers() {

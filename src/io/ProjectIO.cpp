@@ -1,4 +1,5 @@
 #include "io/ProjectIO.h"
+#include "api/Bom.h"
 
 #include "expr/Ast.h"
 #include "expr/Units.h"
@@ -954,7 +955,7 @@ bool isBlueprintFile(const QString& rel) {
 
 bool isOwnedFile(const QString& rel) {
     return rel == "project.xml" || rel.endsWith(".component.xml") || rel.endsWith(".resolved.xml") ||
-           rel.endsWith(".material.xml") || isBlueprintFile(rel);
+           rel.endsWith(".material.xml") || rel.endsWith(".printplan.json") || isBlueprintFile(rel);
 }
 
 std::string pathToQn(QString rel, const QString& suffix) {
@@ -1058,6 +1059,19 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             std::string qn = pathToQn(rel, ".resolved.xml");
             if (auto rv = resolvedFromXml(text, relS, problems))
                 p.resolved[qn] = std::make_shared<ResolvedValues>(std::move(*rv));
+        } else if (rel.endsWith(".printplan.json")) {
+            // [PLAN-6] A product's bill of materials, notes and print plan: checked now, taken by the session.
+            std::string why;
+            if (!bom::fromJson(text, &why)) {
+                Problem pr;
+                pr.code = "invalid_file";
+                pr.file = relS;
+                pr.message = "the print plan file is not valid: " + why;
+                pr.guide = "bom";
+                problems.push_back(pr);
+                continue;
+            }
+            p.printPlanTexts[pathToQn(rel, ".printplan.json")] = text;
         } else if (rel.endsWith(".material.xml")) {
             std::string qn = pathToQn(rel, ".material.xml");
             auto m = materialFromXml(text, relS, problems);
@@ -1111,6 +1125,17 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
         }
         cp = c;
     }
+    // Print plans whose product does not exist.
+    for (auto& [qn, text] : p.printPlanTexts)
+        if (!p.components.count(qn)) {
+            Problem pr;
+            pr.code = "orphan_print_plan";
+            pr.file = bom::planFilePath(qn);
+            pr.message = "a print plan for `" + qn + "`, which does not exist";
+            pr.hint = "delete the file, or restore the Component it belongs to";
+            pr.guide = "bom";
+            problems.push_back(pr);
+        }
     // Resolved values whose Component does not exist.
     for (auto it2 = p.resolved.begin(); it2 != p.resolved.end();) {
         if (!p.components.count(it2->first)) {
@@ -1159,10 +1184,11 @@ std::string openRefusal(const std::vector<Problem>& loadProblems) {
     return out;
 }
 
-void saveProject(const Project& p, std::set<std::string>& known) {
+void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra) {
     if (p.root.empty()) throw reject("save_failed", "the project has no directory to save to");
     QDir dir(q(p.root));
     auto files = projectFiles(p);
+    for (auto& [rel, content] : extra) files[rel] = content;   // [PLAN-6] print plans, written with the design
     for (auto& [rel, content] : files) {
         std::string path = dir.filePath(q(rel)).toStdString();
         // Skip unchanged files so that timestamps stay meaningful.

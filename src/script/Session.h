@@ -76,7 +76,12 @@ public:
     const bom::Store& bomStore() const { return bomStore_; }
     // [BOM-8] The user's note on a part (from the window; the model uses set_part_note). Not a revision.
     void setPartNote(const std::string& root, const std::string& part, const std::string& text);
-    bool unsaved() const { return !revisions_.isSaved(); }
+    // [PLAN-2] The window's edit of a print plan (it keeps its own undo). Not a revision.
+    void setPlan(const std::string& root, const bom::Plan& plan);
+    // [PLAN-6] Unsaved: the revision differs from the saved one, or a plan (BOM snapshot, note, print plan)
+    // changed since the last save.
+    bool unsaved() const { return !revisions_.isSaved() || bomStore_.dirty(); }
+    bool planUnsaved() const { return bomStore_.dirty(); }
     Limits& limits() { return limits_; }
 
     // The direct tools, with their descriptions (MCP tools/list).

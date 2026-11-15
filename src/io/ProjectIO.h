@@ -67,8 +67,9 @@ std::string openRefusal(const std::vector<Problem>& loadProblems);
 // Writes all project files atomically (temporary file + rename) [SAVE-5] and
 // removes element files of elements that no longer exist [SAVE-6]: only files in
 // `known` (read at load or written by an earlier save of this session), never one
+// (`extra`: more files to write with them, e.g. print plans)
 // that appeared on disk meanwhile. `known` becomes the files written. Throws Rejection.
-void saveProject(const Project& p, std::set<std::string>& known);
+void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra = {});
 
 // Writes one file atomically.
 void writeFileAtomic(const std::string& path, const std::string& content);

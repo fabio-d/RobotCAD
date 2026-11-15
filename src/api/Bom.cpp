@@ -14,6 +14,9 @@
 #include <TopLoc_Location.hxx>
 
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <algorithm>
 #include <cmath>
@@ -488,6 +491,383 @@ QVariantMap toVariant(const Snapshot* s, const std::string& root, bool stale, co
     return m;
 }
 
+
+// ---------------------------------------------------------------------------------------------------
+// [PLAN-*] Print plans and the plan file.
+
+std::string planFilePath(const std::string& root) {
+    std::string p = io::componentPath(root);
+    const std::string suffix = ".component.xml";
+    return p.substr(0, p.size() - suffix.size()) + ".printplan.json";
+}
+
+namespace {
+QString qs(const std::string& s) { return QString::fromStdString(s); }
+std::string ss(const QJsonValue& v) { return v.toString().toStdString(); }
+QJsonArray strings(const std::vector<std::string>& v) {
+    QJsonArray a;
+    for (auto& x : v) a.push_back(qs(x));
+    return a;
+}
+std::vector<std::string> strings(const QJsonValue& v) {
+    std::vector<std::string> out;
+    for (auto x : v.toArray()) out.push_back(ss(x));
+    return out;
+}
+QJsonArray numbers3(const std::array<double, 3>& v) { return QJsonArray{v[0], v[1], v[2]}; }
+std::array<double, 3> numbers3(const QJsonValue& v) {
+    auto a = v.toArray();
+    return {a.size() > 0 ? a[0].toDouble() : 0, a.size() > 1 ? a[1].toDouble() : 0, a.size() > 2 ? a[2].toDouble() : 0};
+}
+} // namespace
+
+std::string toJson(const RootData& d, const std::string& root) {
+    QJsonObject o;
+    o["format"] = 1;
+    o["root"] = qs(root);
+    if (d.snapshot) {
+        const Snapshot& sn = *d.snapshot;
+        QJsonObject so;
+        so["key"] = qs(sn.key);
+        so["updated"] = qs(sn.updated);
+        QJsonObject keys;
+        for (auto& [qn, k] : sn.componentKeys) keys[qs(qn)] = qs(k);
+        so["component_keys"] = keys;
+        QJsonArray parts;
+        for (auto& p : sn.parts) {
+            QJsonObject po{{"id", qs(p.id)},          {"component", qs(p.component)}, {"layer", qs(p.layer)},
+                           {"body", qs(p.body)},      {"variant", qs(p.variant)},     {"purchased", p.purchased},
+                           {"supply", qs(p.supply)},  {"process", qs(p.process)},     {"material", qs(p.material)},
+                           {"colour", qs(p.colour)},  {"quantity", p.quantity},       {"copies", strings(p.copies)},
+                           {"cut_by", strings(p.cutBy)}, {"volume", p.volume},        {"area", p.area},
+                           {"moments", numbers3(p.moments)}, {"size", numbers3(p.size)}, {"doc", qs(p.doc)},
+                           {"thumbnail", qs(p.thumbnail)}};
+            parts.push_back(po);
+        }
+        so["parts"] = parts;
+        QJsonArray problems;
+        for (auto& p : sn.problems)
+            problems.push_back(QJsonObject{{"severity", qs(severityName(p.severity))}, {"code", qs(p.code)},
+                                           {"message", qs(p.message)}, {"hint", qs(p.hint)}, {"members", strings(p.members)}});
+        so["problems"] = problems;
+        o["snapshot"] = so;
+    }
+    QJsonObject notes;
+    for (auto& [id, t] : d.notes) notes[qs(id)] = qs(t);
+    o["notes"] = notes;
+    QJsonObject plan;
+    plan["bed"] = numbers3(d.plan.bed);
+    QJsonArray groups;
+    for (auto& g : d.plan.groups) {
+        QJsonArray entries;
+        for (auto& e : g.entries) entries.push_back(QJsonObject{{"part", qs(e.part)}, {"count", e.count}});
+        groups.push_back(QJsonObject{{"name", qs(g.name)}, {"settings", qs(g.settings)}, {"template", qs(g.templateFile)},
+                                     {"done", g.done}, {"entries", entries}});
+    }
+    plan["groups"] = groups;
+    o["plan"] = plan;
+    return QJsonDocument(o).toJson(QJsonDocument::Indented).toStdString();
+}
+
+std::optional<RootData> fromJson(const std::string& text, std::string* error) {
+    auto fail = [&](const std::string& why) -> std::optional<RootData> {
+        if (error) *error = why;
+        return std::nullopt;
+    };
+    QJsonParseError pe;
+    QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(text), &pe);
+    if (pe.error != QJsonParseError::NoError) return fail("not valid JSON: " + pe.errorString().toStdString());
+    if (!doc.isObject()) return fail("not a JSON object");
+    QJsonObject o = doc.object();
+    if (o.value("format").toInt() != 1) return fail("unsupported format (expected \"format\": 1)");
+    RootData d;
+    if (o.contains("snapshot")) {
+        QJsonObject so = o.value("snapshot").toObject();
+        Snapshot sn;
+        sn.root = ss(o.value("root"));
+        sn.key = ss(so.value("key"));
+        sn.updated = ss(so.value("updated"));
+        const QJsonObject keys = so.value("component_keys").toObject();
+        for (auto it = keys.begin(); it != keys.end(); ++it) sn.componentKeys[it.key().toStdString()] = ss(it.value());
+        for (auto v : so.value("parts").toArray()) {
+            QJsonObject po = v.toObject();
+            Part p;
+            p.id = ss(po.value("id"));
+            if (p.id.empty()) return fail("a part without an id");
+            p.component = ss(po.value("component"));
+            p.layer = ss(po.value("layer"));
+            p.body = ss(po.value("body"));
+            p.variant = ss(po.value("variant"));
+            p.purchased = po.value("purchased").toBool();
+            p.supply = ss(po.value("supply"));
+            p.process = ss(po.value("process"));
+            p.material = ss(po.value("material"));
+            p.colour = ss(po.value("colour"));
+            p.quantity = po.value("quantity").toInt();
+            p.copies = strings(po.value("copies"));
+            p.cutBy = strings(po.value("cut_by"));
+            p.volume = po.value("volume").toDouble();
+            p.area = po.value("area").toDouble();
+            p.moments = numbers3(po.value("moments"));
+            p.size = numbers3(po.value("size"));
+            p.doc = ss(po.value("doc"));
+            p.thumbnail = ss(po.value("thumbnail"));
+            sn.parts.push_back(std::move(p));
+        }
+        for (auto v : so.value("problems").toArray()) {
+            QJsonObject po = v.toObject();
+            Problem p;
+            const std::string sev = ss(po.value("severity"));
+            p.severity = sev == "warning" ? Severity::Warning : sev == "info" ? Severity::Info : Severity::Error;
+            p.code = ss(po.value("code"));
+            p.message = ss(po.value("message"));
+            p.hint = ss(po.value("hint"));
+            p.members = strings(po.value("members"));
+            p.component = sn.root;
+            p.guide = "bom";
+            sn.problems.push_back(p);
+        }
+        d.snapshot = std::move(sn);
+    }
+    const QJsonObject notes = o.value("notes").toObject();
+    for (auto it = notes.begin(); it != notes.end(); ++it) d.notes[it.key().toStdString()] = ss(it.value());
+    QJsonObject plan = o.value("plan").toObject();
+    if (plan.contains("bed")) d.plan.bed = numbers3(plan.value("bed"));
+    std::set<std::string> names;
+    for (auto v : plan.value("groups").toArray()) {
+        QJsonObject go = v.toObject();
+        PlanGroup g;
+        g.name = ss(go.value("name"));
+        if (g.name.empty()) return fail("a print group without a name");
+        if (!names.insert(g.name).second) return fail("two print groups named `" + g.name + "`");
+        g.settings = ss(go.value("settings"));
+        g.templateFile = ss(go.value("template"));
+        g.done = go.value("done").toBool();
+        for (auto e : go.value("entries").toArray()) {
+            QJsonObject eo = e.toObject();
+            PlanEntry pe2{ss(eo.value("part")), eo.value("count").toInt()};
+            if (pe2.part.empty() || pe2.count <= 0) return fail("group `" + g.name + "`: an entry needs a part and a count above 0");
+            g.entries.push_back(pe2);
+        }
+        d.plan.groups.push_back(std::move(g));
+    }
+    return d;
+}
+
+std::vector<Assignment> assignments(const RootData& d) {
+    std::vector<Assignment> out;
+    std::map<std::string, int> assigned;
+    for (auto& g : d.plan.groups)
+        for (auto& e : g.entries) assigned[e.part] += e.count;
+    if (d.snapshot)
+        for (auto& p : d.snapshot->parts)
+            if (isPrinted(p)) out.push_back({p.id, p.quantity, assigned[p.id]});
+    return out;
+}
+
+std::vector<Problem> planProblems(const RootData& d, const std::string& root) {
+    std::vector<Problem> out;
+    auto add = [&](Severity sev, const std::string& code, const std::string& msg, const std::string& hint, std::vector<std::string> m) {
+        Problem p;
+        p.severity = sev;
+        p.code = code;
+        p.component = root;
+        p.message = msg;
+        p.hint = hint;
+        p.guide = "bom";
+        p.members = std::move(m);
+        out.push_back(p);
+    };
+    std::map<std::string, const Part*> parts;
+    if (d.snapshot)
+        for (auto& p : d.snapshot->parts) parts[p.id] = &p;
+    for (auto& a : assignments(d)) {
+        if (a.assigned < a.needed)
+            add(Severity::Warning, "part_ungrouped",
+                q(a.part) + ": " + std::to_string(a.needed - a.assigned) + " of " + std::to_string(a.needed) + " not in a print group",
+                "assign them to a group (edit_print_plan, or drag the tile in View > Print Plan)", {a.part});
+        else if (a.assigned > a.needed)
+            add(Severity::Info, "part_spares",
+                q(a.part) + ": " + std::to_string(a.assigned) + " assigned for " + std::to_string(a.needed) + " needed (" +
+                    std::to_string(a.assigned - a.needed) + " spare)",
+                {}, {a.part});
+    }
+    const auto& bed = d.plan.bed;
+    for (auto& g : d.plan.groups)
+        for (auto& e : g.entries) {
+            auto it = parts.find(e.part);
+            if (it == parts.end()) {
+                add(Severity::Warning, "part_missing",
+                    "group " + q(g.name) + " holds " + q(e.part) + ", which the bill of materials no longer has",
+                    "remove it from the group (edit_print_plan assign with count 0), or update the bill of materials", {e.part});
+                continue;
+            }
+            // Some way of laying it down must fit (the print face fixes one; the export checks that one).
+            std::array<double, 3> sz = it->second->size;
+            std::sort(sz.begin(), sz.end());
+            bool fits = false;
+            do {
+                fits |= sz[0] <= bed[0] && sz[1] <= bed[1] && sz[2] <= bed[2];
+            } while (!fits && std::next_permutation(sz.begin(), sz.end()));
+            if (!fits)
+                add(Severity::Warning, "part_larger_than_bed",
+                    q(e.part) + " (" + numberText(std::round(it->second->size[0])) + " x " + numberText(std::round(it->second->size[1])) +
+                        " x " + numberText(std::round(it->second->size[2])) + " mm) does not fit the bed (" + numberText(bed[0]) + " x " +
+                        numberText(bed[1]) + " x " + numberText(bed[2]) + " mm) in any orientation",
+                    "split the part, or set a larger bed", {e.part});
+        }
+    return out;
+}
+
+std::string applyPlanOperations(RootData& d, const QVariantList& operations) {
+    Plan plan = d.plan;   // all or none
+    std::set<std::string> known;
+    if (d.snapshot)
+        for (auto& p : d.snapshot->parts)
+            if (isPrinted(p)) known.insert(p.id);
+    auto group = [&](const QVariantMap& op, const char* key) -> PlanGroup& {
+        const std::string n = op.value(key).toString().toStdString();
+        for (auto& g : plan.groups)
+            if (g.name == n) return g;
+        std::string list;
+        for (auto& g : plan.groups) list += (list.empty() ? "" : ", ") + q(g.name);
+        throw reject("unknown_group", "there is no print group " + q(n), list.empty() ? "add_group makes one" : "groups: " + list, "bom");
+    };
+    auto setCount = [](PlanGroup& g, const std::string& part, int count) {
+        auto it = std::find_if(g.entries.begin(), g.entries.end(), [&](auto& e) { return e.part == part; });
+        if (count <= 0) {
+            if (it != g.entries.end()) g.entries.erase(it);
+        } else if (it != g.entries.end()) {
+            it->count = count;
+        } else {
+            g.entries.push_back({part, count});
+        }
+    };
+    auto countIn = [](const PlanGroup& g, const std::string& part) {
+        for (auto& e : g.entries)
+            if (e.part == part) return e.count;
+        return 0;
+    };
+    std::vector<std::string> done;
+    int i = 0;
+    for (auto& v : operations) {
+        ++i;
+        const QVariantMap op = v.toMap();
+        const std::string kind = op.value("op").toString().toStdString();
+        const std::string at = "operation " + std::to_string(i) + " (" + kind + "): ";
+        auto partOf = [&](bool mustExist) {
+            const std::string p = op.value("part").toString().toStdString();
+            if (p.empty()) throw reject("invalid_argument", at + "needs `part`", {}, "bom");
+            if (mustExist && !known.count(p))
+                throw reject("unknown_part", at + q(p) + " is not a printed part of the bill of materials",
+                             "bom(root).parts lists them (manufactured with fdm or resin)", "bom");
+            return p;
+        };
+        {
+            if (kind == "add_group") {
+                const std::string n = op.value("name").toString().toStdString();
+                if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
+                for (auto& g : plan.groups)
+                    if (g.name == n) throw reject("duplicate_name", at + "there is already a group " + q(n), {}, "bom");
+                PlanGroup g;
+                g.name = n;
+                g.settings = op.value("settings").toString().toStdString();
+                g.templateFile = op.value("template").toString().toStdString();
+                plan.groups.push_back(g);
+                done.push_back("added " + q(n));
+            } else if (kind == "rename_group") {
+                PlanGroup& g = group(op, "group");
+                const std::string n = op.value("name").toString().toStdString();
+                if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
+                for (auto& o2 : plan.groups)
+                    if (o2.name == n) throw reject("duplicate_name", at + "there is already a group " + q(n), {}, "bom");
+                done.push_back("renamed " + q(g.name) + " to " + q(n));
+                g.name = n;
+            } else if (kind == "delete_group") {
+                PlanGroup& g = group(op, "group");
+                const std::string n = g.name;
+                plan.groups.erase(std::find_if(plan.groups.begin(), plan.groups.end(), [&](auto& x) { return x.name == n; }));
+                done.push_back("deleted " + q(n) + " (its parts are ungrouped)");
+            } else if (kind == "set_group") {
+                PlanGroup& g = group(op, "group");
+                if (op.contains("settings")) g.settings = op.value("settings").toString().toStdString();
+                if (op.contains("template")) g.templateFile = op.value("template").toString().toStdString();
+                if (op.contains("done")) g.done = op.value("done").toBool();
+                done.push_back("set " + q(g.name));
+            } else if (kind == "assign") {
+                PlanGroup& g = group(op, "group");
+                const int count = op.value("count").toInt();
+                const std::string p = partOf(count > 0);
+                setCount(g, p, count);
+                done.push_back(count > 0 ? q(p) + " x" + std::to_string(count) + " in " + q(g.name) : q(p) + " removed from " + q(g.name));
+            } else if (kind == "move") {
+                const std::string p = partOf(false);
+                PlanGroup& to = group(op, "to");
+                const bool fromUngrouped = !op.contains("from");
+                int have = 0;
+                if (!fromUngrouped) have = countIn(group(op, "from"), p);
+                else {
+                    int needed = 0, assigned = 0;
+                    if (d.snapshot)
+                        for (auto& pt : d.snapshot->parts)
+                            if (pt.id == p) needed = pt.quantity;
+                    for (auto& g : plan.groups) assigned += countIn(g, p);
+                    have = std::max(0, needed - assigned);
+                    if (!known.count(p)) throw reject("unknown_part", at + q(p) + " is not a printed part of the bill of materials", {}, "bom");
+                }
+                const int count = op.contains("count") ? op.value("count").toInt() : have;
+                if (count <= 0 || count > have)
+                    throw reject("invalid_argument",
+                                 at + "can move 1 to " + std::to_string(have) + " of " + q(p) + (fromUngrouped ? " (ungrouped)" : ""), {}, "bom");
+                if (!fromUngrouped) {
+                    PlanGroup& from = group(op, "from");
+                    setCount(from, p, have - count);
+                }
+                setCount(to, p, countIn(to, p) + count);
+                done.push_back("moved " + std::to_string(count) + " of " + q(p) + " to " + q(to.name));
+            } else {
+                throw reject("invalid_argument", at + "unknown op; ops are add_group, rename_group, delete_group, set_group, assign, move",
+                             {}, "bom");
+            }
+        }
+    }
+    d.plan = std::move(plan);
+    std::string out;
+    for (auto& x : done) out += (out.empty() ? "" : "; ") + x;
+    return out.empty() ? "nothing to do" : out;
+}
+
+QVariantMap planToVariant(const RootData* d, const std::string& root, bool stale, const std::string& reason) {
+    QVariantMap m{{"root", qs(root)}, {"stale", stale}};
+    if (stale) m["reason"] = qs((reason.empty() ? "there is no bill of materials yet" : reason) + ": call the update_bom tool");
+    QVariantList groups, ungrouped, problems;
+    if (d) {
+        std::set<std::string> known;
+        if (d->snapshot)
+            for (auto& p : d->snapshot->parts) known.insert(p.id);
+        for (auto& g : d->plan.groups) {
+            QVariantList entries;
+            for (auto& e : g.entries) {
+                QVariantMap em{{"part", qs(e.part)}, {"count", e.count}};
+                if (!known.count(e.part)) em["missing"] = true;
+                entries.push_back(em);
+            }
+            groups.push_back(QVariantMap{{"name", qs(g.name)}, {"settings", qs(g.settings)}, {"template", qs(g.templateFile)},
+                                         {"done", g.done}, {"entries", entries}});
+        }
+        for (auto& a : assignments(*d))
+            if (a.assigned < a.needed) ungrouped.push_back(QVariantMap{{"part", qs(a.part)}, {"count", a.needed - a.assigned}});
+        for (auto& p : planProblems(*d, root))
+            problems.push_back(QVariantMap{{"severity", qs(severityName(p.severity))}, {"code", qs(p.code)},
+                                           {"message", qs(p.message)}, {"hint", qs(p.hint)}});
+        m["bed"] = QVariantList{d->plan.bed[0], d->plan.bed[1], d->plan.bed[2]};
+    }
+    m["groups"] = groups;
+    m["ungrouped"] = ungrouped;
+    m["problems"] = problems;
+    return m;
+}
+
 std::optional<RootData> Store::get(const std::string& root) const {
     std::lock_guard<std::mutex> lock(m_);
     auto it = roots_.find(root);
@@ -506,6 +886,28 @@ void Store::setNote(const std::string& root, const std::string& part, const std:
     std::lock_guard<std::mutex> lock(m_);
     if (text.empty()) roots_[root].notes.erase(part);
     else roots_[root].notes[part] = text;
+    dirty_ = true;
+    ++version_;
+}
+
+void Store::setPlan(const std::string& root, Plan plan) {
+    std::lock_guard<std::mutex> lock(m_);
+    roots_[root].plan = std::move(plan);
+    dirty_ = true;
+    ++version_;
+}
+
+void Store::set(const std::string& root, RootData data) {
+    std::lock_guard<std::mutex> lock(m_);
+    roots_[root] = std::move(data);
+    ++version_;
+}
+
+void Store::update(const std::string& root, const std::function<void(RootData&)>& f) {
+    std::lock_guard<std::mutex> lock(m_);
+    RootData copy = roots_[root];
+    f(copy);   // may throw: nothing changes
+    roots_[root] = std::move(copy);
     dirty_ = true;
     ++version_;
 }

@@ -246,7 +246,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (Tab* t = currentTab()) bomPage_->preselect(t->component);   // [BOM-9] the current design's product
         showSpecial(bomPage_, "Bill of Materials");
     });
-    view->addAction("&Print Plan", this, [this] { showSpecial(planPage_, "Print Plan"); });
+    view->addAction("&Print Plan", this, [this] {
+        if (Tab* t = currentTab()) planPage_->preselect(t->component);
+        showSpecial(planPage_, "Print Plan");
+    });
     view->addSeparator();
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
@@ -1386,8 +1389,12 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         e->accept();
         return;
     }
-    auto choice = QMessageBox::question(this, "Unsaved changes",
-                                        "The design has changes that are not saved. Save them before closing?",
+    // [PLAN-6] Two sources: the design (a revision not saved) and the plans (BOM, notes, print plans).
+    const bool design = !session_->revisions().isSaved(), plans = session_->planUnsaved();
+    const QString what = design && plans ? "The design and the print plans have changes"
+                         : plans           ? "The bills of materials or print plans have changes"
+                                           : "The design has changes";
+    auto choice = QMessageBox::question(this, "Unsaved changes", what + " that are not saved. Save them before closing?",
                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (choice == QMessageBox::Cancel) {
         e->ignore();

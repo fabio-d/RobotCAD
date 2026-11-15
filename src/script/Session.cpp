@@ -65,6 +65,9 @@ std::string scriptText(const QJsonObject& args) {
 Session::Session(Project initial, std::vector<Problem> loadProblems, QObject* parent)
     : QObject(parent), revisions_(std::move(initial)), loadProblems_(std::move(loadProblems)) {
     knownFiles_ = revisions_.current().project->loadedFiles;
+    // [PLAN-6] The products' plan files, checked at load.
+    for (auto& [root, text] : revisions_.current().project->printPlanTexts)
+        if (auto d = bom::fromJson(text, nullptr)) bomStore_.set(root, std::move(*d));
     pool_.setMaxThreadCount(1);       // one call at a time, in arrival order [MCP-2]
     pool_.setExpiryTimeout(-1);
     pool_.setStackSize(64 * 1024 * 1024); // deep JavaScript recursion should fail cleanly, not crash
@@ -137,9 +140,9 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
                                                       : QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString();
     ToolReply reply;
     try {
-        const bool savedBefore = revisions_.isSaved();
+        const bool savedBefore = !unsaved();   // [PLAN-6] the design and the plans
         reply = dispatch(tool, args, entry);
-        savedStateChanged = savedBefore != revisions_.isSaved();
+        savedStateChanged = savedBefore != !unsaved();
     } catch (const Rejection& r) {
         reply.text = r.problem.text();
         reply.isError = true;
@@ -280,9 +283,24 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
     if (tool == "save") {
         auto cur = revisions_.current();
         if (cur.project->root.empty()) return {"This project has no directory; it cannot be saved.", {}, true};
-        io::saveProject(*cur.project, knownFiles_);
+        // [PLAN-6] The products' BOM data goes with the design, stale or not (its key is saved with it).
+        std::map<std::string, std::string> plans;
+        std::string hints;
+        for (auto& root : bomStore_.roots()) {
+            auto d = bomStore_.get(root);
+            if (!d || d->empty() || !cur.project->component(root)) continue;
+            plans[bom::planFilePath(root)] = bom::toJson(*d, root);
+            const bool inUse = d->snapshot || !d->plan.groups.empty();
+            if (inUse && (!d->snapshot || !bom::staleReason(*d->snapshot, bom::stalenessKeys(*cur.project, root)).empty()))
+                hints += " The bill of materials for " + root + " no longer matches the design: you may want to remind the "
+                         "user to update it.";
+        }
+        io::saveProject(*cur.project, knownFiles_, plans);
         revisions_.markSaved();
-        return {"Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".", {}, false};
+        bomStore_.markSaved();
+        std::string text = "Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".";
+        if (!plans.empty()) text += " With the bills of materials and print plans of " + std::to_string(plans.size()) + " product" + (plans.size() == 1 ? "" : "s") + ".";
+        return {text + hints, {}, false};
     }
     if (tool == "update_bom") {
         // [BOM-8] A direct tool: builds, groups and draws the product's parts and stores the snapshot, outside
@@ -304,6 +322,43 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         emit bomChanged(QString::fromStdString(root));
         emit savedChanged();
         return {text, {}, false};
+    }
+    if (tool == "edit_print_plan" || tool == "set_part_note") {
+        // [PLAN-2] Direct tools: the plans are not part of the design (no revision, no undo).
+        const std::string root = args.value("root").toString().toStdString();
+        auto cur = revisions_.current();
+        const Component* c = cur.project->component(root);
+        if (!c || !c->willGenerateBom)
+            return {"`" + root + "` is not a product (a Component with will_generate_bom). Products: "
+                    "list_elements().filter(e => e.will_generate_bom).", {}, true};
+        auto d = bomStore_.get(root);
+        if (!d || !d->snapshot) return {"`" + root + "` has no bill of materials yet: call update_bom first.", {}, true};
+        try {
+            std::string text;
+            if (tool == "set_part_note") {
+                const std::string part = args.value("part").toString().toStdString();
+                bool found = false;
+                for (auto& p : d->snapshot->parts) found |= p.id == part;
+                if (!found) return {"`" + part + "` is not a part of the bill of materials of `" + root + "` (bom(root).parts).", {}, true};
+                bomStore_.setNote(root, part, args.value("text").toString().trimmed().toStdString());
+                text = "Note kept for " + part + ".";
+            } else {
+                const QVariantList ops = args.value("operations").toArray().toVariantList();
+                if (ops.isEmpty()) return {"edit_print_plan needs `operations`: an array of {op, ...}.", {}, true};
+                bomStore_.update(root, [&](bom::RootData& rd) { text = bom::applyPlanOperations(rd, ops); });
+                auto after = bomStore_.get(root);
+                int warnings = 0;
+                for (auto& p : bom::planProblems(*after, root)) warnings += p.severity != Severity::Info;
+                text = "Print plan of " + root + ": " + text + "." +
+                       (warnings ? " " + std::to_string(warnings) + " problem" + (warnings == 1 ? "" : "s") + ": print_plan(\"" + root + "\").problems." : "");
+            }
+            text += " Kept apart from the design's history (undo does not change it); it reaches disk with save.";
+            emit bomChanged(QString::fromStdString(root));
+            emit savedChanged();
+            return {text, {}, false};
+        } catch (const Rejection& r) {
+            return {r.problem.text(), {}, true};
+        }
     }
     if (tool == "export_mesh") {
         // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
@@ -360,6 +415,17 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"redo", desc("redo"), schema({}), false},
         {"save", desc("save"), schema({}), false},
         {"update_bom", desc("update_bom"), schema({{"root", "string", "the product: a Component with will_generate_bom", true}}), false},
+        {"edit_print_plan", desc("edit_print_plan"),
+         schema({{"root", "string", "the product", true},
+                 {"operations", "array", "applied in order, all or none: {op: \"add_group\", name, settings?, template?}, "
+                                         "{op: \"rename_group\", group, name}, {op: \"delete_group\", group}, "
+                                         "{op: \"set_group\", group, settings?, template?, done?}, {op: \"assign\", part, group, count} "
+                                         "(count 0 removes), {op: \"move\", part, from?, to, count?} (from omitted: from Ungrouped)", true}}),
+         false},
+        {"set_part_note", desc("set_part_note"),
+         schema({{"root", "string", "the product", true}, {"part", "string", "a part id (bom(root).parts)", true},
+                 {"text", "string", "the note; empty removes it", true}}),
+         false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},
                  {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
@@ -388,6 +454,12 @@ std::string Session::serverInstructions() {
     s += unsupportedJavaScript();
     s += "\n";
     return s;
+}
+
+void Session::setPlan(const std::string& root, const bom::Plan& plan) {
+    bomStore_.setPlan(root, plan);
+    emit bomChanged(QString::fromStdString(root));
+    emit savedChanged();
 }
 
 void Session::setPartNote(const std::string& root, const std::string& part, const std::string& text) {
