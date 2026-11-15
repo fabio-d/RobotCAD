@@ -45,6 +45,10 @@ enum Counter : int {
     MeshCacheHits,       // [PERF-13] display meshes reused by shape identity
     SceneLevelsMoved,    // [UI-M3] levels whose anchors and sketches were placed from home
     Tessellations,       // display meshes made (OCCT mesher and edge sampling)
+    BooleanBuilds,       // modifier booleans: the kernel's Build()
+    BooleanSimplify,     // SimplifyResult (unify same domain)
+    BooleanLabels,       // carryLabels after a boolean
+    SolidChecks,         // validSolid: BRepCheck_Analyzer and volume
     kCount
 };
 
@@ -55,7 +59,8 @@ inline const char* name(int c) {
                               "analysis cache hits", "analysis cache misses", "pose cache hits", "pose cache misses",
                               "geometry builds", "interference checks", "validations", "pose steps retried with geometry free",
                               "scene anchors+sketches", "scene bodies", "solve: jacobian", "solve: line search",
-                              "interference booleans", "interference overlaps", "motion samples moved, not rebuilt", "interference cache hits", "mesh cache hits", "scene levels placed from home", "tessellations"};
+                              "interference booleans", "interference overlaps", "motion samples moved, not rebuilt", "interference cache hits", "mesh cache hits", "scene levels placed from home", "tessellations",
+                              "boolean builds", "boolean simplify", "boolean labels", "solid checks"};
     return n[c];
 }
 

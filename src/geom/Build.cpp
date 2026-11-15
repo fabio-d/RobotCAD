@@ -8,6 +8,8 @@
 #include <array>
 #include <atomic>
 #include <thread>
+#include <exception>
+#include <functional>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -241,7 +243,37 @@ Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLa
     return m;
 }
 
-bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
+// [PERF-19] fn(0..n-1) on up to ROBOTCAD_THREADS (default: all cores) threads; the first exception is
+// rethrown here after all have finished.
+void forEachInParallel(size_t n, const std::function<void(size_t)>& fn) {
+    int threads = int(std::max(1u, std::thread::hardware_concurrency()));
+    if (const char* e = std::getenv("ROBOTCAD_THREADS")) threads = std::max(1, std::atoi(e));
+    threads = int(std::min<size_t>(size_t(threads), n));
+    if (threads <= 1) {
+        for (size_t i = 0; i < n; ++i) fn(i);
+        return;
+    }
+    std::atomic<size_t> next{0};
+    std::exception_ptr first;
+    std::mutex m;
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+        pool.emplace_back([&] {
+            for (size_t i; (i = next.fetch_add(1)) < n;) {
+                try {
+                    fn(i);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(m);
+                    if (!first) first = std::current_exception();
+                }
+            }
+        });
+    for (auto& th : pool) th.join();
+    if (first) std::rethrow_exception(first);
+}
+
+bool validSolidUncached(const TopoDS_Shape& s, std::string& why, double& volume) {
+    solver::profile::Scope ps(solver::profile::SolidChecks);
     BRepCheck_Analyzer an(s);
     if (!an.IsValid()) { why = "the result is not a valid solid"; return false; }
     GProp_GProps props;
@@ -249,6 +281,45 @@ bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
     volume = props.Mass();
     if (!(volume > 1e-9)) { why = "the result has no volume (" + std::to_string(volume) + " mm^3)"; return false; }
     return true;
+}
+
+// [PERF-19] The check of a shape is a function of the shape alone, and a body is checked again by every
+// modifier that takes it as a target (its volume before the cut): the answers of recent shapes are kept,
+// by identity (TShape, location, orientation). An entry holds its shape, so its TShape is not reused by
+// another while it is there; a bound keeps it small. ROBOTCAD_VERIFY recomputes and compares.
+struct SolidCheck { TopoDS_Shape shape; bool ok; std::string why; double volume; };
+struct SolidCheckCache {
+    std::mutex mutex;
+    std::multimap<const void*, SolidCheck> entries;
+};
+SolidCheckCache& solidCheckCache() {
+    static SolidCheckCache c;
+    return c;
+}
+
+bool validSolid(const TopoDS_Shape& s, std::string& why, double& volume) {
+    if (s.IsNull()) return validSolidUncached(s, why, volume);
+    SolidCheckCache& c = solidCheckCache();
+    const void* key = s.TShape().get();
+    {
+        std::lock_guard<std::mutex> lock(c.mutex);
+        auto [lo, hi] = c.entries.equal_range(key);
+        for (auto it = lo; it != hi; ++it)
+            if (it->second.shape.IsEqual(s)) {
+                why = it->second.why;
+                volume = it->second.volume;
+                return it->second.ok;
+            }
+    }
+    std::string w;
+    double v = 0;
+    const bool ok = validSolidUncached(s, w, v);
+    std::lock_guard<std::mutex> lock(c.mutex);
+    if (c.entries.size() >= 1024) c.entries.clear();
+    c.entries.emplace(key, SolidCheck{s, ok, w, v});
+    why = w;
+    volume = v;
+    return ok;
 }
 
 } // namespace
@@ -895,19 +966,19 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                     if (m.op == "intersect") {
                         BRepAlgoAPI_Common op;
                         setUpBoolean(op, *tb.shape, tool);
-                        op.Build();
+                        { solver::profile::Scope ps(solver::profile::BooleanBuilds); op.Build(); }
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
-                        op.SimplifyResult();
+                        { solver::profile::Scope ps(solver::profile::BooleanSimplify); op.SimplifyResult(); }
                         out = op.Shape();
-                        outLabels = carryLabels(op, inputs, out);
+                        { solver::profile::Scope ps(solver::profile::BooleanLabels); outLabels = carryLabels(op, inputs, out); }
                     } else {
                         BRepAlgoAPI_Cut op;
                         setUpBoolean(op, *tb.shape, tool);
-                        op.Build();
+                        { solver::profile::Scope ps(solver::profile::BooleanBuilds); op.Build(); }
                         if (!op.IsDone() || op.HasErrors()) throw Standard_Failure("the boolean operation did not complete");
-                        op.SimplifyResult();
+                        { solver::profile::Scope ps(solver::profile::BooleanSimplify); op.SimplifyResult(); }
                         out = op.Shape();
-                        outLabels = carryLabels(op, inputs, out);
+                        { solver::profile::Scope ps(solver::profile::BooleanLabels); outLabels = carryLabels(op, inputs, out); }
                     }
                     auto solids = solidsOf(out);
                     for (auto& s2 : solids) {
@@ -2437,6 +2508,19 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     for (size_t si = firstStep; si < steps.size(); ++si) {
         if (si > firstStep) storeNode(si - 1);   // the state after the previous step
         const StepRef& st = steps[si];
+        // ROBOTCAD_PROFILE: steps that take long are named.
+        struct StepTimer {
+            const StepRef& st;
+            const std::string& qn;
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            ~StepTimer() {
+                if (!solver::profile::enabled()) return;
+                double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (s >= 0.2)
+                    std::fprintf(stderr, "[profile] step %.2f s: %s %s of %s\n", s, st.modifier ? "modifier" : "feature",
+                                 (st.modifier ? st.modifier->name : st.feature->name).c_str(), qn.c_str());
+            }
+        } stepTimer{st, qn};
         if (st.modifier) {
             // [PERF-18] Consecutive cuts of the same single target: one boolean (nodes only after the run).
             std::vector<const Modifier*> run;
@@ -3053,9 +3137,19 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             b.meshTolerance = l && l->meshTolerance > 0 ? l->meshTolerance : cs.component().meshTolerance;
         }
     const auto meshStart = std::chrono::steady_clock::now();
-    if (opt.tessellate)
+    if (opt.tessellate) {
+        // [PERF-19] The bodies' meshes at once, largest first (a mesh is a function of its body alone).
+        std::vector<Body*> todo;
         for (auto& b : res.bodies)
-            if (b.shape && b.mesh.empty()) b.mesh = meshOfBody(b, opt);
+            if (b.shape && b.mesh.empty()) todo.push_back(&b);
+        std::vector<size_t> faces(todo.size(), 0);
+        for (size_t i = 0; i < todo.size(); ++i)
+            for (TopExp_Explorer ex(*todo[i]->shape, TopAbs_FACE); ex.More(); ex.Next()) ++faces[i];
+        std::vector<size_t> order(todo.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return faces[x] > faces[y]; });
+        forEachInParallel(order.size(), [&](size_t k) { todo[order[k]]->mesh = meshOfBody(*todo[order[k]], opt); });
+    }
     buildTimer.meshing = std::chrono::duration<double>(std::chrono::steady_clock::now() - meshStart).count();
     if (restored && verifyMode()) {
         // [BLD-C4, BLD-C8] A restored node must give exactly what building every step gives.
