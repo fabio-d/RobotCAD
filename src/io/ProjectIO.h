@@ -69,7 +69,11 @@ std::string openRefusal(const std::vector<Problem>& loadProblems);
 // `known` (read at load or written by an earlier save of this session), never one
 // (`extra`: more files to write with them, e.g. print plans)
 // that appeared on disk meanwhile. `known` becomes the files written. Throws Rejection.
-void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra = {});
+// With `stale`, those files are not removed but listed there (relative paths), for the caller to ask first.
+void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra = {},
+                 std::vector<std::string>* stale = nullptr);
+// Removes these files (relative to root) and the directories they leave empty; returns the ones it could not remove.
+std::vector<std::string> removeProjectFiles(const std::string& root, const std::vector<std::string>& rels);
 
 // Writes one file atomically.
 void writeFileAtomic(const std::string& path, const std::string& content);

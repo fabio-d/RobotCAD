@@ -412,6 +412,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
 
     connect(session_, &script::Session::revisionChanged, this, &MainWindow::onRevisionChanged, Qt::QueuedConnection);
     connect(session_, &script::Session::savedChanged, this, &MainWindow::refreshStatus, Qt::QueuedConnection);
+    connect(session_, &script::Session::staleFilesFound, this, &MainWindow::askAboutStaleFiles, Qt::QueuedConnection);
     // [Q-8] The model shows the user a pose: open the Component, set the pose, with its note.
     connect(session_, &script::Session::showRequested, this,
             [this](QString comp, QString pose, QVariantMap values, QString note) {
@@ -1504,8 +1505,42 @@ void MainWindow::closeEvent(QCloseEvent* e) {
             return;
         }
         saveFavourites();
+        askAboutStaleFiles();
     }
     e->accept();
+}
+
+// [SAVE-7] A save never deletes files by itself: the files of elements that no longer exist are listed, and the
+// user deletes them or keeps them (kept, they are read again as elements at the next start).
+void MainWindow::askAboutStaleFiles() {
+    if (askingStale_) return;
+    askingStale_ = true;
+    for (auto stale = session_->takeStaleFiles(); !stale.empty(); stale = session_->takeStaleFiles()) {
+        QStringList list;
+        for (auto& f : stale) list << q(f);
+        QMessageBox box(QMessageBox::Question, "Files to delete",
+                        "The following files were found to not belong to the project and can be deleted:\n\n  " +
+                            list.join("\n  ") +
+                            "\n\nIgnore keeps them on disk; at the next start they are read again as part of the project.",
+                        QMessageBox::NoButton, this);
+        QPushButton* del = box.addButton("Delete", QMessageBox::DestructiveRole);
+        box.addButton(QMessageBox::Ignore);
+        box.setDefaultButton(del);
+        box.exec();
+        if (box.clickedButton() != del) {
+            statusBar()->showMessage(QString("Kept %1 file(s) on disk").arg(stale.size()), 8000);
+            continue;
+        }
+        auto failed = io::removeProjectFiles(session_->revisions().current().project->root, stale);
+        if (failed.empty()) {
+            statusBar()->showMessage(QString("Deleted %1 file(s)").arg(stale.size()), 8000);
+        } else {
+            QStringList f;
+            for (auto& x : failed) f << q(x);
+            QMessageBox::warning(this, "Files to delete", "Could not delete:\n  " + f.join("\n  "));
+        }
+    }
+    askingStale_ = false;
 }
 
 void MainWindow::save() {

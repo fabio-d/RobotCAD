@@ -929,10 +929,17 @@ private slots:
         const Blueprint* lb = back.component("shapes::Cylinder")->blueprint("side_photo");
         QVERIFY(lb && lb->bytes && lb->pixelWidth == 200 && std::abs(lb->width - 100) < 1e-9 && std::abs(lb->opacity - 0.3) < 1e-9 &&
                 lb->crop[0] == 0.25);
-        // Removed with remove_member; the file goes on the next save.
+        // Removed with remove_member; the next save lists the file for the window to ask [SAVE-7], and it goes
+        // when the user says delete.
         r = run(ses, "edit", "remove_member(\"shapes::Cylinder\", \"blueprint\", \"front_drawing\");");
         QVERIFY2(!r.isError, r.text.c_str());
-        ses.call("save", {});
+        r = ses.call("save", {});
+        QVERIFY2(txt(r).contains("stay on disk until the user decides"), r.text.c_str());
+        QVERIFY(QFile::exists(dir.filePath("shapes/Cylinder.blueprint.front_drawing.png")));
+        auto stale = ses.takeStaleFiles();
+        QVERIFY(stale == std::vector<std::string>{"shapes/Cylinder.blueprint.front_drawing.png"});
+        QVERIFY(ses.takeStaleFiles().empty());
+        QVERIFY(io::removeProjectFiles(dir.path().toStdString(), stale).empty());
         QVERIFY(!QFile::exists(dir.filePath("shapes/Cylinder.blueprint.front_drawing.png")));
         QVERIFY(QFile::exists(dir.filePath("shapes/Cylinder.blueprint.side_photo.png")));
         // Undo brings it back.

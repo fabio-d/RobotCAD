@@ -1302,6 +1302,11 @@ private slots:
         r = ses.call("edit", s("remove_folder(\"hardware::fasteners\");"));
         QVERIFY2(!r.isError, r.text.c_str());
         ses.call("save", {});
+        // [SAVE-7] The old files are listed, not deleted; the window deletes them when the user says so.
+        auto stale = ses.takeStaleFiles();
+        QVERIFY(std::count(stale.begin(), stale.end(), "parts/Plate.component.xml") == 1);
+        QVERIFY(QFile::exists(dir.filePath("parts/Plate.component.xml")));
+        QVERIFY(io::removeProjectFiles(dir.path().toStdString(), stale).empty());
         QVERIFY(!QDir(dir.filePath("parts")).exists());               // emptied, gone
         QVERIFY(!QDir(dir.filePath("hardware/fasteners")).exists());
         QVERIFY(QFile::exists(dir.filePath("hardware/Plate.component.xml")));

@@ -321,10 +321,21 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
                 hints += " The bill of materials for " + root + " no longer matches the design: you may want to remind the "
                          "user to update it.";
         }
-        io::saveProject(*cur.project, knownFiles_, plans);
+        std::vector<std::string> stale;
+        io::saveProject(*cur.project, knownFiles_, plans, &stale);
         revisions_.markSaved();
         bomStore_.markSaved();
         std::string text = "Saved revision #" + std::to_string(cur.id) + " to " + cur.project->root + ".";
+        if (!stale.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(staleMutex_);
+                for (auto& f : stale)
+                    if (std::find(staleFiles_.begin(), staleFiles_.end(), f) == staleFiles_.end()) staleFiles_.push_back(f);
+            }
+            text += " " + std::to_string(stale.size()) + " file" + (stale.size() == 1 ? "" : "s") +
+                    " of elements that no longer exist stay on disk until the user decides (the window asks).";
+            emit staleFilesFound();
+        }
         if (!plans.empty()) text += " With the bills of materials and print plans of " + std::to_string(plans.size()) + " product" + (plans.size() == 1 ? "" : "s") + ".";
         return {text + hints, {}, false};
     }
@@ -574,6 +585,11 @@ std::string Session::guide(const std::string& topic, bool* found) {
         return s + "\n" + guide({}, nullptr);
     }
     return text.toStdString();
+}
+
+std::vector<std::string> Session::takeStaleFiles() {
+    std::lock_guard<std::mutex> lock(staleMutex_);
+    return std::exchange(staleFiles_, {});
 }
 
 } // namespace rc::script

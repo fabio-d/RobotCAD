@@ -19,7 +19,9 @@
 #include <atomic>
 #include <map>
 #include <optional>
+#include <algorithm>
 #include <mutex>
+#include <utility>
 #include <set>
 #include "api/Bom.h"
 
@@ -86,6 +88,9 @@ public:
     // changed since the last save.
     bool unsaved() const { return !revisions_.isSaved() || bomStore_.dirty(); }
     bool planUnsaved() const { return bomStore_.dirty(); }
+    // [SAVE-7] Files of elements that no longer exist: a save leaves them on disk and lists them here; the window
+    // asks the user whether to delete them. Taking the list empties it.
+    std::vector<std::string> takeStaleFiles();
     Limits& limits() { return limits_; }
 
     // The direct tools, with their descriptions (MCP tools/list).
@@ -105,6 +110,7 @@ signals:
     // [Q-8] Show the user a Component at these joint values (canonical path -> internal value).
     void showRequested(QString component, QString pose, QVariantMap values, QString note);
     void monitorChanged();
+    void staleFilesFound();   // [SAVE-7] a save left files of removed elements on disk (takeStaleFiles)
     void savedChanged();   // the project was saved (or became unsaved) without a new revision
     void bomChanged(QString root);   // [BOM-8] a snapshot, note or print plan changed
 
@@ -116,6 +122,8 @@ private:
     RevisionStack revisions_;
     std::vector<Problem> loadProblems_;
     std::set<std::string> knownFiles_;   // [SAVE-6] files on disk this session read or wrote
+    std::mutex staleMutex_;
+    std::vector<std::string> staleFiles_;   // [SAVE-7]
     bom::Store bomStore_;                // [BOM-8] snapshots, notes, print plans: outside the revisions
     mutable std::mutex monitorMutex_;
     std::vector<MonitorEntry> monitor_;

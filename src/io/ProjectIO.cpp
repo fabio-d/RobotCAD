@@ -1185,7 +1185,8 @@ std::string openRefusal(const std::vector<Problem>& loadProblems) {
     return out;
 }
 
-void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra) {
+void saveProject(const Project& p, std::set<std::string>& known, const std::map<std::string, std::string>& extra,
+                 std::vector<std::string>* stale) {
     if (p.root.empty()) throw reject("save_failed", "the project has no directory to save to");
     QDir dir(q(p.root));
     auto files = projectFiles(p);
@@ -1199,7 +1200,10 @@ void saveProject(const Project& p, std::set<std::string>& known, const std::map<
     // [SAVE-6] Remove the files of elements that no longer exist: only files this session read at load or
     // wrote itself, never one that appeared on disk meanwhile (it was never read, so it is not ours to drop).
     for (auto& rel : known)
-        if (!files.count(rel) && isOwnedFile(q(rel))) QFile::remove(dir.filePath(q(rel)));
+        if (!files.count(rel) && isOwnedFile(q(rel)) && QFile::exists(dir.filePath(q(rel)))) {
+            if (stale) stale->push_back(rel);
+            else QFile::remove(dir.filePath(q(rel)));
+        }
     known.clear();
     for (auto& [rel, content] : files) known.insert(rel);
     // [PRJ-9] Folders: every folder exists as a directory (an empty one too); a directory left empty
@@ -1217,6 +1221,18 @@ void saveProject(const Project& p, std::set<std::string>& known, const std::map<
         for (auto& k : keep) holdsKept |= k.startsWith(d + "/");
         if (!holdsKept) dir.rmdir(d);   // only succeeds when empty
     }
+}
+
+std::vector<std::string> removeProjectFiles(const std::string& root, const std::vector<std::string>& rels) {
+    QDir dir(q(root));
+    std::vector<std::string> failed;
+    for (auto& rel : rels) {
+        if (!isOwnedFile(q(rel))) continue;   // only element files, never anything else
+        if (!QFile::remove(dir.filePath(q(rel)))) { failed.push_back(rel); continue; }
+        for (QString d = QFileInfo(q(rel)).path(); d != "." && !d.isEmpty(); d = QFileInfo(d).path())
+            if (!dir.rmdir(d)) break;   // only empty ones
+    }
+    return failed;
 }
 
 } // namespace rc::io
