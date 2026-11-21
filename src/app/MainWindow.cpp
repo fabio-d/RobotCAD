@@ -244,18 +244,29 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     planPage_ = new PrintPlanPanel(session_);
     planPage_->hide();
-    // [PLAN-5, PLAN-8] Export a group (or all) into the print plan folder: the window's own job (not an MCP call).
-    connect(planPage_, &PrintPlanPanel::exportRequested, this, [this](QString root, QString group) {
+    // [PLAN-5, PLAN-8] Export a group into the print plan folder: the window's own job (not an MCP call). Every
+    // warning of the export stays among the Problems until that group is exported again (never dropped).
+    connect(planPage_, &PrintPlanPanel::exportRequested, this, [this](QString root, QString group, QString templateName, bool reset) {
         auto* w = new QFutureWatcher<script::ToolReply>(this);
-        connect(w, &QFutureWatcher<script::ToolReply>::finished, this, [this, w] {
+        connect(w, &QFutureWatcher<script::ToolReply>::finished, this, [this, w, group] {
             auto r = w->result();
             w->deleteLater();
             setBusy(false);
-            if (r.isError) QMessageBox::warning(this, "Export 3MF", q(r.text));
-            else QMessageBox::information(this, "Export 3MF", q(r.text));
+            std::vector<std::string> warnings;
+            for (const QString& line : q(r.text).split('\n'))
+                if (line.startsWith("warning: ")) warnings.push_back(line.mid(9).toStdString());
+            planPage_->setExportWarnings(group.toStdString(), warnings);
+            if (r.isError || !warnings.empty()) QMessageBox::warning(this, "Export", q(r.text));
+            else statusBar()->showMessage("Exported " + group, 5000);
+            planPage_->exportFinished(group.toStdString(), !r.isError, r.text);   // "Do you want to slice too?"
         });
         setBusy(true);
-        w->setFuture(session_->submitInternal("export_print_plan", QJsonObject{{"root", root}, {"group", group}}));
+        QJsonObject args{{"root", root}, {"group", group}, {"reset", reset}};
+        if (!templateName.isEmpty()) args["template"] = templateName;
+        w->setFuture(session_->submitInternal("export_print_plan", args));
+    });
+    connect(planPage_, &PrintPlanPanel::problemsChanged, this, [this] {
+        if (tabs_->currentWidget() == planPage_) refreshProblems();
     });
 
     // Menus and tool bar.
@@ -278,10 +289,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (Tab* t = currentTab()) bomPage_->preselect(t->component);   // [BOM-9] the current design's product
         showSpecial(bomPage_, "Bill of Materials");
     });
-    view->addAction("&Print Plan", this, [this] {
-        if (Tab* t = currentTab()) planPage_->preselect(t->component);
-        showSpecial(planPage_, "Print Plan");
-    });
+    view->addAction("&Print Plan", this, &MainWindow::showPrintPlan);
     view->addSeparator();
     view->addAction("Show &source...", QKeySequence("Ctrl+U"), this, &MainWindow::showSource);
     view->addSeparator();
@@ -1368,6 +1376,21 @@ void MainWindow::applyVisibility() {
 }
 
 void MainWindow::refreshProblems() {
+    // [PLAN-*] The Print Plan tab's problems: its plan, its files, its exports' warnings.
+    if (planPage_ && tabs_->currentWidget() == planPage_) {
+        problems_->clear();
+        for (auto& p : planPage_->problems()) {
+            auto* it = new QTreeWidgetItem({severityName(p.severity), q(p.text()), q([&] {
+                                                std::string m;
+                                                for (auto& x : p.members) m += (m.empty() ? "" : ", ") + x;
+                                                return m;
+                                            }())});
+            it->setToolTip(1, q(p.text()));
+            it->setForeground(0, p.severity == Severity::Error ? QColor("#B02020") : p.severity == Severity::Warning ? QColor("#A06000") : QColor("#404040"));
+            problems_->addTopLevelItem(it);
+        }
+        return;
+    }
     // [UI-R1] Validation and the DOF report run on a pool thread; both panes update together.
     Tab* t = currentTab();
     if (!t) {
@@ -1615,6 +1638,11 @@ void MainWindow::lookAtBlueprint(const std::string& name) {
 
 void MainWindow::showMonitor() { showSpecial(monitor_, "MCP Monitor"); }
 
+void MainWindow::showPrintPlan() {
+    if (Tab* t = currentTab()) planPage_->preselect(t->component);
+    showSpecial(planPage_, "Print Plan");
+}
+
 void MainWindow::showSpecial(QWidget* page, const QString& title) {
     if (tabs_->indexOf(page) < 0) tabs_->addTab(page, title);
     page->show();
@@ -1629,7 +1657,7 @@ void MainWindow::applyDockMode() {
     QWidget* page = tabs_->currentWidget();
     bool material = false;
     for (auto& [qn, panel] : materialTabs_) material |= page && panel == page;
-    const int mode = page && (page == bomPage_ || page == planPage_ || page == monitor_) ? 1 : material ? 2 : 0;
+    const int mode = page && page == planPage_ ? 3 : page && (page == bomPage_ || page == monitor_) ? 1 : material ? 2 : 0;
     if (mode == dockMode_) return;
     layouts_[size_t(dockMode_)] = saveState();
     const QSize keep = size();   // [UI-T3] a layout never resizes the window
@@ -1638,6 +1666,8 @@ void MainWindow::applyDockMode() {
         restoreState(layouts_[size_t(mode)]);
     } else if (mode == 1) {
         for (auto* d : findChildren<QDockWidget*>()) d->hide();
+    } else if (mode == 3) {   // [PLAN-*] the Print Plan: only the Problems dock (its plan's problems)
+        for (auto* d : findChildren<QDockWidget*>()) d->setVisible(d->objectName() == "problems");
     } else if (mode == 2) {
         if (!layouts_[0].isEmpty()) restoreState(layouts_[0]);   // as the design tabs, less outline and motion
         for (auto* d : findChildren<QDockWidget*>())

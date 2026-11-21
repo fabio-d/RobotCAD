@@ -2,7 +2,9 @@
 
 #include "io/Zip.h"
 
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QString>
@@ -133,6 +135,57 @@ std::string PrusaSlicer::probeVersion(const Command& command, std::string& why) 
     }
     why = command.text() + " ran, but it does not look like PrusaSlicer (no \"PrusaSlicer-<version>\" in its --help)";
     return {};
+}
+
+// [SLC-10] ASCII G-code, so that it can be read back (toolpaths, figures); the 3MF's own settings otherwise.
+std::vector<std::string> PrusaSlicer::sliceArguments(const std::string& project, const std::string& output) const {
+    return {"--export-gcode", "--no-binary-gcode", "--output", output, project};
+}
+
+OutputLine PrusaSlicer::parseOutputLine(const std::string& line, bool fromStderr) const {
+    OutputLine out;
+    const QString l = qs(line).trimmed();
+    static const QRegularExpression progress(QStringLiteral("^(\\d+) => (.*)$"));
+    if (!fromStderr) {
+        if (auto m = progress.match(l); m.hasMatch()) {
+            out.kind = OutputLine::Progress;
+            out.percent = m.captured(1).toInt();
+            out.text = m.captured(2).toStdString();
+            return out;
+        }
+        if (l.startsWith("Slicing result exported to ")) {
+            out.kind = OutputLine::Done;
+            out.text = line;
+            return out;
+        }
+    }
+    out.text = l.toStdString();
+    out.error = l.contains("error", Qt::CaseInsensitive) || l.contains("failed", Qt::CaseInsensitive) ||
+                l.contains("exception", Qt::CaseInsensitive);
+    return out;
+}
+
+std::optional<OutputSummary> PrusaSlicer::readSummary(const std::string& output) const {
+    QFile f(qs(output));
+    if (!f.open(QIODevice::ReadOnly)) return std::nullopt;
+    // The figures are comments near the end (before the settings block).
+    const qint64 tail = 400 * 1024;
+    if (f.size() > tail) f.seek(f.size() - tail);
+    OutputSummary s;
+    bool any = false;
+    for (const QByteArray& raw : f.readAll().split('\n')) {
+        const QString l = QString::fromUtf8(raw).trimmed();
+        auto value = [&](const char* key) -> std::optional<QString> {
+            const QString k = QString("; ") + key + " = ";
+            if (!l.startsWith(k)) return std::nullopt;
+            return l.mid(k.size()).trimmed();
+        };
+        if (auto v = value("filament used [g]")) s.grams = v->split(',').first().toDouble(), any = true;
+        else if (auto v2 = value("filament used [mm]")) s.millimetres = v2->split(',').first().toDouble(), any = true;
+        else if (auto v3 = value("estimated printing time (normal mode)")) s.time = v3->toStdString(), any = true;
+    }
+    if (!any) return std::nullopt;
+    return s;
 }
 
 } // namespace rc::slicer

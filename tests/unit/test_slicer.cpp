@@ -178,6 +178,35 @@ private slots:
         }
         QVERIFY(slicer::slicer(id)->probeVersion({}, why).empty());
     }
+
+    // [SLC-10, SLC-11] What PrusaSlicer prints while slicing (progress, the end, anything else kept as a message),
+    // and the figures at the end of its G-code.
+    void slicingOutput() {
+        const slicer::Slicer& sl = *slicer::slicer("prusa-slicer");
+        auto o = sl.parseOutputLine("45 => Making infill", false);
+        QCOMPARE(int(o.kind), int(slicer::OutputLine::Progress));
+        QCOMPARE(o.percent, 45);
+        QCOMPARE(o.text, std::string("Making infill"));
+        QCOMPARE(int(sl.parseOutputLine("Slicing result exported to /x/a.gcode", false).kind), int(slicer::OutputLine::Done));
+        o = sl.parseOutputLine("Detected print stability issues: Low bed adhesion", false);
+        QCOMPARE(int(o.kind), int(slicer::OutputLine::Message));
+        QVERIFY(!o.error);
+        o = sl.parseOutputLine("Error: object outside the print area", true);
+        QVERIFY(o.kind == slicer::OutputLine::Message && o.error);
+        QCOMPARE(int(sl.parseOutputLine("45 => from stderr", true).kind), int(slicer::OutputLine::Message));   // never dropped
+        const auto args = sl.sliceArguments("/p/a.3mf", "/p/a.gcode");
+        QVERIFY(std::find(args.begin(), args.end(), "--no-binary-gcode") != args.end() && args.back() == "/p/a.3mf");
+        QTemporaryDir d;
+        QFile f(d.filePath("a.gcode"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("G1 X1\n; filament used [mm] = 14101.94\n; filament used [g] = 42.06\n"
+                "; estimated printing time (normal mode) = 1h 13m 13s\n; prusaslicer_config = begin\n");
+        f.close();
+        auto sum = sl.readSummary(d.filePath("a.gcode").toStdString());
+        QVERIFY(sum && sum->grams && std::abs(*sum->grams - 42.06) < 1e-9 && sum->time == "1h 13m 13s");
+        QVERIFY2(QString::fromStdString(sum->text()).contains("14.10 m"), sum->text().c_str());
+        QVERIFY(!sl.readSummary(d.filePath("none.gcode").toStdString()));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestSlicer)

@@ -98,7 +98,17 @@ case [PLAN-8].
   ungrouped.
 - The **set_part_note tool** keeps a note on a part (where to buy it, how to print it).
 
-The user edits plans in View > Print Plan at any time. So **read the plan before changing it**. Like the BOM, plans
+The user edits plans in View > Print Plan at any time: a 3D view of the selected group's bed on top (as in its 3MF, or
+the layout an export would write), groups as icons on the left (drag a part onto one to move it), the group's files'
+states, Export (update) with Export (reset from template) in its menu, Slice, Open in PrusaSlicer and Show in G-code
+viewer, and its parts with their counts on the right (right-click: Copies..., Move to). So **read the plan before
+changing it**.
+
+**The files' states** (never saved) [PLAN-11]: per group, the 3MF is *not exported*, *out of date* (an export would
+change it: shapes, parts, copies, renamed parts) or *ready*; the G-code is *not exported*, *out of date* (older than its
+3MF, or the 3MF is not ready) or *ready*. `export_print_plan` with `check: true` gives the 3MF's. Slicing is done by the
+user in the window (PrusaSlicer's own G-code, its print time and filament shown); every message PrusaSlicer prints is
+kept among the window's problems. Like the BOM, plans
 are kept apart from the design's history (undo does not touch them) and reach disk only with **save**, together with
 the design.
 

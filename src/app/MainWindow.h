@@ -35,6 +35,7 @@ public:
 
 public slots:
     void openComponent(const QString& qn);
+    void showPrintPlan();   // View > Print Plan
     void openMaterial(const QString& qn);
     void openElement(const QString& qn, const QString& kind);   // "component" or "material"
     void addFavourite(const QString& qn, const QString& kind);
@@ -153,7 +154,7 @@ private:
     class PrintPlanPanel* planPage_ = nullptr;   // View > Print Plan
     // [UI-T2] One saved dock layout per mode: 0 design tabs, 1 special tabs (BOM, Print Plan, MCP Monitor: no
     // docks at first), 2 material tabs (no outline, no motion at first).
-    std::array<QByteArray, 3> layouts_;
+    std::array<QByteArray, 4> layouts_;   // per dock mode: design, full page, material, print plan
     int dockMode_ = 0;
     std::map<std::string, class MaterialPanel*> materialTabs_;   // open material tabs, by qualified name
     View3D::Mode mode_ = View3D::Mode::Select;

@@ -10,6 +10,9 @@
 #include <QLineEdit>
 #include <QStandardPaths>
 #include <QTreeWidget>
+#include <QToolButton>
+#include <QListWidget>
+#include <QMenu>
 #include "mcp/McpServer.h"
 #include "app/Scene.h"
 #include "script/Session.h"
@@ -591,27 +594,80 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         PrintPlanPanel panel(&ses);
         panel.refresh();
-        auto sections = [&] { return panel.findChildren<QFrame*>("group").size(); };
-        QCOMPARE(sections(), 0);
-        QVERIFY(panel.findChild<QFrame*>("ungrouped"));
+        auto* groups = panel.findChild<QListWidget*>("groups");
+        auto* parts = panel.findChild<QListWidget*>("parts");
+        QVERIFY(groups && parts);
+        QCOMPARE(groups->count(), 1);   // Ungrouped only
+        QVERIFY(groups->item(0)->text().startsWith("Ungrouped (4)"));
+        QCOMPARE(parts->count(), 1);    // its parts: the foot, x4
+        QCOMPARE(parts->item(0)->data(Qt::UserRole + 1).toInt(), 4);
+        bool ungroupedProblem = false;
+        for (auto& p : panel.problems()) ungroupedProblem |= p.code == "part_ungrouped";
+        QVERIFY(ungroupedProblem);
         QVERIFY(panel.apply({QVariantMap{{"op", "add_group"}, {"name", "Plate 1"}},
                              QVariantMap{{"op", "move"}, {"part", "p::Foot.body"}, {"to", "Plate 1"}, {"count", 3}}}));
         QApplication::processEvents();
-        QCOMPARE(sections(), 1);
-        auto d = ses.bomStore().get("Main");
-        QCOMPARE(d->plan.groups.at(0).entries.at(0).count, 3);
-        QVERIFY(ses.unsaved());
-        // The tile's spin box splits: 2 here, the rest back to Ungrouped.
-        auto* spin = panel.findChild<QSpinBox*>();
-        QVERIFY(spin);
-        spin->setValue(2);
-        emit spin->editingFinished();
-        QApplication::processEvents();
-        QCOMPARE(ses.bomStore().get("Main")->plan.groups.at(0).entries.at(0).count, 2);
-        panel.undo();
+        QCOMPARE(groups->count(), 2);
+        panel.selectGroup("Plate 1");
+        QCOMPARE(parts->count(), 1);
+        QCOMPARE(parts->item(0)->data(Qt::UserRole + 1).toInt(), 3);
         QCOMPARE(ses.bomStore().get("Main")->plan.groups.at(0).entries.at(0).count, 3);
-        panel.undo();
-        QCOMPARE(int(ses.bomStore().get("Main")->plan.groups.size()), 0);
+        QVERIFY(ses.unsaved());
+        // The export button: "Export" until the group has a file; reset from template in its menu.
+        auto* exp = panel.findChild<QToolButton*>("export");
+        QVERIFY(exp && exp->text() == "Export" && exp->menu() && !exp->menu()->actions().isEmpty());
+        // Back to Ungrouped (what a drop on it does), and an invalid group name is refused by the plan.
+        QVERIFY(panel.apply({QVariantMap{{"op", "assign"}, {"part", "p::Foot.body"}, {"group", "Plate 1"}, {"count", 1}}}));
+        QCOMPARE(ses.bomStore().get("Main")->plan.groups.at(0).entries.at(0).count, 1);
+        QVERIFY(groups->item(0)->text().startsWith("Ungrouped (3)"));
+        bom::RootData copy = *ses.bomStore().get("Main");
+        bool refused = false;
+        try {
+            bom::applyPlanOperations(copy, {QVariantMap{{"op", "add_group"}, {"name", "a/b"}}});
+        } catch (const Rejection&) {
+            refused = true;
+        }
+        QVERIFY(refused);
+    }
+
+    // [SLC-10] Slicing from the Print Plan tab: PrusaSlicer's own G-code, written under a temporary name and renamed;
+    // its figures read back. Skipped where PrusaSlicer is not installed.
+    void printPlanSlices() {
+        if (slicer::command("prusa-slicer").empty()) QSKIP("PrusaSlicer is not installed");
+        QTemporaryDir dir;
+        script::Session ses(Project::newProject(dir.path().toStdString()), {});
+        auto r = ses.call("edit", {{"script",
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Foot\", \"A foot. Origin at its centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Foot\", \"body\", \"material\", \"materials::PLA\", \"The foot\");\n"
+            "create_sketch(\"p::Foot\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Foot\", \"base\", rectangle(\"outline\", {width: 20, height: 20, centre: [0, 0]}));\n"
+            "add_feature(\"p::Foot\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 3, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "add_instance(\"Main\", \"foot\", \"p::Foot\", {doc: \"A foot\"});"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY(!ses.call("update_bom", {{"root", "Main"}}).isError);
+        QVERIFY(!ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Feet"}},
+            QJsonObject{{"op", "move"}, {"part", "p::Foot.body"}, {"to", "Feet"}}}}}).isError);
+        r = ses.call("export_print_plan", {{"root", "Main"}});
+        QVERIFY2(!r.isError, r.text.c_str());
+        PrintPlanPanel panel(&ses);
+        panel.refresh();
+        panel.selectGroup("Feet");
+        QTRY_VERIFY_WITH_TIMEOUT(!panel.checking(), 60000);
+        panel.slice("Feet");
+        QVERIFY(panel.slicing());
+        QTRY_VERIFY_WITH_TIMEOUT(!panel.slicing(), 120000);
+        const QString gcode = dir.filePath("print_plan/Main/Feet.gcode");
+        QVERIFY(QFileInfo::exists(gcode));
+        QVERIFY(!QFileInfo::exists(dir.filePath("print_plan/Main/Feet.slicing.gcode")));
+        QVERIFY(slicer::current().readSummary(gcode.toStdString()));
+        QTRY_VERIFY_WITH_TIMEOUT(!panel.checking(), 60000);
+        const bom::GroupStatus* st = nullptr;
+        for (auto& s2 : panel.statuses()) if (s2.group == "Feet") st = &s2;
+        QVERIFY(st && st->project == bom::FileState::Ready && st->output == bom::FileState::Ready);
     }
 
     void screenshots() {

@@ -46,6 +46,10 @@ int main(int argc, char** argv) {
     QCommandLineOption shotOpt("screenshot", "Save a picture of the main window to <file> shortly after start, then quit "
                                              "(for checking the UI without a screenshot tool).", "file");
     parser.addOption(shotOpt);
+    QCommandLineOption shotDelayOpt("screenshot-delay", "Milliseconds before --screenshot (default 2500).", "ms", "2500");
+    parser.addOption(shotDelayOpt);
+    QCommandLineOption planOpt("print-plan", "Show View > Print Plan at start.");
+    parser.addOption(planOpt);
     QCommandLineOption openOpt("open", "Open this Component in a view at start.", "component");
     parser.addOption(openOpt);
     QCommandLineOption xrayOpt("xray", "Start with X-ray on (View > X-ray).");
@@ -92,9 +96,10 @@ int main(int argc, char** argv) {
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
     if (parser.isSet(xrayOpt)) window.setXRay(true);
     if (parser.isSet(hlOpt)) window.highlightInView(parser.value(hlOpt).toStdString());
+    if (parser.isSet(planOpt)) window.showPrintPlan();
     if (parser.isSet(shotOpt)) {
         QString file = parser.value(shotOpt);
-        QTimer::singleShot(2500, &window, [&window, file] {
+        QTimer::singleShot(parser.value(shotDelayOpt).toInt(), &window, [&window, file] {
             window.grab().save(file);
             QApplication::quit();
         });

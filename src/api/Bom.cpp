@@ -14,7 +14,13 @@
 #include <Standard_Failure.hxx>
 #include <TopLoc_Location.hxx>
 
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -551,8 +557,8 @@ std::string toJson(const RootData& d, const std::string& root) {
                            {"supply", qs(p.supply)},  {"process", qs(p.process)},     {"material", qs(p.material)},
                            {"colour", qs(p.colour)},  {"quantity", p.quantity},       {"copies", strings(p.copies)},
                            {"cut_by", strings(p.cutBy)}, {"volume", p.volume},        {"area", p.area},
-                           {"moments", numbers3(p.moments)}, {"size", numbers3(p.size)}, {"doc", qs(p.doc)},
-                           {"thumbnail", qs(p.thumbnail)}};
+                           {"moments", numbers3(p.moments)}, {"size", numbers3(p.size)}, {"doc", qs(p.doc)}};
+            if (!p.thumbnail.empty()) cacheThumbnail(thumbnailKey(p, sn.componentKeys), p.thumbnail);   // [PLAN-10]
             parts.push_back(po);
         }
         so["parts"] = parts;
@@ -625,7 +631,7 @@ std::optional<RootData> fromJson(const std::string& text, std::string* error) {
             p.moments = numbers3(po.value("moments"));
             p.size = numbers3(po.value("size"));
             p.doc = ss(po.value("doc"));
-            p.thumbnail = ss(po.value("thumbnail"));
+            p.thumbnail = cachedThumbnail(thumbnailKey(p, sn.componentKeys));   // [PLAN-10] not in the file
             sn.parts.push_back(std::move(p));
         }
         for (auto v : so.value("problems").toArray()) {
@@ -757,7 +763,7 @@ std::vector<Problem> planProblems(const RootData& d, const std::string& root) {
         if (a.assigned < a.needed)
             add(Severity::Warning, "part_ungrouped",
                 q(a.part) + ": " + std::to_string(a.needed - a.assigned) + " of " + std::to_string(a.needed) + " not in a print group",
-                "assign them to a group (edit_print_plan, or drag the tile in View > Print Plan)", {a.part});
+                "assign them to a group (edit_print_plan, or in View > Print Plan drag them from Ungrouped onto a group)", {a.part});
         else if (a.assigned > a.needed)
             add(Severity::Info, "part_spares",
                 q(a.part) + ": " + std::to_string(a.assigned) + " assigned for " + std::to_string(a.needed) + " needed (" +
@@ -951,6 +957,69 @@ QVariantMap planToVariant(const RootData* d, const std::string& root, bool stale
     m["ungrouped"] = ungrouped;
     m["problems"] = problems;
     return m;
+}
+
+std::string thumbnailKey(const Part& p, const std::map<std::string, std::string>& componentKeys) {
+    auto ck = componentKeys.find(p.component);
+    std::ostringstream o;
+    o.precision(9);
+    o << (ck != componentKeys.end() ? ck->second : std::string()) << '|' << p.id << '|' << p.variant << '|' << p.volume << '|'
+      << p.area << '|' << p.moments[0] << ',' << p.moments[1] << ',' << p.moments[2];
+    for (auto& c : p.cutBy) o << '|' << c;
+    return QCryptographicHash::hash(QByteArray::fromStdString(o.str()), QCryptographicHash::Sha1).toHex().toStdString();
+}
+
+namespace {
+QString thumbnailFile(const std::string& key) {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/RobotCAD/thumbnails/" +
+           QString::fromStdString(key) + ".png";
+}
+std::mutex& thumbnailMutex() {
+    static std::mutex m;
+    return m;
+}
+std::map<std::string, std::string>& thumbnailMemory() {
+    static std::map<std::string, std::string> m;
+    return m;
+}
+} // namespace
+
+std::string cachedThumbnail(const std::string& key) {
+    std::lock_guard<std::mutex> lock(thumbnailMutex());
+    auto& mem = thumbnailMemory();
+    if (auto it = mem.find(key); it != mem.end()) return it->second;
+    QFile f(thumbnailFile(key));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    std::string b64 = f.readAll().toBase64().toStdString();
+    mem[key] = b64;
+    return b64;
+}
+
+void cacheThumbnail(const std::string& key, const std::string& base64Png) {
+    std::lock_guard<std::mutex> lock(thumbnailMutex());
+    auto& mem = thumbnailMemory();
+    if (auto it = mem.find(key); it != mem.end() && it->second == base64Png) return;
+    mem[key] = base64Png;
+    const QString file = thumbnailFile(key);
+    if (QFileInfo::exists(file)) return;
+    QDir().mkpath(QFileInfo(file).absolutePath());
+    QSaveFile f(file);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QByteArray::fromBase64(QByteArray::fromStdString(base64Png)));
+        f.commit();
+    }
+}
+
+void Store::setThumbnails(const std::string& root, const std::map<std::string, std::string>& byPart) {
+    std::lock_guard<std::mutex> lock(m_);
+    auto it = roots_.find(root);
+    if (it == roots_.end() || !it->second.snapshot) return;
+    for (auto& p : it->second.snapshot->parts)
+        if (auto t = byPart.find(p.id); t != byPart.end() && p.thumbnail.empty()) {
+            p.thumbnail = t->second;
+            cacheThumbnail(thumbnailKey(p, it->second.snapshot->componentKeys), t->second);
+        }
+    ++version_;
 }
 
 std::optional<RootData> Store::get(const std::string& root) const {

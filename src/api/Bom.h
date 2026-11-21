@@ -34,8 +34,14 @@ struct Part {
     std::array<double, 3> moments{};   // principal moments of inertia (unit density), sorted
     std::array<double, 3> size{};      // box in the Component's own frame, mm
     std::string doc;                   // the Component's doc
-    std::string thumbnail;             // PNG, base64 ("" when none could be drawn)
+    std::string thumbnail;             // PNG, base64 ("" when none could be drawn); not saved: the thumbnail cache
 };
+
+// [PLAN-10] Thumbnails are not saved with the plan: they are cached on disk (~/.cache/RobotCAD/thumbnails), keyed by
+// the part's geometry (its Component's definition key, id, variant and size figures), and drawn again when missing.
+std::string thumbnailKey(const Part& p, const std::map<std::string, std::string>& componentKeys);
+std::string cachedThumbnail(const std::string& key);   // base64 PNG, "" when not cached
+void cacheThumbnail(const std::string& key, const std::string& base64Png);
 
 struct Snapshot {
     std::string root;
@@ -137,6 +143,8 @@ public:
     void setSnapshot(const std::string& root, Snapshot s);
     void setNote(const std::string& root, const std::string& part, const std::string& text);
     void setPlan(const std::string& root, Plan plan);
+    // [PLAN-10] Thumbnails drawn later (by part id, base64 PNG): not a change of the data (nothing to save).
+    void setThumbnails(const std::string& root, const std::map<std::string, std::string>& byPart);
     void set(const std::string& root, RootData data);   // at load
     // Changes a product's data under the lock (all or none: `f` may throw, then nothing changes).
     void update(const std::string& root, const std::function<void(RootData&)>& f);

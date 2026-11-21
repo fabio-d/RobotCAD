@@ -681,6 +681,101 @@ ProjectResult PrusaSlicer::newProject(const ProjectRequest& r) const {
     return res;
 }
 
+std::optional<ProjectContents> PrusaSlicer::readProject(const std::string& file, std::string& why) const {
+    std::string modelText, configText;
+    if (!io::readZipEntry(file, "3D/3dmodel.model", modelText)) {
+        why = "it has no 3D/3dmodel.model";
+        return std::nullopt;
+    }
+    io::readZipEntry(file, "Metadata/Slic3r_PE_model.config", configText);
+    ProjectContents out;
+    io::readZipEntry(file, "Metadata/thumbnail.png", out.thumbnail);
+    std::string tw;
+    if (auto info = templateInfo(file, tw)) out.bed = info->bed;
+    // PrusaSlicer's object file: names and which triangle ranges are printed (ModelPart) volumes.
+    struct Vol {
+        int first, last;
+        std::string type;
+    };
+    std::map<std::string, std::pair<std::string, std::vector<Vol>>> config;   // object id -> name, volumes
+    {
+        QXmlStreamReader x(QByteArray::fromStdString(configText));
+        std::string cur;
+        while (!x.atEnd()) {
+            x.readNext();
+            if (!x.isStartElement()) continue;
+            const auto a = x.attributes();
+            if (x.name() == u"object") cur = a.value("id").toString().toStdString();
+            else if (x.name() == u"volume" && !cur.empty()) config[cur].second.push_back({a.value("firstid").toInt(), a.value("lastid").toInt(), {}});
+            else if (x.name() == u"metadata" && !cur.empty()) {
+                const std::string key = a.value("key").toString().toStdString(), value = a.value("value").toString().toStdString();
+                if (a.value("type") == u"object" && key == "name") config[cur].first = value;
+                if (a.value("type") == u"volume" && key == "volume_type" && !config[cur].second.empty()) config[cur].second.back().type = value;
+            }
+        }
+    }
+    std::map<std::string, size_t> index;   // object id -> objects index
+    QXmlStreamReader x(QByteArray::fromStdString(modelText));
+    ProjectObject* cur = nullptr;
+    std::vector<std::array<unsigned, 3>> tris;
+    std::string curId;
+    bool inBuild = false;
+    auto finish = [&] {
+        if (!cur) return;
+        auto c = config.find(curId);
+        if (c != config.end() && !c->second.first.empty()) cur->name = c->second.first;
+        for (size_t t = 0; t < tris.size(); ++t) {
+            bool printed = true;
+            if (c != config.end() && !c->second.second.empty()) {
+                printed = false;
+                for (auto& v : c->second.second)
+                    if (int(t) >= v.first && int(t) <= v.last) printed = v.type.empty() || v.type == "ModelPart";
+            }
+            if (printed) cur->triangles.push_back(tris[t]);
+        }
+        tris.clear();
+        cur = nullptr;
+    };
+    while (!x.atEnd()) {
+        x.readNext();
+        if (x.isStartElement()) {
+            const auto a = x.attributes();
+            if (x.name() == u"object") {
+                curId = a.value("id").toString().toStdString();
+                index[curId] = out.objects.size();
+                out.objects.push_back({a.value("name").toString().toStdString(), {}, {}});
+                cur = &out.objects.back();
+            } else if (x.name() == u"vertex" && cur) {
+                cur->vertices.push_back({a.value("x").toFloat(), a.value("y").toFloat(), a.value("z").toFloat()});
+            } else if (x.name() == u"triangle" && cur) {
+                tris.push_back({a.value("v1").toUInt(), a.value("v2").toUInt(), a.value("v3").toUInt()});
+            } else if (x.name() == u"build") {
+                inBuild = true;
+            } else if (x.name() == u"item" && inBuild) {
+                auto it = index.find(a.value("objectid").toString().toStdString());
+                if (it == index.end()) continue;
+                ProjectItem item;
+                item.object = it->second;
+                const QStringList f = a.value("transform").toString().split(' ', Qt::SkipEmptyParts);
+                if (f.size() == 12)
+                    for (int i = 0; i < 12; ++i) item.transform[size_t(i)] = f[i].toDouble();
+                out.items.push_back(item);
+            }
+        } else if (x.isEndElement() && x.name() == u"object") {
+            finish();
+        }
+    }
+    if (x.hasError()) {
+        why = "its 3D/3dmodel.model is not valid XML (" + x.errorString().toStdString() + ")";
+        return std::nullopt;
+    }
+    for (auto& o : out.objects)   // drop indices beyond the vertices (a broken file must not crash the view)
+        o.triangles.erase(std::remove_if(o.triangles.begin(), o.triangles.end(), [&](auto& t) {
+                              return t[0] >= o.vertices.size() || t[1] >= o.vertices.size() || t[2] >= o.vertices.size();
+                          }), o.triangles.end());
+    return out;
+}
+
 bool PrusaSlicer::projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
                                  std::string& why) const {
     auto esc = [](const std::string& v) { return QString::fromStdString(v).toHtmlEscaped(); };

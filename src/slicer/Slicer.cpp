@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <cstdio>
 #include <cctype>
 #include <mutex>
 
@@ -80,6 +81,20 @@ const Slicer* slicer(const std::string& id) {
     for (auto* s : slicers())
         if (s->id() == id) return s;
     return nullptr;
+}
+
+std::string OutputSummary::text() const {
+    std::string out = time;
+    char buf[64];
+    if (grams) {
+        std::snprintf(buf, sizeof buf, "%.2f g", *grams);
+        out += (out.empty() ? "" : " \u00b7 ") + std::string(buf);
+    }
+    if (millimetres) {
+        std::snprintf(buf, sizeof buf, "%.2f m", *millimetres / 1000);
+        out += (out.empty() ? "" : " \u00b7 ") + std::string(buf) + " of filament";
+    }
+    return out;
 }
 
 const Slicer& current() { return *slicers().front(); }

@@ -41,6 +41,7 @@ struct ExportOptions {
     std::string templateName;   // a file written anew takes its settings from this template; "" = the default
     bool reset = false;         // write existing files anew from the template (the old one goes to the trash)
     bool dryRun = false;        // write nothing; each group's result says whether it would change (out of date)
+    std::string directory;      // [PLAN-11] previews only: write into this folder instead (files there are written anew)
 };
 // Exports one group (or every group) of a product's print plan into its print plan folder, through the current
 // slicer. Refused when there is no snapshot, it is out of date, or the group is unknown. A group without a file

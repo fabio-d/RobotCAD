@@ -335,7 +335,7 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
         return &meshes.emplace(p.id, std::move(m)).first->second;
     };
 
-    const QString dir = QString::fromStdString(printPlanDirectory(project, root));
+    const QString dir = QString::fromStdString(opt.directory.empty() ? printPlanDirectory(project, root) : opt.directory);
     if (!opt.dryRun && !QDir().mkpath(dir)) {
         r.text = "Could not make the directory " + q(dir.toStdString()) + ".";
         return r;
@@ -347,7 +347,8 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
     for (const PlanGroup* g : groups) {
         GroupExport ge;
         ge.group = g->name;
-        ge.file = groupFile(project, root, g->name, sl.projectExtension());
+        ge.file = opt.directory.empty() ? groupFile(project, root, g->name, sl.projectExtension())
+                                        : QDir(dir).filePath(QString::fromStdString(g->name + "." + sl.projectExtension())).toStdString();
         slicer::ProjectRequest req;
         req.file = ge.file;
         req.title = root + " - " + g->name;

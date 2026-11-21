@@ -67,6 +67,38 @@ struct ProjectResult {
     std::vector<std::string> warnings;
 };
 
+// [SLC-9] What a group's project file holds, read back for the bed preview: its objects (the printed volumes only,
+// in object coordinates) and their copies on the bed.
+struct ProjectObject {
+    std::string name;                    // our part id, or the user's own object's name
+    std::vector<std::array<float, 3>> vertices;
+    std::vector<std::array<unsigned, 3>> triangles;
+};
+struct ProjectItem {
+    size_t object = 0;
+    std::array<double, 12> transform{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};   // 3MF order: m00 m01 m02 m10 ... m32
+};
+struct ProjectContents {
+    std::vector<ProjectObject> objects;
+    std::vector<ProjectItem> items;
+    std::string thumbnail;               // PNG bytes ("" = none)
+    std::optional<std::array<double, 3>> bed;   // from the file's settings
+};
+
+// [SLC-10] One line the slicer printed while slicing.
+struct OutputLine {
+    enum Kind { Progress, Done, Message } kind = Message;
+    int percent = -1;         // Progress
+    std::string text;         // Progress: the step; Message: the line as printed
+    bool error = false;       // Message: an error (else a warning or a note): every message is shown, none dropped
+};
+// [SLC-11] The figures of a sliced file.
+struct OutputSummary {
+    std::optional<double> grams, millimetres;   // filament used
+    std::string time;                           // estimated print time as the slicer says it ("1h 13m 13s")
+    std::string text() const;                   // "1h 13m 13s · 42.06 g · 14.10 m of filament"
+};
+
 class Slicer {
 public:
     virtual ~Slicer() = default;
@@ -95,6 +127,17 @@ public:
     // [SLC-8] After a group's project file was renamed (from "<old>.<ext>" to `file`): the names it keeps of itself
     // follow (PrusaSlicer: the model's title and description, each volume's source file). The output's name is not
     // in it. False with `why` when it could not be patched (the file still works).
+    // [SLC-10] Slicing: the arguments (after the command's own) that slice `project` into `output`, and how to read
+    // what the slicer prints meanwhile (stdout and stderr, line by line).
+    virtual std::vector<std::string> sliceArguments(const std::string& project, const std::string& output) const = 0;
+    virtual OutputLine parseOutputLine(const std::string& line, bool fromStderr) const = 0;
+    // [SLC-11] Print time and filament from a sliced file; nullopt when it does not say.
+    virtual std::optional<OutputSummary> readSummary(const std::string& output) const = 0;
+    // [SLC-12] The arguments that open a project in the slicer's window, and a sliced file in its viewer.
+    virtual std::vector<std::string> openArguments(const std::string& project) const = 0;
+    virtual std::vector<std::string> viewerArguments(const std::string& output) const = 0;
+    // [SLC-9] The project file read back; nullopt with `why` when it cannot be read.
+    virtual std::optional<ProjectContents> readProject(const std::string& file, std::string& why) const = 0;
     virtual bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
                                 std::string& why) const = 0;
 };

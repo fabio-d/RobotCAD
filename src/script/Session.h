@@ -87,6 +87,8 @@ public:
     // [PLAN-2, PLAN-8] Applies print plan operations (all or none; throws Rejection) and makes the groups' files
     // follow: renamed with their group, to the trash when it is deleted. Returns what was done. Any thread.
     std::string editPrintPlan(const std::string& root, const QVariantList& operations);
+    // [PLAN-10] Thumbnails drawn later: not a change of the plan (nothing to save).
+    void setThumbnails(const std::string& root, const std::map<std::string, std::string>& byPart) { bomStore_.setThumbnails(root, byPart); }
     // [PLAN-6] Unsaved: the revision differs from the saved one, or a plan (BOM snapshot, note, print plan)
     // changed since the last save.
     bool unsaved() const { return !revisions_.isSaved() || bomStore_.dirty(); }

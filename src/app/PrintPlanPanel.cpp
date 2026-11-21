@@ -1,137 +1,158 @@
 #include "app/PrintPlanPanel.h"
 
+#include "api/PrintExport.h"
+#include "app/View3D.h"
+#include "io/Zip.h"
+#include "slicer/Slicer.h"
+
 #include <QApplication>
-#include <QCheckBox>
+#include <QDateTime>
+#include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
-#include <QFrame>
-#include <QFutureWatcher>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QInputDialog>
-#include <QLayout>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
-#include <QMouseEvent>
-#include <QPixmap>
-#include <QScrollArea>
-#include <QShortcut>
-#include <QSpinBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QProcess>
 #include <QSplitter>
+#include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 
-#include <functional>
+#include <cmath>
 #include <map>
+#include <set>
 
 namespace rc::app {
 
 namespace {
 
 QString q(const std::string& s) { return QString::fromStdString(s); }
-const char* kMime = "application/x-robotcad-plan-tile";
+const char* kMime = "application/x-robotcad-plan-part";
+constexpr int kGroupRole = Qt::UserRole;        // group name ("" = Ungrouped)
+constexpr int kUngroupedRole = Qt::UserRole + 1;
+constexpr int kPartRole = Qt::UserRole;
+constexpr int kCountRole = Qt::UserRole + 1;
+const QSize kIcon(96, 96);
 
-// Lays its items out left to right, wrapping (Qt's flow layout example, trimmed).
-class FlowLayout : public QLayout {
+// The parts list: drags a part (its id and the group it is in).
+class PartList : public QListWidget {
 public:
-    explicit FlowLayout(QWidget* parent) : QLayout(parent) { setSpacing(8); }
-    ~FlowLayout() override {
-        while (auto* i = takeAt(0)) delete i;
-    }
-    void addItem(QLayoutItem* item) override { items_.push_back(item); }
-    int count() const override { return int(items_.size()); }
-    QLayoutItem* itemAt(int i) const override { return i >= 0 && i < count() ? items_[size_t(i)] : nullptr; }
-    QLayoutItem* takeAt(int i) override {
-        if (i < 0 || i >= count()) return nullptr;
-        auto* it = items_[size_t(i)];
-        items_.erase(items_.begin() + i);
-        return it;
-    }
-    Qt::Orientations expandingDirections() const override { return {}; }
-    bool hasHeightForWidth() const override { return true; }
-    int heightForWidth(int w) const override { return place(QRect(0, 0, w, 0), true); }
-    void setGeometry(const QRect& r) override {
-        QLayout::setGeometry(r);
-        place(r, false);
-    }
-    QSize sizeHint() const override { return minimumSize(); }
-    QSize minimumSize() const override {
-        QSize s;
-        for (auto* i : items_) s = s.expandedTo(i->minimumSize());
-        const QMargins m = contentsMargins();
-        return s + QSize(m.left() + m.right(), m.top() + m.bottom());
-    }
-
-private:
-    int place(const QRect& r, bool test) const {
-        const QMargins m = contentsMargins();
-        const QRect a = r.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
-        int x = a.x(), y = a.y(), line = 0;
-        for (auto* i : items_) {
-            const QSize h = i->sizeHint();
-            if (x + h.width() > a.right() && line > 0) {
-                x = a.x();
-                y += line + spacing();
-                line = 0;
-            }
-            if (!test) i->setGeometry(QRect(QPoint(x, y), h));
-            x += h.width() + spacing();
-            line = std::max(line, h.height());
-        }
-        return y + line - r.y() + m.bottom();
-    }
-    std::vector<QLayoutItem*> items_;
-};
-
-// A part tile: drags itself (part id and the group it comes from).
-class Tile : public QFrame {
-public:
-    std::string part, group;   // group "" = Ungrouped
-    std::function<void()> clicked;
-    using QFrame::QFrame;
+    std::string group;   // the group shown ("" = Ungrouped)
+    using QListWidget::QListWidget;
 
 protected:
-    void mousePressEvent(QMouseEvent* e) override {
-        if (e->button() == Qt::LeftButton) press_ = e->position().toPoint();
-        if (clicked) clicked();
-        QFrame::mousePressEvent(e);
+    QStringList mimeTypes() const override { return {kMime}; }
+    QMimeData* mimeData(const QList<QListWidgetItem*>& items) const override {
+        if (items.isEmpty()) return nullptr;
+        auto* m = new QMimeData;
+        m->setData(kMime, (items.front()->data(kPartRole).toString() + "\n" + q(group)).toUtf8());
+        return m;
     }
-    void mouseMoveEvent(QMouseEvent* e) override {
-        if (!(e->buttons() & Qt::LeftButton) || (e->position().toPoint() - press_).manhattanLength() < QApplication::startDragDistance())
-            return;
-        auto* drag = new QDrag(this);
-        auto* mime = new QMimeData;
-        mime->setData(kMime, QByteArray::fromStdString(part + "\n" + group));
-        drag->setMimeData(mime);
-        drag->setPixmap(grab().scaledToWidth(110, Qt::SmoothTransformation));
-        drag->exec(Qt::MoveAction);
-    }
-
-private:
-    QPoint press_;
 };
 
-// A section takes dropped tiles.
-class Section : public QFrame {
+// The groups list: takes a dropped part onto a group (or Ungrouped).
+class GroupList : public QListWidget {
 public:
-    std::string group;   // "" = Ungrouped
-    std::function<void(const std::string& part, const std::string& from)> dropped;
-    explicit Section(QWidget* parent = nullptr) : QFrame(parent) { setAcceptDrops(true); }
+    std::function<void(const std::string& part, const std::string& from, const std::string& to)> dropped;
+    using QListWidget::QListWidget;
 
 protected:
     void dragEnterEvent(QDragEnterEvent* e) override {
         if (e->mimeData()->hasFormat(kMime)) e->acceptProposedAction();
     }
+    void dragMoveEvent(QDragMoveEvent* e) override {
+        QListWidgetItem* it = itemAt(e->position().toPoint());
+        if (e->mimeData()->hasFormat(kMime) && it) {
+            const QStringList d = QString::fromUtf8(e->mimeData()->data(kMime)).split('\n');
+            if (d.size() == 2 && d[1] != it->data(kGroupRole).toString()) {
+                e->acceptProposedAction();
+                return;
+            }
+        }
+        e->ignore();
+    }
     void dropEvent(QDropEvent* e) override {
-        const QStringList v = QString::fromUtf8(e->mimeData()->data(kMime)).split('\n');
-        if (v.size() == 2 && dropped) dropped(v[0].toStdString(), v[1].toStdString());
+        QListWidgetItem* it = itemAt(e->position().toPoint());
+        const QStringList d = QString::fromUtf8(e->mimeData()->data(kMime)).split('\n');
+        if (!it || d.size() != 2) return;
         e->acceptProposedAction();
+        const std::string part = d[0].toStdString(), from = d[1].toStdString(), to = it->data(kGroupRole).toString().toStdString();
+        if (dropped && from != to) QMetaObject::invokeMethod(this, [=, this] { dropped(part, from, to); }, Qt::QueuedConnection);
     }
 };
+
+QColor stateColour(bom::FileState s) {
+    switch (s) {
+    case bom::FileState::Ready: return QColor("#2E9E44");
+    case bom::FileState::OutOfDate: return QColor("#D08A00");
+    case bom::FileState::NotExported: return QColor("#9A9A9A");
+    case bom::FileState::Checking: return QColor("#3C7DD9");
+    case bom::FileState::Unknown: return QColor("#C03030");
+    }
+    return Qt::gray;
+}
+
+// A flat-shaded body of a project object under a build item's transform, with its sharp edges.
+SceneBody itemBody(const slicer::ProjectObject& o, const std::array<double, 12>& t, const std::string& id, const QColor& colour) {
+    SceneBody b;
+    b.id = id;
+    b.label = o.name;
+    b.colour = colour;
+    auto world = [&](const std::array<float, 3>& v) {
+        return QVector3D(float(v[0] * t[0] + v[1] * t[3] + v[2] * t[6] + t[9]), float(v[0] * t[1] + v[1] * t[4] + v[2] * t[7] + t[10]),
+                         float(v[0] * t[2] + v[1] * t[5] + v[2] * t[8] + t[11]));
+    };
+    std::vector<QVector3D> w(o.vertices.size());
+    for (size_t i = 0; i < w.size(); ++i) w[i] = world(o.vertices[i]);
+    std::vector<QVector3D> normals(o.triangles.size());
+    for (size_t i = 0; i < o.triangles.size(); ++i) {
+        const auto& tr = o.triangles[i];
+        normals[i] = QVector3D::normal(w[tr[0]], w[tr[1]], w[tr[2]]);
+        for (int k = 0; k < 3; ++k) {
+            const QVector3D& p = w[tr[size_t(k)]];
+            b.mesh.positions.insert(b.mesh.positions.end(), {p.x(), p.y(), p.z()});
+            b.mesh.normals.insert(b.mesh.normals.end(), {normals[i].x(), normals[i].y(), normals[i].z()});
+            b.mesh.indices.push_back(unsigned(i * 3 + size_t(k)));
+        }
+    }
+    // Sharp edges (more than 30 degrees) and open ones.
+    std::map<std::pair<unsigned, unsigned>, std::vector<size_t>> edges;
+    for (size_t i = 0; i < o.triangles.size(); ++i)
+        for (int k = 0; k < 3; ++k) {
+            unsigned a = o.triangles[i][size_t(k)], c = o.triangles[i][size_t((k + 1) % 3)];
+            edges[{std::min(a, c), std::max(a, c)}].push_back(i);
+        }
+    for (auto& [e, ts] : edges)
+        if (ts.size() != 2 || QVector3D::dotProduct(normals[ts[0]], normals[ts[1]]) < 0.866f)
+            b.mesh.edges.push_back({w[e.first].x(), w[e.first].y(), w[e.first].z(), w[e.second].x(), w[e.second].y(), w[e.second].z()});
+    return b;
+}
+
+// The bed: a thin plate with a 50 mm grid.
+SceneBody bedBody(const std::array<double, 3>& bed) {
+    SceneBody b;
+    b.id = "bed";
+    b.label = "bed " + std::to_string(int(bed[0])) + " x " + std::to_string(int(bed[1])) + " mm";
+    b.colour = QColor("#D8D8D8");
+    const float W = float(bed[0]), D = float(bed[1]), z = -0.2f;
+    b.mesh.positions = {0, 0, z, W, 0, z, W, D, z, 0, D, z};
+    b.mesh.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    b.mesh.indices = {0, 1, 2, 0, 2, 3};
+    b.mesh.edges.push_back({0, 0, 0, W, 0, 0, W, D, 0, 0, D, 0, 0, 0, 0});
+    for (float x = 50; x < W; x += 50) b.mesh.edges.push_back({x, 0, 0, x, D, 0});
+    for (float y = 50; y < D; y += 50) b.mesh.edges.push_back({0, y, 0, W, y, 0});
+    return b;
+}
 
 } // namespace
 
@@ -140,18 +161,9 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     auto* top = new QHBoxLayout;
     top->addWidget(new QLabel("Product:"));
     roots_ = new QComboBox;
-    roots_->setMinimumContentsLength(20);
+    roots_->setMinimumWidth(200);
     top->addWidget(roots_);
-    auto* add = new QPushButton("New group");
-    add->setToolTip("A print group: one 3MF, printed with the same settings");
-    top->addWidget(add);
-    auto* undo = new QPushButton("Undo");
-    undo->setToolTip("Undo the last change to this print plan (Ctrl+Z in this tab)");
-    top->addWidget(undo);
     top->addStretch();
-    exportAll_ = new QPushButton("Export all (3MF)");
-    exportAll_->setToolTip("One 3MF per group");
-    top->addWidget(exportAll_);
     l->addLayout(top);
 
     auto* frame = new QFrame;
@@ -165,47 +177,180 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     banner_ = frame;
     l->addWidget(banner_);
 
-    auto* split = new QSplitter(Qt::Horizontal);
-    auto* scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    sections_ = new QWidget;
-    sectionsLayout_ = new QVBoxLayout(sections_);
-    scroll->setWidget(sections_);
-    split->addWidget(scroll);
-    detail_ = new QLabel;
-    detail_->setTextFormat(Qt::RichText);
-    detail_->setWordWrap(true);
-    detail_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    detail_->setMinimumWidth(220);
-    split->addWidget(detail_);
-    split->setStretchFactor(0, 4);
-    split->setStretchFactor(1, 1);
+    // Top: the selected group's bed. Bottom: groups | details.
     auto* vsplit = new QSplitter(Qt::Vertical);
-    vsplit->addWidget(split);
-    problems_ = new QTreeWidget;
-    problems_->setHeaderLabels({"Severity", "Problem"});
-    problems_->setColumnWidth(0, 80);
-    problems_->setRootIsDecorated(false);
-    vsplit->addWidget(problems_);
-    vsplit->setStretchFactor(0, 5);
-    vsplit->setStretchFactor(1, 1);
+    vsplit->setObjectName("printPlanSplit");
+    auto* bedBox = new QWidget;
+    auto* bv = new QVBoxLayout(bedBox);
+    bv->setContentsMargins(0, 0, 0, 0);
+    bed_ = new View3D;
+    bed_->setObjectName("bed");
+    bv->addWidget(bed_, 1);
+    auto* noteRow = new QHBoxLayout;
+    bedNote_ = new QLabel;
+    bedNote_->setObjectName("bedNote");
+    bedNote_->setStyleSheet("color: #555");
+    noteRow->addWidget(bedNote_, 1);
+    viewer_ = new QPushButton("Show in G-code viewer");
+    viewer_->setObjectName("viewer");
+    viewer_->setToolTip("Open the group's G-code in the slicer's own viewer, to check it");
+    noteRow->addWidget(viewer_);
+    bv->addLayout(noteRow);
+    vsplit->addWidget(bedBox);
+
+    auto* hsplit = new QSplitter(Qt::Horizontal);
+    auto* gl = new GroupList;
+    groups_ = gl;
+    groups_->setObjectName("groups");
+    groups_->setViewMode(QListView::IconMode);
+    groups_->setIconSize(kIcon);
+    groups_->setGridSize(QSize(kIcon.width() + 40, kIcon.height() + 44));
+    groups_->setResizeMode(QListView::Adjust);
+    groups_->setMovement(QListView::Static);
+    groups_->setWordWrap(true);
+    groups_->setAcceptDrops(true);
+    groups_->viewport()->setAcceptDrops(true);
+    groups_->setDragDropMode(QAbstractItemView::DropOnly);
+    groups_->setContextMenuPolicy(Qt::CustomContextMenu);
+    gl->dropped = [this](const std::string& part, const std::string& from, const std::string& to) {
+        if (!data_) return;
+        int count = 0;
+        if (from.empty()) {
+            for (auto& a : bom::assignments(*data_))
+                if (a.part == part) count = a.needed - a.assigned;
+        } else {
+            for (auto& g : data_->plan.groups)
+                if (g.name == from)
+                    for (auto& e : g.entries)
+                        if (e.part == part) count = e.count;
+        }
+        movePart(part, from, to, count);
+    };
+    hsplit->addWidget(groups_);
+
+    auto* details = new QWidget;
+    auto* dl = new QVBoxLayout(details);
+    dl->setContentsMargins(4, 0, 0, 0);
+    title_ = new QLabel;
+    title_->setObjectName("groupTitle");
+    title_->setTextFormat(Qt::RichText);
+    title_->setWordWrap(true);
+    dl->addWidget(title_);
+    auto* row = new QHBoxLayout;
+    state_ = new QLabel;
+    state_->setObjectName("groupState");
+    state_->setTextFormat(Qt::RichText);
+    row->addWidget(state_, 1);
+    export_ = new QToolButton;
+    export_->setObjectName("export");
+    export_->setText("Export");
+    export_->setPopupMode(QToolButton::MenuButtonPopup);
+    export_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    auto* exportMenu = new QMenu(export_);
+    QAction* resetAct = exportMenu->addAction("Export (reset from template)...");
+    resetAct->setObjectName("exportReset");
+    export_->setMenu(exportMenu);
+    row->addWidget(export_);
+    slice_ = new QPushButton("Slice");
+    slice_->setObjectName("slice");
+    row->addWidget(slice_);
+    open_ = new QPushButton("Open in slicer");
+    open_->setObjectName("openInSlicer");
+    row->addWidget(open_);
+    done_ = new QCheckBox("Done");
+    done_->setObjectName("done");
+    done_->setToolTip("Printed: a mark for you, nothing else changes");
+    row->addWidget(done_);
+    dl->addLayout(row);
+    auto* pl = new PartList;
+    parts_ = pl;
+    parts_->setObjectName("parts");
+    parts_->setViewMode(QListView::IconMode);
+    parts_->setIconSize(kIcon);
+    parts_->setGridSize(QSize(kIcon.width() + 40, kIcon.height() + 44));
+    parts_->setResizeMode(QListView::Adjust);
+    parts_->setMovement(QListView::Static);
+    parts_->setWordWrap(true);
+    parts_->setDragEnabled(true);
+    parts_->setDragDropMode(QAbstractItemView::DragOnly);
+    parts_->setDefaultDropAction(Qt::MoveAction);
+    parts_->setContextMenuPolicy(Qt::CustomContextMenu);
+    dl->addWidget(parts_, 1);
+    hsplit->addWidget(details);
+    hsplit->setStretchFactor(0, 2);
+    hsplit->setStretchFactor(1, 3);
+    vsplit->addWidget(hsplit);
+    vsplit->setStretchFactor(0, 2);   // 40% : 60%
+    vsplit->setStretchFactor(1, 3);
     l->addWidget(vsplit, 1);
 
-    connect(roots_, &QComboBox::currentIndexChanged, this, [this] {
-        undo_.clear();
-        refresh();
+    job_ = std::make_unique<LatestJob<std::vector<bom::GroupStatus>>>(this, [this](std::vector<bom::GroupStatus> s) {
+        statuses_ = std::move(s);
+        fillGroups();
+        fillDetails();
+        showBed();
+        watchFiles();
+        emit problemsChanged();
     });
-    connect(add, &QPushButton::clicked, this, [this] {
-        bool ok = false;
-        const QString name = QInputDialog::getText(this, "New print group", "Name (e.g. \"Plate 1, PLA black\"):",
-                                                   QLineEdit::Normal, QString(), &ok).trimmed();
-        if (ok && !name.isEmpty()) apply({QVariantMap{{"op", "add_group"}, {"name", name}}});
+    recheckTimer_.setSingleShot(true);
+    recheckTimer_.setInterval(300);   // debounced: a slicer saving writes several times
+    connect(&recheckTimer_, &QTimer::timeout, this, &PrintPlanPanel::recheck);
+    connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] { recheckTimer_.start(); });
+    connect(&watcher_, &QFileSystemWatcher::fileChanged, this, [this] { recheckTimer_.start(); });
+    connect(qApp, &QApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive && isVisible()) recheckTimer_.start();   // back from the slicer
     });
-    connect(undo, &QPushButton::clicked, this, &PrintPlanPanel::undo);
-    auto* sc = new QShortcut(QKeySequence::Undo, this);
-    sc->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(sc, &QShortcut::activated, this, &PrintPlanPanel::undo);
-    connect(exportAll_, &QPushButton::clicked, this, [this] { emit exportRequested(q(root()), QString()); });
+
+    connect(roots_, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+    connect(groups_, &QListWidget::currentItemChanged, this, [this] {
+        fillDetails();
+        showBed();
+    });
+    connect(groups_, &QWidget::customContextMenuRequested, this, &PrintPlanPanel::groupMenu);
+    connect(parts_, &QWidget::customContextMenuRequested, this, &PrintPlanPanel::partMenu);
+    connect(parts_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* it) {
+        std::set<std::string> ids;
+        if (it) {
+            const std::string part = it->data(kPartRole).toString().toStdString();
+            for (int k = 0; k < 64; ++k) ids.insert("part:" + part + "#" + std::to_string(k));
+        }
+        bed_->setHighlighted(ids);
+    });
+    connect(bed_, &View3D::selected, this, [this](const QString& id) {
+        if (!id.startsWith("part:")) return;
+        const QString part = id.mid(5).section('#', 0, 0);
+        for (int i = 0; i < parts_->count(); ++i)
+            if (parts_->item(i)->data(kPartRole).toString() == part) parts_->setCurrentRow(i);
+    });
+    connect(export_, &QToolButton::clicked, this, [this] { requestExport(selectedGroup(), false); });
+    connect(slice_, &QPushButton::clicked, this, [this] {
+        if (process_) {   // Cancel
+            process_->kill();
+            return;
+        }
+        slice(selectedGroup());
+    });
+    auto launch = [this](bool viewer) {
+        const bom::GroupStatus* st = statusOf(selectedGroup());
+        if (!st) return;
+        const slicer::Slicer& sl = slicer::current();
+        const slicer::Command c = slicer::command(sl.id());
+        if (c.empty()) {
+            QMessageBox::warning(this, q(sl.name()), q(sl.name() + " was not found: set where it is in Edit > Preferences."));
+            return;
+        }
+        QStringList args;
+        for (auto& a : c.args) args << q(a);
+        for (auto& a : viewer ? sl.viewerArguments(st->outputFile) : sl.openArguments(st->projectFile)) args << q(a);
+        if (!QProcess::startDetached(q(c.program), args))
+            QMessageBox::warning(this, q(sl.name()), q("Could not start " + c.text() + "."));
+    };
+    connect(open_, &QPushButton::clicked, this, [launch] { launch(false); });
+    connect(viewer_, &QPushButton::clicked, this, [launch] { launch(true); });
+    connect(resetAct, &QAction::triggered, this, [this] { requestExport(selectedGroup(), true); });
+    connect(done_, &QCheckBox::clicked, this, [this](bool on) {
+        apply({QVariantMap{{"op", "set_group"}, {"group", q(selectedGroup())}, {"done", on}}});
+    });
     connect(update_, &QPushButton::clicked, this, [this] {
         const std::string r = root();
         if (r.empty() || updating_) return;
@@ -224,7 +369,24 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     });
     connect(session_, &script::Session::bomChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
     connect(session_, &script::Session::revisionChanged, this, [this] { refresh(); }, Qt::QueuedConnection);
+    connect(session_, &script::Session::printFilesChanged, this, [this] { recheckTimer_.start(); }, Qt::QueuedConnection);
     refresh();
+}
+
+PrintPlanPanel::~PrintPlanPanel() = default;
+
+bool PrintPlanPanel::event(QEvent* e) {
+    if (e->type() == QEvent::Show) {
+        recheckTimer_.start();
+        if (!sized_) {   // 40% for the bed, the rest for the groups and parts
+            sized_ = true;
+            if (auto* split = findChild<QSplitter*>("printPlanSplit")) {
+                const int h = std::max(400, split->height());
+                split->setSizes({h * 2 / 5, h - h * 2 / 5});
+            }
+        }
+    }
+    return QWidget::event(e);
 }
 
 std::string PrintPlanPanel::root() const { return roots_->currentText().toStdString(); }
@@ -274,232 +436,610 @@ void PrintPlanPanel::refresh() {
             banner_->show();
         }
     }
-    exportAll_->setEnabled(data_ && data_->snapshot && !data_->plan.groups.empty());
-    rebuild();
+    recheck();
+}
+
+void PrintPlanPanel::recheck() {
+    const std::string r = root();
+    data_ = r.empty() ? std::nullopt : session_->bomStore().get(r);
+    auto project = session_->revisions().current().project;
+    if (!data_) {
+        statuses_.clear();
+    } else {
+        auto quick = bom::quickStatus(*project, *data_, r);
+        for (auto& s : quick)   // the preview stays shown while checking
+            for (auto& old : statuses_)
+                if (old.group == s.group) s.previewFile = old.previewFile;
+        statuses_ = quick;
+        if (data_->snapshot && !data_->plan.groups.empty()) {
+            const bom::RootData d = *data_;
+            job_->request([project, d, r, quick] { return bom::checkStatus(*project, d, r, quick); });
+        }
+        // [PLAN-10] Thumbnails missing (a cleared cache, or the plan from another machine): drawn in the background.
+        if (data_->snapshot) {
+            bool missing = false;
+            for (auto& p : data_->snapshot->parts) missing |= bom::isPrinted(p) && p.thumbnail.empty();
+            if (missing && thumbnailsAsked_.insert(project->root + "|" + r).second) {
+                auto* w = new QFutureWatcher<std::map<std::string, std::string>>(this);
+                connect(w, &QFutureWatcher<std::map<std::string, std::string>>::finished, this, [this, w, r] {
+                    session_->setThumbnails(r, w->result());
+                    w->deleteLater();
+                    data_ = session_->bomStore().get(root());
+                    fillGroups();
+                    fillDetails();
+                });
+                w->setFuture(QtConcurrent::run([project, r] {
+                    std::map<std::string, std::string> out;
+                    for (auto& p : bom::compute(*project, r, true).parts) out[p.id] = p.thumbnail;
+                    return out;
+                }));
+            }
+        }
+    }
+    fillGroups();
+    fillDetails();
+    showBed();
+    watchFiles();
+    emit problemsChanged();
+}
+
+void PrintPlanPanel::watchFiles() {
+    if (!watcher_.files().isEmpty()) watcher_.removePaths(watcher_.files());
+    if (!watcher_.directories().isEmpty()) watcher_.removePaths(watcher_.directories());
+    auto project = session_->revisions().current().project;
+    if (project->root.empty() || root().empty()) return;
+    const QString dir = q(bom::printPlanDirectory(*project, root()));
+    if (QFileInfo::exists(dir)) watcher_.addPath(dir);   // files added, removed, renamed
+    for (auto& s : statuses_)
+        for (auto* f : {&s.projectFile, &s.outputFile})   // a file saved in place
+            if (QFileInfo::exists(q(*f))) watcher_.addPath(q(*f));
+}
+
+const bom::GroupStatus* PrintPlanPanel::statusOf(const std::string& group) const {
+    for (auto& s : statuses_)
+        if (s.group == group) return &s;
+    return nullptr;
+}
+
+QIcon PrintPlanPanel::partIcon(const std::string& part, int count) const {
+    QPixmap pm(kIcon);
+    pm.fill(Qt::white);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const bom::Part* bp = nullptr;
+    if (data_ && data_->snapshot)
+        for (auto& x : data_->snapshot->parts)
+            if (x.id == part) bp = &x;
+    if (bp && !bp->thumbnail.empty()) {
+        QPixmap t;
+        t.loadFromData(QByteArray::fromBase64(QByteArray::fromStdString(bp->thumbnail)), "PNG");
+        p.drawPixmap(pm.rect(), t);
+    } else {
+        p.setPen(QColor("#999"));
+        p.drawText(pm.rect(), Qt::AlignCenter, bp ? "..." : "missing");
+    }
+    // The count, a badge in the corner.
+    const QString text = "x" + QString::number(count);
+    QFont f = p.font();
+    f.setBold(true);
+    p.setFont(f);
+    const QRect r = p.fontMetrics().boundingRect(text).adjusted(-6, -2, 6, 2);
+    QRect badge(pm.width() - r.width() - 2, pm.height() - r.height() - 2, r.width(), r.height());
+    QPainterPath path;
+    path.addRoundedRect(badge, 8, 8);
+    p.fillPath(path, QColor(40, 90, 170));
+    p.setPen(Qt::white);
+    p.drawText(badge, Qt::AlignCenter, text);
+    return QIcon(pm);
+}
+
+QIcon PrintPlanPanel::groupIcon(const bom::PlanGroup* g, const bom::GroupStatus* st) const {
+    QPixmap pm(kIcon);
+    pm.fill(Qt::white);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    // The 3MF's own picture of its plate, else a mosaic of its parts.
+    QPixmap shot;
+    if (g && st && QFileInfo::exists(q(st->projectFile))) {
+        std::string png;
+        if (io::readZipEntry(st->projectFile, "Metadata/thumbnail.png", png)) shot.loadFromData(QByteArray::fromStdString(png), "PNG");
+    }
+    if (!shot.isNull()) {
+        p.drawPixmap(pm.rect(), shot.scaled(kIcon, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    } else {
+        std::vector<std::string> parts;
+        if (g)
+            for (auto& e : g->entries) parts.push_back(e.part);
+        else if (data_)
+            for (auto& a : bom::assignments(*data_))
+                if (a.assigned < a.needed) parts.push_back(a.part);
+        const int n = int(std::ceil(std::sqrt(double(std::max<size_t>(1, std::min<size_t>(parts.size(), 9))))));
+        const int cell = kIcon.width() / n;
+        for (size_t i = 0; i < parts.size() && i < size_t(n * n); ++i) {
+            const bom::Part* bp = nullptr;
+            if (data_ && data_->snapshot)
+                for (auto& x : data_->snapshot->parts)
+                    if (x.id == parts[i]) bp = &x;
+            if (!bp || bp->thumbnail.empty()) continue;
+            QPixmap t;
+            t.loadFromData(QByteArray::fromBase64(QByteArray::fromStdString(bp->thumbnail)), "PNG");
+            p.drawPixmap(QRect(int(i % size_t(n)) * cell, int(i / size_t(n)) * cell, cell, cell), t);
+        }
+        if (!g) {
+            p.setPen(QPen(QColor("#D08A00"), 3));
+            p.drawRect(pm.rect().adjusted(1, 1, -2, -2));
+        }
+    }
+    p.setPen(QColor("#888"));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(pm.rect().adjusted(0, 0, -1, -1));
+    if (st) {   // the files' states: two dots, 3MF and G-code
+        int x = 4;
+        for (auto s : {st->project, st->output}) {
+            p.setPen(Qt::white);
+            p.setBrush(stateColour(s));
+            p.drawEllipse(QRect(x, 4, 14, 14));
+            x += 16;
+        }
+    }
+    if (g && g->done) {
+        p.setPen(QPen(QColor("#2E9E44"), 4));
+        p.drawLine(kIcon.width() - 30, kIcon.height() - 18, kIcon.width() - 20, kIcon.height() - 8);
+        p.drawLine(kIcon.width() - 20, kIcon.height() - 8, kIcon.width() - 4, kIcon.height() - 28);
+    }
+    return QIcon(pm);
+}
+
+void PrintPlanPanel::fillGroups() {
+    const std::string keep = selectedGroup();
+    const bool hadSelection = groups_->currentItem();
+    QSignalBlocker block(groups_);
+    if (!data_ || !data_->snapshot) {
+        groups_->clear();
+        return;
+    }
+    // Updated in place: the same items when the number of groups is the same.
+    std::vector<std::string> want{""};
+    for (auto& g : data_->plan.groups) want.push_back(g.name);
+    if (groups_->count() != int(want.size())) {
+        groups_->clear();
+        for (size_t i = 0; i < want.size(); ++i) groups_->addItem(new QListWidgetItem);
+    }
+    int ungrouped = 0;
+    for (auto& a : bom::assignments(*data_)) ungrouped += std::max(0, a.needed - a.assigned);
+    for (size_t i = 0; i < want.size(); ++i) {
+        QListWidgetItem* it = groups_->item(int(i));
+        const bool isUngrouped = i == 0;
+        const bom::PlanGroup* g = isUngrouped ? nullptr : &data_->plan.groups[i - 1];
+        const bom::GroupStatus* st = g ? statusOf(g->name) : nullptr;
+        it->setData(kGroupRole, q(want[i]));
+        it->setData(kUngroupedRole, isUngrouped);
+        it->setText(isUngrouped ? QString("Ungrouped (%1)").arg(ungrouped) : q(g->name));
+        it->setIcon(groupIcon(g, st));
+        it->setToolTip(isUngrouped ? "Parts not in a group yet: drag them onto a group"
+                                   : q(g->name + (g->settings.empty() ? "" : "\n" + g->settings) + "\n3MF: " +
+                                       bom::fileStateName(st ? st->project : bom::FileState::Checking) +
+                                       "\nG-code: " + bom::fileStateName(st ? st->output : bom::FileState::Checking)));
+        it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDropEnabled);
+    }
+    int select = 0;
+    for (int i = 0; i < groups_->count(); ++i)
+        if (groups_->item(i)->data(kGroupRole).toString().toStdString() == keep) select = i;
+    if (!hadSelection && groups_->count() > 1) select = 1;   // the first group, at first
+    groups_->setCurrentRow(select);
+}
+
+std::string PrintPlanPanel::selectedGroup() const {
+    auto* it = groups_->currentItem();
+    return it ? it->data(kGroupRole).toString().toStdString() : std::string();
+}
+
+void PrintPlanPanel::selectGroup(const std::string& group) {
+    for (int i = 0; i < groups_->count(); ++i)
+        if (groups_->item(i)->data(kGroupRole).toString().toStdString() == group) groups_->setCurrentRow(i);
+}
+
+void PrintPlanPanel::fillDetails() {
+    const std::string group = selectedGroup();
+    static_cast<PartList*>(parts_)->group = group;
+    const bom::PlanGroup* g = nullptr;
+    if (data_)
+        for (auto& x : data_->plan.groups)
+            if (!group.empty() && x.name == group) g = &x;
+    std::vector<std::pair<std::string, int>> entries;
+    if (g)
+        for (auto& e : g->entries) entries.push_back({e.part, e.count});
+    else if (data_ && data_->snapshot)
+        for (auto& a : bom::assignments(*data_))
+            if (a.assigned < a.needed) entries.push_back({a.part, a.needed - a.assigned});
+    export_->setVisible(g);
+    done_->setVisible(g);
+    slice_->setVisible(g);
+    open_->setVisible(g);
+    if (!g) {
+        title_->setText(data_ && data_->snapshot ? "<b>Ungrouped</b> <span style='color:#666'>parts not in a group yet: drag them onto a "
+                                                   "group on the left (right-click there for a new group)</span>"
+                                                 : QString());
+        state_->clear();
+    } else {
+        title_->setText("<b>" + q(g->name).toHtmlEscaped() + "</b>" +
+                        (g->settings.empty() ? QString() : " <span style='color:#666'>" + q(g->settings).toHtmlEscaped() + "</span>"));
+        const bom::GroupStatus* st = statusOf(g->name);
+        auto dot = [](bom::FileState s) {
+            return "<span style='color:" + stateColour(s).name() + "'>&#9679;</span> " + QString(bom::fileStateName(s));
+        };
+        state_->setText("3MF: " + dot(st ? st->project : bom::FileState::Checking) + " &nbsp; G-code: " +
+                        dot(st ? st->output : bom::FileState::Checking));
+        state_->setToolTip(st ? q(st->detail) : QString());
+        const bool exists = st && st->project != bom::FileState::NotExported;
+        if (process_ && slicingGroup_ == g->name)
+            state_->setText(state_->text() + " &nbsp; <b>slicing " + q(slicingProgress_).toHtmlEscaped() + "</b>");
+        slice_->setEnabled(exists && (!process_ || slicingGroup_ == g->name));
+        slice_->setText(process_ && slicingGroup_ == g->name ? "Cancel slicing" : "Slice");
+        slice_->setToolTip(st && st->project == bom::FileState::OutOfDate ? "The 3MF is out of date: export (update) it first, or slice it as it is"
+                                                                         : "Slice the group's 3MF into its G-code with " + q(slicer::current().name()));
+        open_->setEnabled(exists);
+        open_->setText(q("Open in " + slicer::current().name()));
+        export_->setToolTip(exists ? "Update the group's 3MF in place, keeping what you did in the slicer"
+                                   : "Write the group's 3MF from a template (Edit > Preferences)");
+        QSignalBlocker b(done_);
+        done_->setChecked(g->done);
+    }
+    // The parts, updated in place.
+    const QString keep = parts_->currentItem() ? parts_->currentItem()->data(kPartRole).toString() : QString();
+    QSignalBlocker block(parts_);
+    while (parts_->count() > int(entries.size())) delete parts_->takeItem(parts_->count() - 1);
+    while (parts_->count() < int(entries.size())) parts_->addItem(new QListWidgetItem);
+    std::set<std::string> known;
+    if (data_ && data_->snapshot)
+        for (auto& p : data_->snapshot->parts) known.insert(p.id);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        QListWidgetItem* it = parts_->item(int(i));
+        const auto& [part, count] = entries[i];
+        it->setData(kPartRole, q(part));
+        it->setData(kCountRole, count);
+        // Short: the Component's leaf and the layer ("Shin.shin"), the full id in the tooltip.
+        const auto colons = part.rfind("::");
+        it->setText(q(colons == std::string::npos ? part : part.substr(colons + 2)));
+        it->setIcon(partIcon(part, count));
+        std::string tip = part + " x" + std::to_string(count);
+        if (!known.count(part)) tip += "\nNo longer in the bill of materials: remove it from the group";
+        if (data_)
+            if (auto n = data_->notes.find(part); n != data_->notes.end()) tip += "\nNote: " + n->second;
+        it->setToolTip(q(tip));
+        it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+        if (it->data(kPartRole).toString() == keep) parts_->setCurrentItem(it);
+    }
+}
+
+void PrintPlanPanel::showBed() {
+    const bom::GroupStatus* st = statusOf(selectedGroup());
+    // [SLC-11] The G-code's figures, and the viewer, when there is one.
+    const bool hasOutput = st && QFileInfo::exists(q(st->outputFile));
+    viewer_->setVisible(hasOutput);
+    std::string figures;
+    if (hasOutput)
+        if (auto sum = slicer::current().readSummary(st->outputFile)) figures = sum->text();
+    std::string file;
+    bool preview = false;
+    if (st && QFileInfo::exists(q(st->projectFile))) file = st->projectFile;
+    else if (st && !st->previewFile.empty() && QFileInfo::exists(q(st->previewFile))) file = st->previewFile, preview = true;
+    const qint64 time = (file.empty() ? 0 : QFileInfo(q(file)).lastModified().toMSecsSinceEpoch()) +
+                        (hasOutput ? QFileInfo(q(st->outputFile)).lastModified().toMSecsSinceEpoch() : 0);
+    const std::string key = selectedGroup() + "|" + file;
+    if (key == shownBedFile_ && time == shownBedTime_ && !file.empty()) return;
+    const bool sameGroup = !shownBedFile_.empty() && shownBedFile_.substr(0, shownBedFile_.find('|')) == selectedGroup();
+    shownBedFile_ = key;
+    shownBedTime_ = time;
+    Scene scene;
+    std::array<double, 3> bed = data_ ? data_->plan.bed : std::array<double, 3>{250, 210, 220};
+    if (!file.empty()) {
+        std::string why;
+        auto c = slicer::current().readProject(file, why);
+        if (!c) {
+            bedNote_->setText(q("Cannot read " + file + ": " + why));
+        } else {
+            if (c->bed) bed = *c->bed;
+            std::map<std::string, int> copy;
+            auto project = session_->revisions().current().project;
+            for (auto& item : c->items) {
+                const auto& o = c->objects[item.object];
+                QColor colour("#B0B0B0");   // the user's own objects
+                if (data_ && data_->snapshot)
+                    for (auto& p : data_->snapshot->parts)
+                        if (p.id == o.name) {
+                            colour = QColor(q(p.colour.empty() ? "#E0C060" : p.colour));
+                            if (const Material* m = project->material(p.material)) colour = QColor(q(m->colour));
+                        }
+                scene.bodies.push_back(itemBody(o, item.transform, "part:" + o.name + "#" + std::to_string(copy[o.name]++), colour));
+            }
+            bedNote_->setText(preview ? "Not exported yet: the layout an export would write (export it, then arrange it in the slicer)."
+                                      : QFileInfo(q(file)).fileName() + " as saved " +
+                                            QFileInfo(q(file)).lastModified().toString("yyyy-MM-dd hh:mm") +
+                                            (figures.empty() ? QString() : q("  \u2014  G-code: " + figures)));
+        }
+    } else {
+        bedNote_->setText(selectedGroup().empty()                                     ? QString("Ungrouped parts are not on a bed: drag them onto a group.")
+                          : st && st->project == bom::FileState::NotExported ? QString("Not exported yet: preparing the layout...")
+                                                                            : QString());
+    }
+    scene.bodies.insert(scene.bodies.begin(), bedBody(bed));
+    bed_->setScene(std::move(scene), sameGroup);
+    if (!sameGroup) {   // from the front, looking down onto the bed as standing at the printer
+        bed_->fitAll();
+        bed_->setViewAngles(0, 60);
+    }
+}
+
+void PrintPlanPanel::setExportWarnings(const std::string& group, const std::vector<std::string>& warnings) {
+    exportWarnings_[group] = warnings;
+    emit problemsChanged();
+}
+
+std::vector<Problem> PrintPlanPanel::problems() const {
+    std::vector<Problem> out;
+    if (!data_) return out;
+    out = bom::planProblems(*data_, root());
+    for (auto& s : statuses_)
+        if (s.project == bom::FileState::Unknown) {
+            Problem p;
+            p.severity = Severity::Warning;
+            p.code = "print_file_unchecked";
+            p.component = root();
+            p.message = "print group `" + s.group + "`: its 3MF could not be checked: " + s.detail;
+            p.guide = "bom";
+            out.push_back(p);
+        }
+    for (auto& [g, ms] : sliceMessages_)   // [SLC-10] every line the slicer printed besides its progress
+        for (auto& [error, line] : ms) {
+            Problem p;
+            p.severity = error ? Severity::Error : Severity::Warning;
+            p.code = "print_slice";
+            p.component = root();
+            p.message = slicer::current().name() + " slicing `" + g + "`: " + line;
+            p.guide = "bom";
+            out.push_back(p);
+        }
+    for (auto& [g, ws] : exportWarnings_)
+        for (auto& w : ws) {
+            Problem p;
+            p.severity = Severity::Warning;
+            p.code = "print_export";
+            p.component = root();
+            p.message = "export of `" + g + "`: " + w;
+            p.guide = "bom";
+            out.push_back(p);
+        }
+    return out;
 }
 
 bool PrintPlanPanel::apply(const QVariantList& operations) {
     const std::string r = root();
-    auto d = session_->bomStore().get(r);
-    if (!d || !d->snapshot) return false;
-    bom::RootData copy = *d;
+    if (r.empty()) return false;
     try {
-        bom::applyPlanOperations(copy, operations);
+        session_->editPrintPlan(r, operations);
     } catch (const Rejection& e) {
-        QMessageBox::warning(this, "Print Plan", q(e.problem.message));
+        QMessageBox::warning(this, "Print Plan", q(e.problem.message + (e.problem.hint.empty() ? "" : "\n" + e.problem.hint)));
         return false;
     }
-    undo_.push_back(d->plan);
-    session_->setPlan(r, copy.plan);
-    data_ = session_->bomStore().get(r);
-    rebuild();
+    emit session_->bomChanged(q(r));
+    emit session_->savedChanged();
+    recheck();
     return true;
 }
 
-void PrintPlanPanel::undo() {
-    if (undo_.empty() || root().empty()) return;
-    bom::Plan p = undo_.back();
-    undo_.pop_back();
-    session_->setPlan(root(), p);
-    data_ = session_->bomStore().get(root());
-    rebuild();
-}
-
-void PrintPlanPanel::rebuild() {
-    while (auto* item = sectionsLayout_->takeAt(0)) {
-        if (auto* w = item->widget()) {
-            w->hide();
-            w->setParent(nullptr);   // gone from the tab now (a drop may still be running inside it)
-            w->deleteLater();
-        }
-        delete item;
-    }
-    problems_->clear();
-    if (!data_ || !data_->snapshot) {
-        detail_->clear();
-        sectionsLayout_->addStretch();
+void PrintPlanPanel::movePart(const std::string& part, const std::string& from, const std::string& to, int count) {
+    if (count <= 0 || !data_) return;
+    if (to.empty()) {   // back to Ungrouped
+        int have = 0;
+        for (auto& g : data_->plan.groups)
+            if (g.name == from)
+                for (auto& e : g.entries)
+                    if (e.part == part) have = e.count;
+        apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(from)}, {"count", have - count}}});
         return;
     }
-    for (auto& g : data_->plan.groups) {
-        std::vector<std::pair<std::string, int>> tiles;
-        for (auto& e : g.entries) tiles.push_back({e.part, e.count});
-        sectionsLayout_->addWidget(makeSection(&g, tiles));
-    }
-    std::vector<std::pair<std::string, int>> ungrouped;
-    for (auto& a : bom::assignments(*data_))
-        if (a.assigned < a.needed) ungrouped.push_back({a.part, a.needed - a.assigned});
-    sectionsLayout_->addWidget(makeSection(nullptr, ungrouped));
-    sectionsLayout_->addStretch();
-    for (auto& p : bom::planProblems(*data_, root())) {
-        auto* it = new QTreeWidgetItem(problems_);
-        it->setText(0, q(severityName(p.severity)));
-        it->setText(1, q(p.message));
-        it->setToolTip(1, q(p.hint));
-    }
-    showPart(shownPart_);
+    QVariantMap op{{"op", "move"}, {"part", q(part)}, {"to", q(to)}, {"count", count}};
+    if (!from.empty()) op["from"] = q(from);
+    apply({op});
 }
 
-QWidget* PrintPlanPanel::makeSection(const bom::PlanGroup* group, const std::vector<std::pair<std::string, int>>& tiles) {
-    auto* s = new Section;
-    s->group = group ? group->name : "";
-    s->setObjectName(group ? "group" : "ungrouped");
-    s->setFrameShape(QFrame::StyledPanel);
-    if (!group) s->setStyleSheet("Section, QFrame#ungrouped { background: #FFF1D0; }");
-    auto* v = new QVBoxLayout(s);
-    auto* head = new QHBoxLayout;
-    auto* title = new QLabel(group ? "<b>" + q(group->name).toHtmlEscaped() + "</b>" : QString("<b>Ungrouped</b>"));
-    head->addWidget(title);
-    if (group) {
-        QString info;
-        if (!group->settings.empty()) info += q(group->settings).toHtmlEscaped();
-        auto* il = new QLabel("<span style='color:#666'>" + info + "</span>");
-        head->addWidget(il, 1);
-        auto* done = new QCheckBox("Done");
-        done->setChecked(group->done);
-        const std::string name = group->name;
-        connect(done, &QCheckBox::toggled, this,
-                [this, name](bool on) { apply({QVariantMap{{"op", "set_group"}, {"group", q(name)}, {"done", on}}}); });
-        head->addWidget(done);
-        auto button = [&](const QString& text, const QString& tip, std::function<void()> f) {
-            auto* b = new QPushButton(text);
-            b->setToolTip(tip);
-            connect(b, &QPushButton::clicked, this, f);
-            head->addWidget(b);
-        };
-        button("Rename", "Rename this group", [this, name] {
+void PrintPlanPanel::requestExport(const std::string& group, bool reset) {
+    const bom::GroupStatus* st = statusOf(group);
+    if (group.empty() || !st) return;
+    const bool exists = st->project != bom::FileState::NotExported;
+    const slicer::Slicer& sl = slicer::current();
+    if (reset && exists &&
+        QMessageBox::question(this, "Reset from template",
+                              q("Write `" + group + "." + sl.projectExtension() + "` anew from a template?\n\nWhat you did to it in " +
+                                sl.name() + " (arrangement, settings, supports) is lost; the old file goes to the trash.")) != QMessageBox::Yes)
+        return;
+    QString templateName;
+    if (reset || !exists) {
+        auto list = slicer::templates(sl.id());
+        if (list.empty()) {
+            if (QMessageBox::question(this, "Export", q("There is no " + sl.name() + " template yet (Edit > Preferences).\n\nExport without "
+                                                       "settings? " + sl.name() + " then uses its current ones.")) != QMessageBox::Yes)
+                return;
+        } else {
+            QStringList names;
+            int current = 0;
+            for (size_t i = 0; i < list.size(); ++i) {
+                std::string why;
+                auto info = sl.templateInfo(list[i].file, why);
+                names << q(list[i].name + (info ? "  (" + info->summary() + ")" : ""));
+                if (list[i].isDefault) current = int(i);
+            }
             bool ok = false;
-            const QString n = QInputDialog::getText(this, "Rename print group", "Name:", QLineEdit::Normal, q(name), &ok).trimmed();
-            if (ok && !n.isEmpty() && n != q(name)) apply({QVariantMap{{"op", "rename_group"}, {"group", q(name)}, {"name", n}}});
-        });
-        button("Settings...", "Print settings and the PrusaSlicer template", [this, name] { editGroupSettings(name); });
-        button("Delete", "Delete this group (its parts become ungrouped)",
-               [this, name] { apply({QVariantMap{{"op", "delete_group"}, {"group", q(name)}}}); });
-        button("Export 3MF", "Write this group as a 3MF for PrusaSlicer", [this, name] { emit exportRequested(q(root()), q(name)); });
-    } else {
-        head->addWidget(new QLabel("<span style='color:#7A5A00'>printed parts not in a group yet: drag them onto a group</span>"), 1);
-    }
-    v->addLayout(head);
-    auto* body = new QWidget;
-    auto* flow = new FlowLayout(body);
-    for (auto& [part, count] : tiles) flow->addWidget(makeTile(part, count, group));
-    if (tiles.empty()) flow->addWidget(new QLabel(group ? "<i>empty: drop parts here</i>" : "<i>every printed part is in a group</i>"));
-    v->addWidget(body);
-    s->dropped = [this, group](const std::string& part, const std::string& from) {
-        const std::string to = group ? group->name : "";
-        if (from == to) return;
-        if (to.empty()) {   // back to Ungrouped: out of its group
-            apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(from)}, {"count", 0}}});
-            return;
+            const QString pick = QInputDialog::getItem(this, reset ? "Reset from template" : "Export", q("Template for `" + group + "`:"),
+                                                       names, current, false, &ok);
+            if (!ok) return;
+            templateName = q(list[size_t(std::max<qsizetype>(0, names.indexOf(pick)))].name);
         }
-        QVariantMap op{{"op", "move"}, {"part", q(part)}, {"to", q(to)}};
-        if (!from.empty()) op["from"] = q(from);
-        apply({op});
+    }
+    emit exportRequested(q(root()), q(group), templateName, reset);
+}
+
+void PrintPlanPanel::groupMenu(const QPoint& pos) {
+    if (!data_ || !data_->snapshot) return;
+    QListWidgetItem* it = groups_->itemAt(pos);
+    const bool isGroup = it && !it->data(kUngroupedRole).toBool();
+    const std::string g = isGroup ? it->data(kGroupRole).toString().toStdString() : std::string();
+    QMenu m(this);
+    m.addAction("New group...", this, [this] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, "New print group", "Name (it names the group's files):", QLineEdit::Normal,
+                                                   QString(), &ok).trimmed();
+        if (ok && !name.isEmpty() && apply({QVariantMap{{"op", "add_group"}, {"name", name}}})) selectGroup(name.toStdString());
+    });
+    if (isGroup) {
+        m.addSeparator();
+        m.addAction("Rename...", this, [this, g] {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, "Rename print group", "Name (its files are renamed too):", QLineEdit::Normal,
+                                                       q(g), &ok).trimmed();
+            if (ok && !name.isEmpty() && name != q(g) && apply({QVariantMap{{"op", "rename_group"}, {"group", q(g)}, {"name", name}}}))
+                selectGroup(name.toStdString());
+        });
+        m.addAction("Settings note...", this, [this, g] {
+            std::string cur;
+            for (auto& x : data_->plan.groups)
+                if (x.name == g) cur = x.settings;
+            bool ok = false;
+            const QString text = QInputDialog::getText(this, "Print group " + q(g), "What to print it with (a note for you):",
+                                                       QLineEdit::Normal, q(cur), &ok);
+            if (ok) apply({QVariantMap{{"op", "set_group"}, {"group", q(g)}, {"settings", text.trimmed()}}});
+        });
+        m.addSeparator();
+        m.addAction("Export", this, [this, g] { requestExport(g, false); });
+        m.addAction("Export (reset from template)...", this, [this, g] { requestExport(g, true); });
+        m.addSeparator();
+        m.addAction("Delete...", this, [this, g] {
+            if (QMessageBox::question(this, "Delete print group",
+                                      q("Delete the group `" + g + "`? Its parts go back to Ungrouped; its files go to the trash.")) ==
+                QMessageBox::Yes)
+                apply({QVariantMap{{"op", "delete_group"}, {"group", q(g)}}});
+        });
+    }
+    m.exec(groups_->viewport()->mapToGlobal(pos));
+}
+
+void PrintPlanPanel::partMenu(const QPoint& pos) {
+    QListWidgetItem* it = parts_->itemAt(pos);
+    if (!it || !data_) return;
+    const std::string part = it->data(kPartRole).toString().toStdString(), from = selectedGroup();
+    const int count = it->data(kCountRole).toInt();
+    QMenu m(this);
+    if (!from.empty()) {
+        m.addAction("Copies...", this, [this, part, from, count] {
+            bool ok = false;
+            const int n = QInputDialog::getInt(this, "Copies", q("Copies of " + part + " in `" + from + "` (0 removes it):"), count, 0, 999, 1, &ok);
+            if (ok && n != count) apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(from)}, {"count", n}}});
+        });
+    }
+    QMenu* to = m.addMenu("Move to");
+    auto howMany = [this, part, count](int& n) {
+        if (count <= 1) return (n = count) > 0;
+        bool ok = false;
+        n = QInputDialog::getInt(this, "Move", q("How many of " + part + "?"), count, 1, count, 1, &ok);
+        return ok;
     };
-    return s;
-}
-
-QWidget* PrintPlanPanel::makeTile(const std::string& part, int count, const bom::PlanGroup* group) {
-    auto* t = new Tile;
-    t->part = part;
-    t->group = group ? group->name : "";
-    t->setFrameShape(QFrame::StyledPanel);
-    t->setFixedWidth(150);
-    t->setCursor(Qt::OpenHandCursor);
-    auto* v = new QVBoxLayout(t);
-    v->setContentsMargins(6, 6, 6, 6);
-    const bom::Part* p = nullptr;
-    for (auto& x : data_->snapshot->parts)
-        if (x.id == part) p = &x;
-    auto* img = new QLabel;
-    img->setFixedSize(136, 110);
-    img->setAlignment(Qt::AlignCenter);
-    if (p && !p->thumbnail.empty()) {
-        QPixmap pm;
-        pm.loadFromData(QByteArray::fromBase64(QByteArray::fromStdString(p->thumbnail)), "PNG");
-        img->setPixmap(pm.scaled(136, 110, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    } else {
-        img->setText(p ? "(no picture)" : "missing");
-    }
-    v->addWidget(img);
-    std::string name = p ? p->component.substr(p->component.rfind(':') == std::string::npos ? 0 : p->component.rfind(':') + 1) : part;
-    if (p && p->body != p->layer) name += " " + p->body;
-    auto* nl = new QLabel("<b>" + q(name).toHtmlEscaped() + "</b>");
-    nl->setToolTip(q(part));
-    v->addWidget(nl);
-    if (p && !p->variant.empty()) v->addWidget(new QLabel("<span style='color:#666'>" + q(p->variant).toHtmlEscaped() + "</span>"));
-    if (!p) {
-        t->setStyleSheet("QFrame { background: #F6D0D0; }");
-        auto* rm = new QPushButton("Remove");
-        connect(rm, &QPushButton::clicked, this, [this, part, group] {
-            if (group) apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(group->name)}, {"count", 0}}});
+    if (!from.empty())
+        to->addAction("Ungrouped", this, [this, part, from, howMany] {
+            int n = 0;
+            if (howMany(n)) movePart(part, from, "", n);
         });
-        v->addWidget(rm);
-    } else {
-        const int needed = p->quantity;
-        auto* row = new QHBoxLayout;
-        auto* badge = new QLabel(QString::fromUtf8("<b>×%1</b>").arg(count) + (count < needed || !group ? QString(" of %1").arg(needed) : QString()));
-        row->addWidget(badge);
-        if (group) {   // [PLAN-2] split: how many of this part this group prints
-            auto* spin = new QSpinBox;
-            spin->setRange(1, std::max(count, needed) + 8);
-            spin->setValue(count);
-            spin->setToolTip("How many this group prints; the rest goes back to Ungrouped (more than needed: spares)");
-            const std::string g = group->name;
-            connect(spin, &QSpinBox::editingFinished, this, [this, spin, part, g, count] {
-                if (spin->value() != count)
-                    apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(g)}, {"count", spin->value()}}});
-            });
-            row->addWidget(spin);
+    for (auto& g : data_->plan.groups) {
+        if (g.name == from) continue;
+        const std::string target = g.name;
+        to->addAction(q(target), this, [this, part, from, target, howMany] {
+            int n = 0;
+            if (howMany(n)) movePart(part, from, target, n);
+        });
+    }
+    to->setEnabled(!to->isEmpty());
+    m.exec(parts_->viewport()->mapToGlobal(pos));
+}
+
+void PrintPlanPanel::slice(const std::string& group) {
+    const bom::GroupStatus* st = statusOf(group);
+    if (process_ || !st || !QFileInfo::exists(q(st->projectFile))) return;
+    const slicer::Slicer& sl = slicer::current();
+    const slicer::Command c = slicer::command(sl.id());
+    if (c.empty()) {
+        QMessageBox::warning(this, "Slice", q(sl.name() + " was not found: set where it is in Edit > Preferences."));
+        return;
+    }
+    // Written under a temporary name in the same folder, renamed when the slicer succeeded: the G-code is
+    // always a whole, genuine file of the slicer.
+    const QString output = q(st->outputFile);
+    const QString temp = QFileInfo(output).dir().filePath(QFileInfo(output).completeBaseName() + ".slicing." + q(sl.outputExtension()));
+    QStringList args;
+    for (auto& a : c.args) args << q(a);
+    for (auto& a : sl.sliceArguments(st->projectFile, temp.toStdString())) args << q(a);
+    process_ = new QProcess(this);
+    slicingGroup_ = group;
+    slicingProgress_ = "0%";
+    sliceMessages_[group].clear();
+    auto read = [this](bool err) {
+        const QByteArray data = err ? process_->readAllStandardError() : process_->readAllStandardOutput();
+        for (const QByteArray& raw : data.split('\n')) {
+            const std::string line = QString::fromUtf8(raw).trimmed().toStdString();
+            if (line.empty()) continue;
+            const slicer::OutputLine o = slicer::current().parseOutputLine(line, err);
+            if (o.kind == slicer::OutputLine::Progress) slicingProgress_ = std::to_string(o.percent) + "% " + o.text;
+            else if (o.kind == slicer::OutputLine::Message) sliceMessages_[slicingGroup_].push_back({o.error, o.text});
         }
-        v->addLayout(row);
-    }
-    t->clicked = [this, part] { showPart(part); };
-    return t;
+        if (selectedGroup() == slicingGroup_) fillDetails();
+    };
+    connect(process_, &QProcess::readyReadStandardOutput, this, [read] { read(false); });
+    connect(process_, &QProcess::readyReadStandardError, this, [read] { read(true); });
+    connect(process_, &QProcess::finished, this, [this, output, temp](int code, QProcess::ExitStatus status) {
+        const std::string group = slicingGroup_;
+        process_->deleteLater();
+        process_ = nullptr;
+        slicingGroup_.clear();
+        auto& msgs = sliceMessages_[group];
+        const bool ok = status == QProcess::NormalExit && code == 0 && QFileInfo::exists(temp);
+        if (ok) {
+            QFile::remove(output);
+            if (!QFile::rename(temp, output)) msgs.push_back({true, "could not rename " + temp.toStdString() + " to " + output.toStdString()});
+        } else {
+            QFile::remove(temp);
+            msgs.push_back({true, status == QProcess::CrashExit ? std::string("stopped (cancelled, or it crashed)")
+                                                                : "failed (exit code " + std::to_string(code) + ")"});
+        }
+        recheck();
+        bool errors = false;
+        QString text;
+        for (auto& [error, line] : msgs) {
+            errors |= error;
+            text += q((error ? "error: " : "warning: ") + line) + "\n";
+        }
+        if (!msgs.empty())
+            QMessageBox::warning(this, "Slice", q("Slicing `" + group + "`" + (ok ? " finished with messages" : " failed")) + ":\n\n" + text);
+    });
+    connect(process_, &QProcess::errorOccurred, this, [this, c](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart && process_) {
+            sliceMessages_[slicingGroup_].push_back({true, "could not start " + c.text()});
+            process_->deleteLater();
+            process_ = nullptr;
+            slicingGroup_.clear();
+            recheck();
+        }
+    });
+    process_->start(q(c.program), args);
+    fillDetails();
 }
 
-void PrintPlanPanel::showPart(const std::string& part) {
-    shownPart_ = part;
-    if (!data_ || !data_->snapshot || part.empty()) {
-        detail_->setText("<i>Click a tile for its details.</i>");
-        return;
+void PrintPlanPanel::exportFinished(const std::string& group, bool ok, const std::string& reply) {
+    if (!ok || reply.find("already up to date") != std::string::npos) return;
+    const slicer::Slicer& sl = slicer::current();
+    if (slicer::command(sl.id()).empty()) return;
+    if (QMessageBox::question(this, "Export", q("`" + group + "` was exported. Do you want to slice it too?")) == QMessageBox::Yes) {
+        recheck();   // its file is there now
+        slice(group);
     }
-    const bom::Part* p = nullptr;
-    for (auto& x : data_->snapshot->parts)
-        if (x.id == part) p = &x;
-    QString t = "<b>" + q(part).toHtmlEscaped() + "</b><br>";
-    if (!p) {
-        detail_->setText(t + "Not in the bill of materials any more: remove it from its groups.");
-        return;
-    }
-    if (!p->thumbnail.empty()) t += "<img src='data:image/png;base64," + q(p->thumbnail) + "' width='160'><br>";
-    if (!p->variant.empty()) t += "Variant: " + q(p->variant).toHtmlEscaped() + "<br>";
-    t += QString("Needed: %1<br>").arg(p->quantity);
-    for (auto& g : data_->plan.groups)
-        for (auto& e : g.entries)
-            if (e.part == part) t += QString("In %1: %2<br>").arg(q(g.name).toHtmlEscaped()).arg(e.count);
-    t += QString("Box: %1 x %2 x %3 mm<br>").arg(p->size[0], 0, 'f', 1).arg(p->size[1], 0, 'f', 1).arg(p->size[2], 0, 'f', 1);
-    t += "Material: " + q(p->material).toHtmlEscaped() + " (" + q(p->process) + ")<br>";
-    if (auto it = data_->notes.find(part); it != data_->notes.end()) t += "Note: " + q(it->second).toHtmlEscaped() + "<br>";
-    detail_->setText(t);
-}
-
-void PrintPlanPanel::editGroupSettings(const std::string& group) {
-    const bom::PlanGroup* g = nullptr;
-    for (auto& x : data_->plan.groups)
-        if (x.name == group) g = &x;
-    if (!g) return;
-    QDialog dlg(this);
-    dlg.setWindowTitle("Print group " + q(group));
-    auto* f = new QFormLayout(&dlg);
-    auto* settings = new QLineEdit(q(g->settings));
-    settings->setPlaceholderText("e.g. PLA black, 0.2 mm, 3 perimeters");
-    f->addRow("Settings:", settings);
-    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    f->addRow(bb);
-    if (dlg.exec() != QDialog::Accepted) return;
-    apply({QVariantMap{{"op", "set_group"}, {"group", q(group)}, {"settings", settings->text().trimmed()}}});
 }
 
 } // namespace rc::app

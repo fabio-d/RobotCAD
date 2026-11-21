@@ -357,6 +357,8 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         // [PLAN-9] Renamed parts: the plan, the notes and (at the next export) the groups' files follow.
         const auto renames = before && before->snapshot ? bom::renamedParts(*before->snapshot, s) : std::map<std::string, std::string>{};
         std::string followed;
+        for (auto& p : s.parts)   // [PLAN-10] into the thumbnail cache now (they are not saved with the plan)
+            if (!p.thumbnail.empty()) bom::cacheThumbnail(bom::thumbnailKey(p, s.componentKeys), p.thumbnail);
         bomStore_.update(root, [&](bom::RootData& rd) {
             rd.snapshot = std::move(s);
             followed = bom::followRenames(rd, renames);

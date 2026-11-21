@@ -16,6 +16,12 @@ public:
     std::string probeVersion(const Command& command, std::string& why) const override;
     ProjectResult newProject(const ProjectRequest& r) const override;
     ProjectResult updateProject(const ProjectRequest& r, bool dryRun) const override;
+    std::vector<std::string> sliceArguments(const std::string& project, const std::string& output) const override;
+    OutputLine parseOutputLine(const std::string& line, bool fromStderr) const override;
+    std::optional<OutputSummary> readSummary(const std::string& output) const override;
+    std::vector<std::string> openArguments(const std::string& project) const override { return {project}; }
+    std::vector<std::string> viewerArguments(const std::string& output) const override { return {"--gcodeviewer", output}; }
+    std::optional<ProjectContents> readProject(const std::string& file, std::string& why) const override;
     bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
                         std::string& why) const override;
 };
