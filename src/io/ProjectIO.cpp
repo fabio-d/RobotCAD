@@ -108,6 +108,8 @@ std::string componentToXml(const Component& c) {
     x.attr("supply", c.supplyMethod);
     x.attr("process", c.manufacturingProcess);
     if (c.willGenerateBom) x.attr("bom", "true");
+    if (c.mass > 0) x.attr("mass", expr::formatNumber(c.mass));   // [MASS-1] grams
+    x.attr("mass-centre", c.massCentre);
     if (!c.doc.empty()) x.w.writeTextElement("doc", q(c.doc));
     x.notes(c.notes);
     for (auto& p : c.parameters) {
@@ -585,6 +587,12 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         x.problem("supply `" + c.supplyMethod + "` is not one of purchased, manufactured, none");
     if (!c.manufacturingProcess.empty() && !isManufacturingProcess(c.manufacturingProcess))
         x.problem("process `" + c.manufacturingProcess + "` is not one of fdm, resin, laser, cnc, other");
+    if (!x.get("mass").empty()) {   // [MASS-1]
+        auto m = x.numbers(x.get("mass"));
+        if (m.size() == 1 && m[0] > 0) c.mass = m[0];
+        else x.problem("mass is one number above 0 (grams)");
+    }
+    c.massCentre = x.get("mass-centre");
     if (!x.get("bom").empty()) {
         if (x.get("bom") == "true") c.willGenerateBom = true;
         else if (x.get("bom") != "false") x.problem("bom is true or false");

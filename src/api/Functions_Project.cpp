@@ -115,6 +115,7 @@ void registerProjectFunctions(Registry& r) {
                        m["supply_method"] = QString::fromStdString(c->supplyMethod);
                        if (!c->manufacturingProcess.empty()) m["manufacturing_process"] = QString::fromStdString(c->manufacturingProcess);
                        m["will_generate_bom"] = c->willGenerateBom;
+                       if (c->mass > 0) m["mass_g"] = c->mass;   // [MASS-1]
                        m["doc"] = QString::fromStdString(c->doc);
                    } else if (auto mt = ctx.project.material(n)) {
                        m["type"] = "material";

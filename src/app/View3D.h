@@ -100,9 +100,17 @@ public:
     void setScene(Scene scene, bool keepCamera);
     const Scene& scene() const { return scene_; }
     // [PLAN-12] As printed: toolpaths drawn with the scene (replacing the scene's own), and bodies they stand in for
-    // (not drawn, not picked). Kept until changed; a new scene keeps them too.
+    // (not drawn, but still picked by their shape: select and enter them as usual). Kept until changed.
     void setToolpaths(std::vector<SceneToolpaths> paths);
     void setReplaced(const std::set<std::string>& ids);
+    // [MASS-3] The centre of mass marker: a quartered ball on top of everything, a plumb line down to `groundZ`, a label.
+    struct Marker {
+        QVector3D at;
+        float groundZ = 0;
+        QString label;
+    };
+    void setMarker(std::optional<Marker> m);
+    const std::string& selectedId() const { return selected_; }
     void setHidden(const std::set<std::string>& ids);
     // Kinds switched off by the outline's filter: material, construction, anchor, sketch.
     void setHiddenKinds(const std::set<std::string>& kinds);
@@ -222,6 +230,7 @@ private:
     std::set<std::string> hidden_, highlighted_, hiddenKinds_;
     bool dirty_ = true;
     std::set<std::string> replaced_;
+    std::optional<Marker> marker_;
     std::vector<GpuMesh> gpu_;
     QOpenGLShaderProgram shaded_, flat_, oit_, composite_;
     QOpenGLShaderProgram coloured_;   // per-vertex colour lines (toolpaths)

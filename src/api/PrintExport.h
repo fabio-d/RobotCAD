@@ -80,6 +80,7 @@ struct PrintedPart {
     double filamentMm = 0, grams = 0;        // fed for one copy: the part itself (no supports, skirt, wipe tower);
                                              // grams -1: unknown (the filament profile has no density)
     double supportMm = 0;                    // fed for its supports
+    std::array<double, 3> centre{};          // [MASS-2] centre of mass (filament-weighted), in its own frame
     bool stale = false;                      // its G-code is out of date
 };
 struct AsPrinted {

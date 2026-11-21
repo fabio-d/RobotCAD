@@ -5,6 +5,7 @@
 
 #include "app/LatestJob.h"
 #include "api/PrintExport.h"
+#include "api/Mass.h"
 #include "app/MonitorWindow.h"
 #include "app/Scene.h"
 #include "app/View3D.h"
@@ -41,6 +42,7 @@ public slots:
     void openComponent(const QString& qn);
     void showPrintPlan();   // View > Print Plan
     void setAsPrinted(bool on) { if (asPrintedAction_) asPrintedAction_->setChecked(on); }   // View > As printed
+    void setCentreOfMass(bool on) { if (massAction_) massAction_->setChecked(on); }          // View > Centre of mass
     void openMaterial(const QString& qn);
     void openElement(const QString& qn, const QString& kind);   // "component" or "material"
     void addFavourite(const QString& qn, const QString& kind);
@@ -192,6 +194,10 @@ private:
     bool asPrintedRunning_ = false;
     void refreshAsPrinted();                // reads the G-codes again when they or the design changed (background)
     void applyAsPrinted(Tab& t);            // lays the toolpaths onto the tab's bodies (or takes them away)
+    // [MASS-3] View > Centre of mass: of the selection, else of the active parts (the entered instance, or all).
+    QAction* massAction_ = nullptr;
+    QLabel* statusMass_ = nullptr;
+    void applyCentreOfMass(Tab& t);
 };
 
 } // namespace rc::app

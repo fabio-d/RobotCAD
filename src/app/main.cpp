@@ -4,6 +4,7 @@
 //
 // Usage: robotcad [project-directory] [--port N] [--no-delete-stale-files] (see --help)
 #include "app/MainWindow.h"
+#include "app/View3D.h"
 #include "io/ProjectIO.h"
 #include "mcp/McpServer.h"
 #include "script/Session.h"
@@ -52,6 +53,8 @@ int main(int argc, char** argv) {
     parser.addOption(planOpt);
     QCommandLineOption printedOpt("as-printed", "Start with View > As printed on.");
     parser.addOption(printedOpt);
+    QCommandLineOption massOpt("centre-of-mass", "Start with View > Centre of mass on.");
+    parser.addOption(massOpt);
     QCommandLineOption openOpt("open", "Open this Component in a view at start.", "component");
     parser.addOption(openOpt);
     QCommandLineOption xrayOpt("xray", "Start with X-ray on (View > X-ray).");
@@ -99,11 +102,15 @@ int main(int argc, char** argv) {
     if (parser.isSet(xrayOpt)) window.setXRay(true);
     if (parser.isSet(hlOpt)) window.highlightInView(parser.value(hlOpt).toStdString());
     if (parser.isSet(printedOpt)) window.setAsPrinted(true);
+    if (parser.isSet(massOpt)) window.setCentreOfMass(true);
     if (parser.isSet(planOpt)) window.showPrintPlan();
     if (parser.isSet(shotOpt)) {
         QString file = parser.value(shotOpt);
         QTimer::singleShot(parser.value(shotDelayOpt).toInt(), &window, [&window, file] {
             window.grab().save(file);
+            // The 3D view's own picture too (with its painted overlay, which a window grab may leave out).
+            for (auto* v : window.findChildren<rc::app::View3D*>())
+                if (v->isVisible()) v->grabFramebuffer().save(QFileInfo(file).dir().filePath(QFileInfo(file).completeBaseName() + "_view.png"));
             QApplication::quit();
         });
     }

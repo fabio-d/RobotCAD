@@ -18,6 +18,7 @@
 #include "solver/Profile.h"
 
 #include <QAction>
+#include <limits>
 #include <QGridLayout>
 #include <QPainter>
 #include <QtConcurrent/QtConcurrentRun>
@@ -429,6 +430,32 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (on) refreshAsPrinted();
         for (auto& t : tabList_) applyAsPrinted(*t);
     });
+    // [MASS-3] Centre of mass: of what is selected, else of the active parts; known masses only.
+    auto* ma = massAction_ = view->addAction("Centre of &mass");
+    ma->setCheckable(true);
+    ma->setIconText("Centre of mass");
+    {
+        QPixmap pm(32, 32);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF box(6, 6, 20, 20);
+        p.setPen(Qt::NoPen);
+        for (int k = 0; k < 4; ++k) {
+            p.setBrush(k % 2 ? Qt::white : Qt::black);
+            p.drawPie(box, k * 90 * 16, 90 * 16);
+        }
+        p.setPen(QPen(Qt::black, 1.5));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(box);
+        ma->setIcon(QIcon(pm));
+    }
+    ma->setToolTip("Centre of mass of the selection, else of the active parts, from known masses only: printed parts "
+                   "from their sliced G-code, others as declared (set_mass)");
+    connect(ma, &QAction::toggled, this, [this](bool on) {
+        if (on) refreshAsPrinted();   // the printed parts' masses come from the G-code
+        for (auto& t : tabList_) applyCentreOfMass(*t);
+    });
     // [UI-S1, UI-V5] Select or measure; [UI-S2] back and home after entering an instance.
     view->addSeparator();
     auto* modes = new QActionGroup(this);
@@ -507,6 +534,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     vb->addSeparator();
     vb->addAction(xrayAction_);
     vb->addAction(asPrintedAction_);
+    vb->addAction(massAction_);
     vb->addAction(orthoAction_);
     vb->addSeparator();
     vb->addAction(fitAct);
@@ -575,6 +603,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (!t) return;
         std::string id = it->data(0, Qt::UserRole).toString().toStdString();
         t->view->setSelected(id == "root" ? "" : id);
+        applyCentreOfMass(*t);   // [MASS-3] of the selection
     });
     connect(outline_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
         Tab* t = currentTab();
@@ -674,7 +703,10 @@ void MainWindow::openComponent(const QString& qn) {
     connect(tab->view, &View3D::screenshotCopied, this, [this] {
         statusBar()->showMessage("Screenshot copied to the clipboard", 4000);
     });
-    connect(tab->view, &View3D::selected, this, [this](const QString& id) { selectInOutline(id.toStdString()); });
+    connect(tab->view, &View3D::selected, this, [this](const QString& id) {
+        selectInOutline(id.toStdString());
+        if (Tab* t = currentTab()) applyCentreOfMass(*t);   // [MASS-3] of the selection
+    });
     connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
     connect(tab->view, &View3D::measured, this, [this](const QString& t) {
         if (!t.isEmpty()) statusBar()->showMessage(t.section('\n', 0, 0));
@@ -823,6 +855,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                 tp->fitPending = false;
                 tp->view->setScene(std::move(r.scene), keep);
                 applyAsPrinted(*tp);   // [PLAN-12] the toolpaths follow the bodies' frames at this pose
+                applyCentreOfMass(*tp);
                 solver::timing::mark("scene " + tp->component);
                 if (currentTab() == tp) applyVisibility();
                 if (!tp->pendingFind.empty() && currentTab() == tp) {   // asked before the scene was there
@@ -1889,6 +1922,7 @@ void MainWindow::findInView(const std::string& id, bool instance) {
     t->contextStack = stack;
     applyContext(*t);
     t->view->setSelected(id);
+    applyCentreOfMass(*t);
     t->view->fitTo(id);
     selectInOutline(id);
 }
@@ -1911,12 +1945,15 @@ void MainWindow::goHome() {
 
 void MainWindow::applyContext(Tab& t) {
     t.view->setContext(t.contextStack.empty() ? "" : t.contextStack.back());
+    applyAsPrinted(t);   // [PLAN-12] only the active parts are as printed
+    applyCentreOfMass(t);
     backAction_->setEnabled(!t.contextStack.empty());
     homeAction_->setEnabled(!t.contextStack.empty());
 }
 
 void MainWindow::refreshAsPrinted() {
-    if (!asPrintedAction_ || !asPrintedAction_->isChecked()) return;
+    const bool wanted = (asPrintedAction_ && asPrintedAction_->isChecked()) || (massAction_ && massAction_->isChecked());
+    if (!wanted) return;
     auto cur = session_->revisions().current();
     auto project = cur.project;
     const slicer::Slicer& sl = slicer::current();
@@ -1944,7 +1981,10 @@ void MainWindow::refreshAsPrinted() {
         asPrintedRunning_ = false;
         w->deleteLater();
         setBusy(false);
-        for (auto& t : tabList_) applyAsPrinted(*t);
+        for (auto& t : tabList_) {
+            applyAsPrinted(*t);
+            applyCentreOfMass(*t);
+        }
         refreshAsPrinted();   // changed again meanwhile?
     });
     setBusy(true);
@@ -1983,7 +2023,8 @@ void MainWindow::applyAsPrinted(Tab& t) {
     std::set<std::string> groups;
     int shownParts = 0;
     for (auto& b : t.view->scene().bodies) {
-        if (b.owner.empty() || b.construction) continue;
+        // The active parts only: all at Home, those of the entered instance deeper in the tree.
+        if (b.owner.empty() || b.construction || !t.view->inContext(b.id)) continue;
         auto it = parts.find(b.owner + "|" + b.layer + "|" + b.name);
         if (it == parts.end()) continue;
         const bom::PrintedPart* pp = nullptr;
@@ -2044,6 +2085,65 @@ void MainWindow::applyAsPrinted(Tab& t) {
     for (auto& [root, ap] : asPrinted_)
         for (auto& n : ap->notes) text += "<br><span style='color:#A06000'>" + q(n).toHtmlEscaped() + "</span>";
     printFigures_->setText(text);
+}
+
+void MainWindow::applyCentreOfMass(Tab& t) {
+    if (!massAction_ || !massAction_->isChecked()) {
+        t.view->setMarker(std::nullopt);
+        if (statusMass_ && &t == currentTab()) statusMass_->clear();
+        return;
+    }
+    // What it is of: the selection (an instance or a body), else the active parts.
+    const std::string sel = t.view->selectedId();
+    auto under = [](const std::string& id, const std::string& s) {
+        return id == s || (id.size() > s.size() && id.compare(0, s.size(), s) == 0 && (id[s.size()] == '/' || id[s.size()] == '#'));
+    };
+    std::vector<bom::MassBody> bodies;
+    std::vector<geom::Mesh> worldless;   // (meshes are already in world coordinates in the scene)
+    float groundZ = std::numeric_limits<float>::max();
+    for (auto& b : t.view->scene().bodies) {
+        for (size_t k = 2; k < b.mesh.positions.size(); k += 3) groundZ = std::min(groundZ, b.mesh.positions[k]);
+        if (b.owner.empty()) continue;
+        if (!sel.empty() ? !under(b.id, sel) : !t.view->inContext(b.id)) continue;
+        bom::MassBody mb;
+        mb.owner = b.owner;
+        mb.layer = b.layer;
+        mb.name = b.name;
+        mb.instance = b.instance;
+        for (int i = 0; i < 3; ++i) {
+            mb.t[i] = b.frame(i, 3);
+            for (int j = 0; j < 3; ++j) mb.R(i, j) = b.frame(i, j);
+        }
+        mb.mesh = &b.mesh;
+        mb.skip = b.construction;
+        mb.route = b.kind == "route";
+        bodies.push_back(mb);
+    }
+    std::map<std::string, bom::RootData> products;
+    for (auto& root : session_->bomStore().roots())
+        if (auto d = session_->bomStore().get(root); d && d->snapshot) products[root] = std::move(*d);
+    const bom::MassResult m = bom::massProperties(*session_->revisions().current().project, t.component, bodies, products, asPrinted_);
+    QString label = q(m.text());
+    if (asPrintedRunning_ && asPrinted_.empty()) label += " (reading the G-code...)";
+    if (m.known.empty()) t.view->setMarker(std::nullopt);
+    else
+        t.view->setMarker(View3D::Marker{QVector3D(float(m.centre.x()), float(m.centre.y()), float(m.centre.z())),
+                                         groundZ == std::numeric_limits<float>::max() ? 0.0f : groundZ, label});
+    if (&t != currentTab()) return;
+    if (!statusMass_) {
+        statusMass_ = new QLabel;
+        statusBar()->addPermanentWidget(statusMass_);
+    }
+    QString tip = "Centre of mass of " + (sel.empty() ? QString(t.contextStack.empty() ? "everything shown" : "the entered instance")
+                                                       : "the selection " + q(sel)) + ": known masses only.";
+    for (auto& k : m.known) tip += "\n  " + q(k.what) + ": " + QString::number(k.grams, 'f', 2) + " g (" + q(k.source) + ")";
+    if (!m.unknown.empty()) {
+        tip += "\nUnknown (not counted):";
+        for (auto& u : m.unknown) tip += "\n  " + q(u);
+    }
+    if (m.cables) tip += "\nCables are not counted.";
+    statusMass_->setText("Centre of mass: " + label + (m.known.empty() ? " (nothing known)" : ""));
+    statusMass_->setToolTip(tip);
 }
 
 } // namespace rc::app

@@ -327,6 +327,11 @@ struct Component {
     std::string supplyMethod;
     std::string manufacturingProcess;   // manufactured: fdm | resin | laser | cnc | other
     bool willGenerateBom = false;       // a product: it gets a bill of materials and a print plan
+    // [MASS-1] Its mass in grams, as declared (purchased parts: from a datasheet); 0 = unknown. Printed parts get
+    // theirs from their sliced G-code instead. `massCentre`: an anchor at its centre of mass ("" = the centre of its
+    // bodies' volume).
+    double mass = 0;
+    std::string massCentre;
 
     bool isTemplate() const { return !parameters.empty(); }
     std::string shortName() const;

@@ -591,6 +591,17 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
                 pp.bedZ.push_back(std::max(sgm.a[2], sgm.b[2]));
             }
             pp.grams = tp.filamentDensity > 0 ? pp.filamentMm * tp.gramsPerMm() : -1;   // the profile may not say
+            {   // [MASS-2] where its plastic is: the pieces' middles, weighted by the filament fed (no supports)
+                Eigen::Vector3d c = Eigen::Vector3d::Zero();
+                double w = 0;
+                for (auto& sg : pp.segments) {
+                    if (sg.feature == slicer::Feature::Support || sg.feature == slicer::Feature::SupportInterface) continue;
+                    c += sg.e * (Eigen::Vector3d(sg.a[0], sg.a[1], sg.a[2]) + Eigen::Vector3d(sg.b[0], sg.b[1], sg.b[2])) / 2;
+                    w += sg.e;
+                }
+                if (w > 0) c /= w;
+                pp.centre = {c.x(), c.y(), c.z()};
+            }
             out.parts[p.id] = std::move(pp);
             break;
         }

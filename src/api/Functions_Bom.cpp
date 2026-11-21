@@ -2,6 +2,10 @@
 // it is expensive, so it cannot be called in a loop).
 #include "api/Bom.h"
 #include "api/PrintExport.h"
+#include "api/Mass.h"
+#include "api/Motion.h"
+#include "eval/ComponentSystem.h"
+#include "geom/Build.h"
 #include "api/Common.h"
 #include "api/Convert.h"
 #include "api/Registry.h"
@@ -65,6 +69,76 @@ void registerBomFunctions(Registry& r) {
                    }
                    out["parts"] = parts;
                }
+               return ctx.toJS(out);
+           }});
+
+    r.add({.name = "mass_properties",
+           .category = "bom",
+           .readOnly = true,
+           .args = {{"component", "string", "qualified name", false},
+                    {"options", "{ pose?: string | object, instance?: string }",
+                     "pose: a named pose or joint values (default home); instance: only that instance's subtree", true}},
+           .returns = "{ grams, centre: [x, y, z], known: [...], unknown: [...] }",
+           .summary = "Mass and centre of mass, from known masses only [MASS-*]",
+           .description = "The mass and centre of mass of the Component (or one instance's subtree) at a pose, counting only "
+                          "masses that are known, never guessed [MASS-1]: a printed part (fdm, resin) from its print group's "
+                          "sliced G-code (the plastic fed, infill and walls as printed, no supports) [MASS-2]; a purchased "
+                          "Component, or any other with a declared mass (set_mass), with that mass at its centre-of-mass "
+                          "anchor or the centre of its bodies' volume (a purchased Component is one item). Everything else is "
+                          "listed in `unknown` with the reason (not sliced, no mass declared): the result is the known part "
+                          "only. Cables are not counted. Builds the product and reads the G-code: a few seconds.",
+           .reply = "{ grams: the known total, centre: [x, y, z] mm in the Component's frame (null when nothing is known), "
+                    "known: [{ what, grams, centre, source }], unknown: [why, ...], cables_not_counted?: true }.",
+           .errors = {"unknown Component", "unknown pose or joint", "unknown instance"},
+           .guides = {"bom"},
+           .setup = "create_component(\"parts::Servo\", \"A servo. Origin at its base, Z up.\", {supply_method: \"purchased\"});\n"
+                    "set_mass(\"parts::Servo\", 9);\n"
+                    "add_instance(\"Main\", \"servo\", \"parts::Servo\", {doc: \"The servo\"});",
+           .example = "const m = mass_properties(\"Main\");\nreturn m.grams + \" g; unknown: \" + m.unknown.length;",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               ctx.component(comp);
+               QJSValue opts = argObject(ctx, a, 1, "options");
+               const std::string instance = field(opts, "instance").value_or("");
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));
+               eval::ComponentSystem& cs = *csp;
+               if (!instance.empty() && !cs.systemAt(instance))
+                   throw reject("unknown_instance", "mass_properties: " + q(comp) + " has no instance " + q(instance), {}, "glossary");
+               geom::BuildResult built = geom::build(ctx.project, cs);
+               std::vector<bom::MassBody> bodies;
+               for (auto& b : built.bodies) {
+                   if (!instance.empty() && b.instance != instance && b.instance.rfind(instance + "/", 0) != 0) continue;
+                   const eval::ComponentSystem* owner = b.instance.empty() ? &cs : cs.systemAt(b.instance);
+                   bom::MassBody mb;
+                   mb.owner = owner ? owner->component().qualifiedName : comp;
+                   mb.layer = b.layer;
+                   mb.name = b.name;
+                   mb.instance = b.instance;
+                   if (owner) owner->worldTransform(mb.R, mb.t);
+                   mb.mesh = &b.mesh;
+                   mb.skip = b.construction || b.reference;
+                   mb.route = !b.route.empty();
+                   bodies.push_back(mb);
+               }
+               std::map<std::string, bom::RootData> products;
+               std::map<std::string, std::shared_ptr<const bom::AsPrinted>> printed;
+               if (ctx.bomStore)
+                   for (auto& root : ctx.bomStore->roots()) {
+                       auto d = ctx.bomStore->get(root);
+                       if (!d || !d->snapshot || !ctx.project.component(root)) continue;
+                       printed[root] = std::make_shared<const bom::AsPrinted>(bom::asPrinted(ctx.project, *d, root));
+                       products[root] = std::move(*d);
+                   }
+               const bom::MassResult m = bom::massProperties(ctx.project, comp, bodies, products, printed);
+               auto v3 = [](const Eigen::Vector3d& v) { return QVariantList{v.x(), v.y(), v.z()}; };
+               QVariantList known, unknown;
+               for (auto& k : m.known)
+                   known.push_back(QVariantMap{{"what", QString::fromStdString(k.what)}, {"grams", k.grams},
+                                               {"centre", v3(k.centre)}, {"source", QString::fromStdString(k.source)}});
+               for (auto& u : m.unknown) unknown.push_back(QString::fromStdString(u));
+               QVariantMap out{{"grams", m.grams}, {"known", known}, {"unknown", unknown}};
+               out["centre"] = m.known.empty() ? QVariant() : QVariant(v3(m.centre));
+               if (m.cables) out["cables_not_counted"] = true;
                return ctx.toJS(out);
            }});
 

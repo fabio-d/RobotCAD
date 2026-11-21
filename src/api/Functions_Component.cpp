@@ -10,6 +10,7 @@
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
 
+#include <cmath>
 #include <set>
 
 namespace rc::api {
@@ -216,6 +217,48 @@ void registerComponentFunctions(Registry& r) {
                                         "none is for assemblies and holders without material bodies of their own", "bom");
                c.supplyMethod = method;
                c.manufacturingProcess = process.value_or("");
+               return reply(ctx, {{"ok", true}});
+           }});
+
+    r.add({.name = "set_mass",
+           .category = "components",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name", false},
+                    {"grams", "number", "its mass in grams (a datasheet's); 0 or null: unknown again", false},
+                    {"options", "{ centre?: string }", "centre: an anchor at its centre of mass (a point or frame); default: the centre of its bodies' volume", true}},
+           .returns = "{ ok: true }",
+           .summary = "Declare a Component's mass (and centre of mass), for mass_properties [MASS-1]",
+           .description = "A Component's mass is unknown until declared: nothing is guessed from a density [MASS-1]. Declare "
+                          "it for purchased parts (servos, screws, boards: from their datasheet) and other parts that are not "
+                          "printed. Printed parts (fdm, resin) get theirs from their print group's sliced G-code instead, so "
+                          "they are refused here. The centre of mass is the centre of the Component's bodies' volume unless "
+                          "`centre` names an anchor of it (a servo's motor side is heavier). A design edit: undoable, saved.",
+           .reply = "{ ok: true }.",
+           .errors = {"unknown Component", "a printed Component (its mass comes from its G-code)", "grams below 0",
+                      "unknown anchor, or not a point or frame"},
+           .guides = {"bom"},
+           .setup = "create_component(\"parts::Servo\", \"A servo. Origin at its base, Z up.\", {supply_method: \"purchased\"});",
+           .example = "return set_mass(\"parts::Servo\", 9);",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               const double grams = a.size() > 1 && (a[1].isNull() || a[1].isUndefined()) ? 0 : argNumber(ctx, a, 1, "grams");
+               QJSValue opts = argObject(ctx, a, 2, "options");
+               const Component& cur = ctx.component(comp);
+               if (cur.manufacturingProcess == "fdm" || cur.manufacturingProcess == "resin")
+                   throw reject("invalid_argument", "set_mass: " + q(comp) + " is printed (" + cur.manufacturingProcess +
+                                "): its mass comes from its print group's sliced G-code (infill and walls included)",
+                                "slice its group in View > Print Plan; mass_properties then knows it", "bom");
+               if (!(grams >= 0) || !std::isfinite(grams)) throw badArgument(ctx, "grams is 0 or more");
+               std::string centre = field(opts, "centre").value_or("");
+               if (!centre.empty()) {
+                   const Anchor* an = cur.anchor(centre);
+                   if (!an) throw reject("unknown_anchor", "set_mass: " + q(comp) + " has no anchor " + q(centre), {}, "anchors");
+                   if (an->type != "point" && an->type != "frame")
+                       throw badArgument(ctx, "the centre is a point or frame anchor; " + q(centre) + " is a " + an->type);
+               }
+               Component& c = ctx.editComponent(comp);
+               c.mass = grams;
+               c.massCentre = grams > 0 ? centre : std::string();
                return reply(ctx, {{"ok", true}});
            }});
 
@@ -1306,6 +1349,8 @@ void registerComponentFunctions(Registry& r) {
                out["name"] = QString::fromStdString(c.qualifiedName);
                out["doc"] = QString::fromStdString(c.doc);
                out["template"] = c.isTemplate();
+               if (c.mass > 0) out["mass_g"] = c.mass;   // [MASS-1]
+               if (!c.massCentre.empty()) out["mass_centre"] = QString::fromStdString(c.massCentre);
                if (!c.notes.empty()) out["notes"] = toVariant(c.notes);
                QVariantList params, dims, anchors, layers, sketches, features, cons, checks, exps;
                for (auto& p : c.parameters) {

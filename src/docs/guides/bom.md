@@ -151,6 +151,12 @@ and "printed up to %" [PLAN-12]. For agents:
   planar face" or "as modelled"), `down` (the outward normal put on the bed, in the part's own frame), `area_mm2`
   (what stands on the bed), `footprint` and `height_mm`. Both build the product: a few seconds.
 
+## Mass and centre of mass
+`mass_properties(C, {pose?, instance?})` counts known masses only [MASS-1]: printed parts from their sliced G-code
+(plastic fed, no supports), purchased Components and others with `set_mass(C, grams, {centre?})` (a datasheet's mass;
+the centre at an anchor, else the centre of their volume). Everything else is listed in `unknown` with why. The user
+sees it with View > Centre of mass (of the selection, else of the active parts).
+
 ## Export for a laser cutter
 The **export_laser tool** writes each laser part of a product (`manufacturing_process: "laser"`) as DXF (R12: lines,
 arcs, circles on layer CUT) and SVG, `<part id>_x<quantity>`, in `exports/<Product>/laser` [LASER-1]: the outline

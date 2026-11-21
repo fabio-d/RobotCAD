@@ -186,6 +186,11 @@ void View3D::setToolpaths(std::vector<SceneToolpaths> paths) {
     update();
 }
 
+void View3D::setMarker(std::optional<Marker> m) {
+    marker_ = std::move(m);
+    update();
+}
+
 void View3D::setReplaced(const std::set<std::string>& ids) {
     if (ids == replaced_) return;
     replaced_ = ids;
@@ -193,7 +198,7 @@ void View3D::setReplaced(const std::set<std::string>& ids) {
 }
 
 bool View3D::isHidden(const std::string& id) const {
-    if (hidden_.count(id) || replaced_.count(id)) return true;
+    if (hidden_.count(id)) return true;
     // An instance hides everything under it: "instance:cyl" hides "instance:cyl/solid".
     // A layer row hides every body of that layer: "instance:cyl/solid" hides "instance:cyl/solid#2".
     for (auto& h : hidden_)
@@ -511,7 +516,7 @@ void View3D::drawBodiesXRay(const QMatrix4x4& mvp, const QMatrix4x4& view) {
     auto hoveredBody = [&](const SceneBody& b) { return hoverId_ == b.id || isHighlighted(b.id); };
     bool anyHover = !hoverId_.empty() || !highlighted_.empty();
     const bool isolate = anyHover && (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier);
-    auto visible = [&](const SceneBody& b) { return !isHidden(b.id) && !hiddenKinds_.count(b.kind); };
+    auto visible = [&](const SceneBody& b) { return !isHidden(b.id) && !replaced_.count(b.id) && !hiddenKinds_.count(b.kind); };
     if (ensureOitTargets()) {
         const GLuint screen = defaultFramebufferObject();
         glDisable(GL_DEPTH_TEST);
@@ -718,7 +723,7 @@ void View3D::paintGL() {
             auto& b = scene_.bodies[i];
             // [UI-S2] Outside the entered instance: ghosted with the construction bodies.
             const bool ghost = b.construction || !inContext(b.id);
-            if (isHidden(b.id) || hiddenKinds_.count(b.kind) || ghost != (pass == 1)) continue;
+            if (isHidden(b.id) || replaced_.count(b.id) || hiddenKinds_.count(b.kind) || ghost != (pass == 1)) continue;
             QColor c = isHighlighted(b.id) || hoverId_ == b.id ? QColor("#E04040")
                        : covers(selected_, b.id)                ? QColor("#F09020")
                                                                 : b.colour;
@@ -735,7 +740,7 @@ void View3D::paintGL() {
     flat_.bind();
     flat_.setUniformValue("mvp", mvp);
     for (size_t i = 0; i < scene_.bodies.size(); ++i) {
-        if (isHidden(scene_.bodies[i].id) || hiddenKinds_.count(scene_.bodies[i].kind)) continue;
+        if (isHidden(scene_.bodies[i].id) || replaced_.count(scene_.bodies[i].id) || hiddenKinds_.count(scene_.bodies[i].kind)) continue;
         QColor edge(30, 30, 30);
         if (xray_) {
             const bool hov = hoverId_ == scene_.bodies[i].id || isHighlighted(scene_.bodies[i].id);
@@ -1384,11 +1389,38 @@ void View3D::drawOverlay() {
             drawLines({measurement_.a, measurement_.b}, QColor("#202020"), GL_LINES, 2.5f);
         }
     }
+    if (marker_) {   // [MASS-3] the plumb line, and a cross where it meets the ground
+        const QVector3D g(marker_->at.x(), marker_->at.y(), marker_->groundZ);
+        drawLines({marker_->at, g}, QColor("#303030"), GL_LINES, 1.5f);
+        const float c = pixelSize() * 8;
+        drawLines({g - QVector3D(c, 0, 0), g + QVector3D(c, 0, 0), g - QVector3D(0, c, 0), g + QVector3D(0, c, 0)}, QColor("#303030"), GL_LINES, 1.5f);
+    }
     glEnable(GL_DEPTH_TEST);
     flat_.release();
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (marker_) {   // [MASS-3] the classic quartered ball, constant size
+        const QPointF p = toScreen(marker_->at);
+        const qreal r = 9;
+        const QRectF box(p.x() - r, p.y() - r, 2 * r, 2 * r);
+        painter.setPen(Qt::NoPen);
+        for (int k = 0; k < 4; ++k) {
+            painter.setBrush(k % 2 ? Qt::white : Qt::black);
+            painter.drawPie(box, k * 90 * 16, 90 * 16);
+        }
+        painter.setPen(QPen(Qt::black, 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(box);
+        if (!marker_->label.isEmpty()) {
+            QRectF t = painter.boundingRect(QRectF(p.x() + r + 6, p.y() - 10, 400, 20), Qt::AlignLeft | Qt::AlignVCenter, marker_->label).adjusted(-4, -2, 4, 2);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(255, 255, 255, 220));
+            painter.drawRoundedRect(t, 3, 3);
+            painter.setPen(QColor("#202020"));
+            painter.drawText(t, Qt::AlignCenter, marker_->label);
+        }
+    }
     // Help boxes stack at the top left (as in screenshot mode): the entered instance first.
     qreal top = 10;
     if (!context_.empty()) {
