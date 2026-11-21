@@ -37,6 +37,8 @@ public slots:
     void openElement(const QString& qn, const QString& kind);   // "component" or "material"
     void addFavourite(const QString& qn, const QString& kind);
     void refreshFavourites();
+    void loadFavourites();
+    void saveFavourites();
     void refreshScreenshotState();
     void setXRay(bool on);
     void highlightInView(const std::string& id);   // as hovering an outline row (UI checks)
@@ -125,6 +127,8 @@ private:
     QTreeWidget* tree_ = nullptr;
     QTreeWidget* outline_ = nullptr;
     QListWidget* favourites_ = nullptr;
+    std::vector<std::pair<QString, QString>> favouriteList_;   // qualified name, kind; saved with Save
+    bool favouritesDirty_ = false;
     std::set<std::string> shownKinds_{"material"};   // the outline's filter
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* problems_ = nullptr;

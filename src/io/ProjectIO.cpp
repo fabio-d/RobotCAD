@@ -1020,6 +1020,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     std::set<std::string> folders;
     for (auto& rel : rels) {
         if (rel.startsWith(".git/") || rel == ".git" || rel == ".gitignore") continue;
+        if (rel == "favourites.json") continue;   // the UI's favourites (view state, not design)
         std::string relS = rel.toStdString();
         if (!isOwnedFile(rel)) {
             p.unknownFiles.push_back(relS);

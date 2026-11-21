@@ -18,7 +18,11 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QComboBox>
@@ -165,6 +169,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     splitDockWidget(projectDock, favouritesDock, Qt::Vertical);
     resizeDocks({projectDock, favouritesDock}, {660, 330}, Qt::Vertical);
     resizeDocks({outlineDock, projectDock}, {340, 300}, Qt::Horizontal);
+    loadFavourites();
 
     // Centre: one tab per opened Component (a 3D view beside the XML).
     tabs_ = new QTabWidget;
@@ -478,7 +483,12 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         const QString qn = it->data(Qt::UserRole).toString(), kind = it->data(Qt::UserRole + 1).toString();
         QMenu m;
         m.addAction("Open", this, [this, qn, kind] { openElement(qn, kind); });
-        m.addAction("Remove from favourites", this, [this, it] { delete favourites_->takeItem(favourites_->row(it)); });
+        m.addAction("Remove from favourites", this, [this, qn] {
+            std::erase_if(favouriteList_, [&](const auto& f) { return f.first == qn; });
+            favouritesDirty_ = true;
+            refreshFavourites();
+            refreshStatus();
+        });
         m.exec(favourites_->viewport()->mapToGlobal(p));
     });
     connect(favourites_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
@@ -589,22 +599,26 @@ void MainWindow::openMaterial(const QString& qn) {
     tabs_->setCurrentWidget(panel);
 }
 
-// [UI-L4] A favourite shows the element's icon and short name; the full name is the tooltip.
+// [UI-L4] Favourites are view state, not design: favouriteList_ is the user's list, written to favourites.json in
+// the project root by Save (with the design; no revision of their own). The list widget shows the entries whose
+// element is in the current revision: one deleted or renamed is hidden, not forgotten, so undoing the change
+// brings it back; Save writes only the entries the saved project has, so the file forgets it then.
 void MainWindow::addFavourite(const QString& qn, const QString& kind) {
-    for (int i = 0; i < favourites_->count(); ++i)
-        if (favourites_->item(i)->data(Qt::UserRole).toString() == qn) return;
-    auto* it = new QListWidgetItem;
-    it->setData(Qt::UserRole, qn);
-    it->setData(Qt::UserRole + 1, kind);
-    favourites_->addItem(it);
+    for (auto& f : favouriteList_)
+        if (f.first == qn) return;
+    favouriteList_.push_back({qn, kind});
+    favouritesDirty_ = true;
     refreshFavourites();
+    refreshStatus();
 }
 
+// A favourite shows the element's icon and short name; the full name is the tooltip.
 void MainWindow::refreshFavourites() {
     auto project = session_->revisions().current().project;
-    for (int i = favourites_->count() - 1; i >= 0; --i) {
-        QListWidgetItem* it = favourites_->item(i);
-        const std::string qn = it->data(Qt::UserRole).toString().toStdString();
+    favourites_->clear();
+    for (auto& [qnQ, kind] : favouriteList_) {
+        const std::string qn = qnQ.toStdString();
+        auto* it = new QListWidgetItem;
         if (const Component* c = project->component(qn)) {
             it->setIcon(icons::component(c->isTemplate()));
             it->setText(q(signature(leafOf(qn), *c, false)));
@@ -614,9 +628,48 @@ void MainWindow::refreshFavourites() {
             it->setText(q(leafOf(qn)));
             it->setToolTip(q(qn + " (material)" + (m->doc.empty() ? "" : "\n" + m->doc)));
         } else {
-            delete favourites_->takeItem(i);   // deleted or renamed
+            delete it;   // deleted or renamed in this revision: hidden
+            continue;
+        }
+        it->setData(Qt::UserRole, qnQ);
+        it->setData(Qt::UserRole + 1, kind);
+        favourites_->addItem(it);
+    }
+}
+
+static QString favouritesPath(const std::string& root) { return QDir(QString::fromStdString(root)).filePath("favourites.json"); }
+
+void MainWindow::loadFavourites() {
+    QFile f(favouritesPath(session_->revisions().current().project->root));
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonArray list = QJsonDocument::fromJson(f.readAll()).object().value("favourites").toArray();
+        for (const auto& v : list) {
+            const QJsonObject o = v.toObject();
+            const QString qn = o.value("name").toString();
+            if (!qn.isEmpty()) favouriteList_.push_back({qn, o.value("kind").toString()});
         }
     }
+    refreshFavourites();
+}
+
+// After a successful save: the entries the saved project has. The file goes when the list is empty.
+void MainWindow::saveFavourites() {
+    auto project = session_->revisions().current().project;
+    const QString path = favouritesPath(project->root);
+    QJsonArray list;
+    for (auto& [qn, kind] : favouriteList_)
+        if (project->component(qn.toStdString()) || project->material(qn.toStdString()))
+            list.append(QJsonObject{{"name", qn}, {"kind", kind}});
+    if (list.isEmpty()) {
+        if (QFile::exists(path) && !QFile::remove(path)) return statusBar()->showMessage("Could not remove favourites.json", 8000);
+        favouritesDirty_ = false;
+        return;
+    }
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return statusBar()->showMessage("Could not write favourites.json", 8000);
+    f.write(QJsonDocument(QJsonObject{{"favourites", list}}).toJson());
+    if (!f.commit()) return statusBar()->showMessage("Could not write favourites.json", 8000);
+    favouritesDirty_ = false;
 }
 
 // [UI-SH1] While the current tab shows a screenshot, the actions that would change the view behind
@@ -1420,12 +1473,12 @@ void MainWindow::refreshStatus() {
     statusMcp_->setText("MCP: " + server_->url());
     // Unsaved changes: the usual "*" after the project in the window title.
     setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root) + "[*]");
-    setWindowModified(session_->unsaved());
+    setWindowModified(session_->unsaved() || favouritesDirty_);
 }
 
 // Closing with unsaved changes asks first; a call the model is running is waited for.
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (!session_->unsaved()) {
+    if (!session_->unsaved() && !favouritesDirty_) {
         e->accept();
         return;
     }
@@ -1433,7 +1486,8 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     const bool design = !session_->revisions().isSaved(), plans = session_->planUnsaved();
     const QString what = design && plans ? "The design and the print plans have changes"
                          : plans           ? "The bills of materials or print plans have changes"
-                                           : "The design has changes";
+                         : design          ? "The design has changes"
+                                           : "The favourites have changes";
     auto choice = QMessageBox::question(this, "Unsaved changes", what + " that are not saved. Save them before closing?",
                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (choice == QMessageBox::Cancel) {
@@ -1449,6 +1503,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
             e->ignore();
             return;
         }
+        saveFavourites();
     }
     e->accept();
 }
@@ -1458,8 +1513,12 @@ void MainWindow::save() {
     connect(watcher, &QFutureWatcher<script::ToolReply>::finished, this, [this, watcher] {
         auto r = watcher->result();
         watcher->deleteLater();
-        if (r.isError) QMessageBox::warning(this, "Save", q(r.text));
-        else statusBar()->showMessage(q(r.text), 5000);
+        if (r.isError) {
+            QMessageBox::warning(this, "Save", q(r.text));
+        } else {
+            statusBar()->showMessage(q(r.text), 5000);
+            saveFavourites();
+        }
         refreshStatus();
     });
     watcher->setFuture(session_->submitInternal("save", {}));
