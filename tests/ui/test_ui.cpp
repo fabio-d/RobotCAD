@@ -51,12 +51,13 @@ class TestUi : public QObject {
 private slots:
     // [SLC-5] Edit > Preferences: a tab per slicer, its executable and its templates (test settings only).
     void preferencesDialog() {
-        QStandardPaths::setTestModeEnabled(true);
+        // A settings folder of its own: never the user's, nor one another test running at the same time uses.
+        QTemporaryDir home;
+        const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME"), oldData = qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+        qputenv("XDG_DATA_HOME", home.filePath("data").toUtf8());
         const std::string id = "prusa-slicer";
-        for (auto& e : slicer::templates(id)) {
-            std::string why;
-            slicer::removeTemplate(id, e.name, why);
-        }
+        QVERIFY(QString::fromStdString(slicer::templateDirectory(id)).startsWith(home.path()));
         PreferencesDialog dlg;
         QCOMPARE(dlg.tabs()->count(), int(slicer::slicers().size()));
         QCOMPARE(dlg.tabs()->tabText(0), QString("PrusaSlicer"));
@@ -69,7 +70,10 @@ private slots:
         emit path->editingFinished();
         QCOMPARE(slicer::executableOverride(id), std::string("/opt/x/prusa-slicer"));
         slicer::setExecutableOverride(id, "");
-        QStandardPaths::setTestModeEnabled(false);
+        qputenv("XDG_CONFIG_HOME", oldConfig);
+        qputenv("XDG_DATA_HOME", oldData);
+        if (oldConfig.isEmpty()) qunsetenv("XDG_CONFIG_HOME");
+        if (oldData.isEmpty()) qunsetenv("XDG_DATA_HOME");
     }
 
     // [UI-V5] Rulers: vertex to vertex with components; face to vertex; Shift+click steps deeper; Ctrl+click axes.

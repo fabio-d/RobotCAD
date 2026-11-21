@@ -5,8 +5,8 @@
 // writing and reading a group's project file, the out-of-date check, slicing and reading toolpaths come later.
 //
 // Global, per-user settings (not per project): each slicer's templates (PrusaSlicer project files copied into the
-// user's data folder) and how to launch it. Kept with QStandardPaths / QSettings, so tests can switch them to
-// test locations with QStandardPaths::setTestModeEnabled(true).
+// user's data folder) and how to launch it, in QStandardPaths' generic config and data folders (on Linux
+// $XDG_CONFIG_HOME/RobotCAD and $XDG_DATA_HOME/RobotCAD: tests point those at temporary folders).
 #pragma once
 
 #include <array>
@@ -20,6 +20,8 @@ namespace rc::slicer {
 struct TemplateInfo {
     std::string printer, print, filament;   // the slicer's profile names
     std::string nozzle;                     // mm, as the slicer writes it ("0.4")
+    std::string infill;                     // density and pattern: "30% grid"
+    std::string supports;                   // as the slicer's plater says it: "Build plate only (snug)", "None"
     std::optional<std::array<double, 3>> bed;   // width, depth, height in mm, when the template says
     std::string summary() const;            // "Original Prusa MK4S HF0.4 nozzle · 0.25mm SPEED · Prusament PLA"
 };

@@ -54,6 +54,17 @@ std::optional<TemplateInfo> PrusaSlicer::templateInfo(const std::string& file, s
     info.print = get("print_settings_id");
     info.filament = QString::fromStdString(get("filament_settings_id")).replace("\";\"", ", ").toStdString();
     info.nozzle = get("nozzle_diameter");
+    info.infill = get("fill_density");
+    if (!get("fill_pattern").empty()) info.infill += (info.infill.empty() ? "" : " ") + get("fill_pattern");
+    // The plater's Supports choice, from the three settings behind it; then the style.
+    if (get("support_material") == "1") {
+        if (get("support_material_auto") == "0") info.supports = "Support enforcers only";
+        else if (get("support_material_buildplate_only") == "1") info.supports = "Build plate only";
+        else info.supports = "Everywhere";
+        if (!get("support_material_style").empty()) info.supports += " (" + get("support_material_style") + ")";
+    } else if (v.count("support_material")) {
+        info.supports = "None";
+    }
     // bed_shape = 0x0,250x0,250x210,0x210 (the bed's outline); max_print_height = 220
     const QStringList corners = qs(get("bed_shape")).split(',', Qt::SkipEmptyParts);
     if (corners.size() >= 3) {

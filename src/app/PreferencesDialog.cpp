@@ -66,7 +66,7 @@ public:
         tl->addWidget(hint);
         list_ = new QTreeWidget;
         list_->setObjectName("templates");
-        list_->setHeaderLabels({"Name", "Printer", "Print", "Filament"});
+        list_->setHeaderLabels({"Name", "Printer", "Print", "Filament", "Infill", "Supports"});
         list_->setRootIsDecorated(false);
         list_->setSelectionMode(QAbstractItemView::SingleSelection);
         list_->setEditTriggers(QAbstractItemView::EditKeyPressed);
@@ -165,23 +165,25 @@ private:
                 it->setText(1, qs(info->printer));
                 it->setText(2, qs(info->print));
                 it->setText(3, qs(info->filament));
+                it->setText(4, qs(info->infill));
+                it->setText(5, qs(info->supports));
                 QString tip = qs(e.file);
                 if (!info->nozzle.empty()) tip += "\nNozzle " + qs(info->nozzle) + " mm";
                 if (info->bed) tip += QString("\nBed %1 x %2 x %3 mm").arg((*info->bed)[0]).arg((*info->bed)[1]).arg((*info->bed)[2]);
-                for (int c = 0; c < 4; ++c) it->setToolTip(c, tip);
+                for (int c = 0; c < list_->columnCount(); ++c) it->setToolTip(c, tip);
             } else {
                 it->setText(1, "unreadable: " + qs(why));
             }
             if (e.isDefault) {
                 QFont f = it->font(0);
                 f.setBold(true);
-                for (int c = 0; c < 4; ++c) it->setFont(c, f);
+                for (int c = 0; c < list_->columnCount(); ++c) it->setFont(c, f);
                 it->setToolTip(0, it->toolTip(0) + "\nThe default template");
                 it->setText(0, qs(e.name));
             }
             if (e.name == keep) current = it;
         }
-        for (int c = 0; c < 3; ++c) list_->resizeColumnToContents(c);
+        for (int c = 0; c < list_->columnCount() - 1; ++c) list_->resizeColumnToContents(c);
         if (current) list_->setCurrentItem(current);
         reloading_ = false;
         updateButtons();
