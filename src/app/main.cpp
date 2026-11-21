@@ -2,7 +2,7 @@
 // The MCP server exists while this GUI application runs [MCP-1]; there is no
 // headless mode.
 //
-// Usage: robotcad [project-directory] [--port N]
+// Usage: robotcad [project-directory] [--port N] [--no-delete-stale-files] (see --help)
 #include "app/MainWindow.h"
 #include "io/ProjectIO.h"
 #include "mcp/McpServer.h"
@@ -53,6 +53,10 @@ int main(int argc, char** argv) {
     QCommandLineOption hlOpt("highlight", "Highlight this item id in the opened view, as hovering its outline row does "
                                           "(for checking the UI, e.g. \"layer:shell\").", "id");
     parser.addOption(hlOpt);
+    QCommandLineOption staleOpt("no-delete-stale-files", "[SAVE-7] Keep the files of elements that no longer exist on disk "
+                                                         "without asking (by default a save asks whether to delete them). "
+                                                         "Implied with -platform offscreen.");
+    parser.addOption(staleOpt);
     parser.process(app);
     QString dir = parser.positionalArguments().value(0, QDir::currentPath());
     QDir().mkpath(dir);
@@ -83,6 +87,7 @@ int main(int argc, char** argv) {
 
     rc::solver::timing::mark("loaded");
     rc::app::MainWindow window(&session, &server);
+    window.setKeepStaleFiles(parser.isSet(staleOpt) || QGuiApplication::platformName() == "offscreen");
     window.show();
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
     if (parser.isSet(xrayOpt)) window.setXRay(true);

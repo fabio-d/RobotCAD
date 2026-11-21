@@ -1516,6 +1516,10 @@ void MainWindow::askAboutStaleFiles() {
     if (askingStale_) return;
     askingStale_ = true;
     for (auto stale = session_->takeStaleFiles(); !stale.empty(); stale = session_->takeStaleFiles()) {
+        if (keepStaleFiles_) {
+            statusBar()->showMessage(QString("Kept %1 file(s) of removed elements on disk (--no-delete-stale-files)").arg(stale.size()), 8000);
+            continue;
+        }
         QStringList list;
         for (auto& f : stale) list << q(f);
         QMessageBox box(QMessageBox::Question, "Files to delete",

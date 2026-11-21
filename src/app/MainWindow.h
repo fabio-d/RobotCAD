@@ -29,6 +29,8 @@ namespace rc::app {
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    // [SAVE-7] Keep the files of removed elements on disk without asking (--no-delete-stale-files).
+    void setKeepStaleFiles(bool keep) { keepStaleFiles_ = keep; }
     MainWindow(script::Session* session, mcp::McpServer* server, QWidget* parent = nullptr);
 
 public slots:
@@ -131,6 +133,7 @@ private:
     std::vector<std::pair<QString, QString>> favouriteList_;   // qualified name, kind; saved with Save
     bool favouritesDirty_ = false;
     bool askingStale_ = false;
+    bool keepStaleFiles_ = false;   // [SAVE-7] --no-delete-stale-files: never ask, never delete
     std::set<std::string> shownKinds_{"material"};   // the outline's filter
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* problems_ = nullptr;
