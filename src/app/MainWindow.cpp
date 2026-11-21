@@ -244,14 +244,8 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     planPage_ = new PrintPlanPanel(session_);
     planPage_->hide();
-    // [PLAN-5] Export a group (or all) to 3MF: a folder, then the window's own job (not an MCP call).
+    // [PLAN-5, PLAN-8] Export a group (or all) into the print plan folder: the window's own job (not an MCP call).
     connect(planPage_, &PrintPlanPanel::exportRequested, this, [this](QString root, QString group) {
-        auto project = session_->revisions().current().project;
-        const QString dir = QFileDialog::getExistingDirectory(
-            this, group.isEmpty() ? "Export every print group of " + root : "Export print group " + group,
-            q(bom::defaultExportDirectory(*project, root.toStdString())));
-        if (dir.isEmpty()) return;
-        QDir().mkpath(dir);
         auto* w = new QFutureWatcher<script::ToolReply>(this);
         connect(w, &QFutureWatcher<script::ToolReply>::finished, this, [this, w] {
             auto r = w->result();
@@ -261,7 +255,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
             else QMessageBox::information(this, "Export 3MF", q(r.text));
         });
         setBusy(true);
-        w->setFuture(session_->submitInternal("export_print_plan", QJsonObject{{"root", root}, {"group", group}, {"directory", dir}}));
+        w->setFuture(session_->submitInternal("export_print_plan", QJsonObject{{"root", root}, {"group", group}}));
     });
 
     // Menus and tool bar.

@@ -4,6 +4,7 @@
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
 #include "render/ViewImage.h"
+#include "slicer/Slicer.h"
 
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
@@ -496,9 +497,19 @@ QVariantMap toVariant(const Snapshot* s, const std::string& root, bool stale, co
 // [PLAN-*] Print plans and the plan file.
 
 std::string planFilePath(const std::string& root) {
-    std::string p = io::componentPath(root);
-    const std::string suffix = ".component.xml";
-    return p.substr(0, p.size() - suffix.size()) + ".printplan.json";
+    std::string p = root;
+    for (size_t i; (i = p.find("::")) != std::string::npos;) p.replace(i, 2, "/");
+    return kPrintPlanFolder + "/" + p + "/plan.json";
+}
+
+std::string planFileRoot(const std::string& rel) {
+    const std::string head = kPrintPlanFolder + "/", tail = "/plan.json";
+    if (rel.size() <= head.size() + tail.size() || rel.compare(0, head.size(), head) != 0 ||
+        rel.compare(rel.size() - tail.size(), tail.size(), tail) != 0)
+        return {};
+    std::string p = rel.substr(head.size(), rel.size() - head.size() - tail.size());
+    for (size_t i; (i = p.find('/')) != std::string::npos;) p.replace(i, 1, "::");
+    return isValidQualifiedName(p) ? p : std::string();
 }
 
 namespace {
@@ -555,13 +566,16 @@ std::string toJson(const RootData& d, const std::string& root) {
     QJsonObject notes;
     for (auto& [id, t] : d.notes) notes[qs(id)] = qs(t);
     o["notes"] = notes;
+    QJsonObject aliases;
+    for (auto& [a, b] : d.aliases) aliases[qs(a)] = qs(b);
+    if (!aliases.isEmpty()) o["renamed_parts"] = aliases;
     QJsonObject plan;
     plan["bed"] = numbers3(d.plan.bed);
     QJsonArray groups;
     for (auto& g : d.plan.groups) {
         QJsonArray entries;
         for (auto& e : g.entries) entries.push_back(QJsonObject{{"part", qs(e.part)}, {"count", e.count}});
-        groups.push_back(QJsonObject{{"name", qs(g.name)}, {"settings", qs(g.settings)}, {"template", qs(g.templateFile)},
+        groups.push_back(QJsonObject{{"name", qs(g.name)}, {"settings", qs(g.settings)},
                                      {"done", g.done}, {"entries", entries}});
     }
     plan["groups"] = groups;
@@ -631,6 +645,8 @@ std::optional<RootData> fromJson(const std::string& text, std::string* error) {
     }
     const QJsonObject notes = o.value("notes").toObject();
     for (auto it = notes.begin(); it != notes.end(); ++it) d.notes[it.key().toStdString()] = ss(it.value());
+    const QJsonObject aliases = o.value("renamed_parts").toObject();
+    for (auto it = aliases.begin(); it != aliases.end(); ++it) d.aliases[it.key().toStdString()] = ss(it.value());
     QJsonObject plan = o.value("plan").toObject();
     if (plan.contains("bed")) d.plan.bed = numbers3(plan.value("bed"));
     std::set<std::string> names;
@@ -641,7 +657,6 @@ std::optional<RootData> fromJson(const std::string& text, std::string* error) {
         if (g.name.empty()) return fail("a print group without a name");
         if (!names.insert(g.name).second) return fail("two print groups named `" + g.name + "`");
         g.settings = ss(go.value("settings"));
-        g.templateFile = ss(go.value("template"));
         g.done = go.value("done").toBool();
         for (auto e : go.value("entries").toArray()) {
             QJsonObject eo = e.toObject();
@@ -652,6 +667,63 @@ std::optional<RootData> fromJson(const std::string& text, std::string* error) {
         d.plan.groups.push_back(std::move(g));
     }
     return d;
+}
+
+std::map<std::string, std::string> renamedParts(const Snapshot& before, const Snapshot& after) {
+    std::set<std::string> oldIds, newIds;
+    for (auto& p : before.parts) oldIds.insert(p.id);
+    for (auto& p : after.parts) newIds.insert(p.id);
+    std::vector<const Part*> gone, fresh;
+    for (auto& p : before.parts)
+        if (!newIds.count(p.id)) gone.push_back(&p);
+    for (auto& p : after.parts)
+        if (!oldIds.count(p.id)) fresh.push_back(&p);
+    auto sameShape = [](const Part& a, const Part& b) {
+        auto near = [](double x, double y) { return std::abs(x - y) <= 1e-6 * std::max({1.0, std::abs(x), std::abs(y)}); };
+        return near(a.volume, b.volume) && near(a.area, b.area);
+    };
+    auto pairs = [&](const Part& o, const Part& n) {
+        if (o.purchased != n.purchased) return false;
+        if (o.copies == n.copies) return o.component == n.component || (o.layer == n.layer && o.body == n.body);
+        return o.component == n.component && o.layer == n.layer && o.body == n.body && o.quantity == n.quantity && sameShape(o, n);
+    };
+    std::map<std::string, std::string> out;
+    for (const Part* o : gone) {
+        const Part* match = nullptr;
+        int count = 0;
+        for (const Part* n : fresh)
+            if (pairs(*o, *n)) match = n, ++count;
+        if (count != 1) continue;
+        int back = 0;   // one to one: no other gone part pairs with it
+        for (const Part* o2 : gone) back += pairs(*o2, *match);
+        if (back == 1) out[o->id] = match->id;
+    }
+    return out;
+}
+
+std::string followRenames(RootData& d, const std::map<std::string, std::string>& renames) {
+    std::string text;
+    for (auto& [from, to] : renames) {
+        text += (text.empty() ? "" : ", ") + from + " -> " + to;
+        for (auto& g : d.plan.groups)
+            for (auto& e : g.entries)
+                if (e.part == from) e.part = to;
+        if (auto it = d.notes.find(from); it != d.notes.end()) {
+            if (!d.notes.count(to)) d.notes[to] = it->second;
+            d.notes.erase(it);
+        }
+        // Earlier aliases follow too (a -> from becomes a -> to); the new one is added.
+        for (auto& [a, cur] : d.aliases)
+            if (cur == from) cur = to;
+        d.aliases[from] = to;
+    }
+    // An alias whose old id is a part again (renamed back, or reused) is dropped; so is one onto itself.
+    std::set<std::string> now;
+    if (d.snapshot)
+        for (auto& p : d.snapshot->parts) now.insert(p.id);
+    for (auto it = d.aliases.begin(); it != d.aliases.end();)
+        it = now.count(it->first) || it->first == it->second ? d.aliases.erase(it) : std::next(it);
+    return text;
 }
 
 std::vector<Assignment> assignments(const RootData& d) {
@@ -719,7 +791,8 @@ std::vector<Problem> planProblems(const RootData& d, const std::string& root) {
     return out;
 }
 
-std::string applyPlanOperations(RootData& d, const QVariantList& operations) {
+std::string applyPlanOperations(RootData& d, const QVariantList& operations,
+                                const std::function<bool(const std::string&)>& filesExist) {
     Plan plan = d.plan;   // all or none
     std::set<std::string> known;
     if (d.snapshot)
@@ -750,11 +823,26 @@ std::string applyPlanOperations(RootData& d, const QVariantList& operations) {
     };
     std::vector<std::string> done;
     int i = 0;
+    std::string at;
+    auto sameIgnoringCase = [](const std::string& a, const std::string& b) {
+        return QString::fromStdString(a).compare(QString::fromStdString(b), Qt::CaseInsensitive) == 0;
+    };
+    // [PLAN-8] A group's name is its files' name.
+    auto validGroupName = [&](const std::string& n, const PlanGroup* self) {
+        if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
+        std::string why;
+        if (!slicer::validFileName(n, why))
+            throw reject("invalid_name", at + q(n) + " cannot be a print group's name: " + why +
+                         " (it names the group's files)", {}, "bom");
+        for (auto& g : plan.groups)
+            if (&g != self && sameIgnoringCase(g.name, n))
+                throw reject("duplicate_name", at + "there is already a group " + q(g.name) + " (names differ by more than case)", {}, "bom");
+    };
     for (auto& v : operations) {
         ++i;
         const QVariantMap op = v.toMap();
         const std::string kind = op.value("op").toString().toStdString();
-        const std::string at = "operation " + std::to_string(i) + " (" + kind + "): ";
+        at = "operation " + std::to_string(i) + " (" + kind + "): ";
         auto partOf = [&](bool mustExist) {
             const std::string p = op.value("part").toString().toStdString();
             if (p.empty()) throw reject("invalid_argument", at + "needs `part`", {}, "bom");
@@ -766,21 +854,19 @@ std::string applyPlanOperations(RootData& d, const QVariantList& operations) {
         {
             if (kind == "add_group") {
                 const std::string n = op.value("name").toString().toStdString();
-                if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
-                for (auto& g : plan.groups)
-                    if (g.name == n) throw reject("duplicate_name", at + "there is already a group " + q(n), {}, "bom");
+                validGroupName(n, nullptr);
                 PlanGroup g;
                 g.name = n;
                 g.settings = op.value("settings").toString().toStdString();
-                g.templateFile = op.value("template").toString().toStdString();
                 plan.groups.push_back(g);
                 done.push_back("added " + q(n));
             } else if (kind == "rename_group") {
                 PlanGroup& g = group(op, "group");
                 const std::string n = op.value("name").toString().toStdString();
-                if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
-                for (auto& o2 : plan.groups)
-                    if (o2.name == n) throw reject("duplicate_name", at + "there is already a group " + q(n), {}, "bom");
+                validGroupName(n, &g);
+                if (filesExist && !sameIgnoringCase(n, g.name) && filesExist(n))
+                    throw reject("duplicate_name", at + "the print plan folder already has files named " + q(n) +
+                                 " (of a group deleted earlier, or put there by hand)", "choose another name, or move those files away", "bom");
                 done.push_back("renamed " + q(g.name) + " to " + q(n));
                 g.name = n;
             } else if (kind == "delete_group") {
@@ -791,7 +877,6 @@ std::string applyPlanOperations(RootData& d, const QVariantList& operations) {
             } else if (kind == "set_group") {
                 PlanGroup& g = group(op, "group");
                 if (op.contains("settings")) g.settings = op.value("settings").toString().toStdString();
-                if (op.contains("template")) g.templateFile = op.value("template").toString().toStdString();
                 if (op.contains("done")) g.done = op.value("done").toBool();
                 done.push_back("set " + q(g.name));
             } else if (kind == "assign") {
@@ -852,7 +937,7 @@ QVariantMap planToVariant(const RootData* d, const std::string& root, bool stale
                 if (!known.count(e.part)) em["missing"] = true;
                 entries.push_back(em);
             }
-            groups.push_back(QVariantMap{{"name", qs(g.name)}, {"settings", qs(g.settings)}, {"template", qs(g.templateFile)},
+            groups.push_back(QVariantMap{{"name", qs(g.name)}, {"settings", qs(g.settings)},
                                          {"done", g.done}, {"entries", entries}});
         }
         for (auto& a : assignments(*d))

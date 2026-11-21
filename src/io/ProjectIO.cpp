@@ -1009,8 +1009,10 @@ bool isBlueprintFile(const QString& rel) {
 }
 
 bool isOwnedFile(const QString& rel) {
+    // [PLAN-8] In the print plan folder only the plan files are ours; the rest belongs to the print plan screen.
+    if (rel.startsWith(QString::fromStdString(bom::kPrintPlanFolder) + "/")) return !bom::planFileRoot(rel.toStdString()).empty();
     return rel == "project.xml" || rel.endsWith(".component.xml") || rel.endsWith(".resolved.xml") ||
-           rel.endsWith(".material.xml") || rel.endsWith(".printplan.json") || isBlueprintFile(rel);
+           rel.endsWith(".material.xml") || isBlueprintFile(rel);
 }
 
 std::string pathToQn(QString rel, const QString& suffix) {
@@ -1076,6 +1078,8 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     for (auto& rel : rels) {
         if (rel.startsWith(".git/") || rel == ".git" || rel == ".gitignore") continue;
         if (rel == "favourites.json") continue;   // the UI's favourites (view state, not design)
+        // [PLAN-8] The groups' 3MF and G-code files: the print plan screen's, not elements or unknown files.
+        if (rel.startsWith(QString::fromStdString(bom::kPrintPlanFolder) + "/") && bom::planFileRoot(rel.toStdString()).empty()) continue;
         std::string relS = rel.toStdString();
         if (!isOwnedFile(rel)) {
             p.unknownFiles.push_back(relS);
@@ -1115,7 +1119,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             std::string qn = pathToQn(rel, ".resolved.xml");
             if (auto rv = resolvedFromXml(text, relS, problems))
                 p.resolved[qn] = std::make_shared<ResolvedValues>(std::move(*rv));
-        } else if (rel.endsWith(".printplan.json")) {
+        } else if (!bom::planFileRoot(relS).empty()) {
             // [PLAN-6] A product's bill of materials, notes and print plan: checked now, taken by the session.
             std::string why;
             if (!bom::fromJson(text, &why)) {
@@ -1127,7 +1131,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
                 problems.push_back(pr);
                 continue;
             }
-            p.printPlanTexts[pathToQn(rel, ".printplan.json")] = text;
+            p.printPlanTexts[bom::planFileRoot(relS)] = text;
         } else if (rel.endsWith(".material.xml")) {
             std::string qn = pathToQn(rel, ".material.xml");
             auto m = materialFromXml(text, relS, problems);

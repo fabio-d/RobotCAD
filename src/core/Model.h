@@ -412,6 +412,9 @@ public:
 // Qualified names [XML-1]: "folder::sub::Name".
 bool isValidIdentifier(const std::string& s);
 bool isValidQualifiedName(const std::string& s);
+// [PLAN-8] "print_plan" is reserved as a top-level folder (the print plans live there): true for that folder and
+// anything in it.
+bool inReservedFolder(const std::string& qn);
 std::string folderOf(const std::string& qn);   // "a::b" for "a::b::C"
 std::string leafOf(const std::string& qn);     // "C"
 

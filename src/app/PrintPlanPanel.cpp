@@ -352,8 +352,6 @@ QWidget* PrintPlanPanel::makeSection(const bom::PlanGroup* group, const std::vec
     if (group) {
         QString info;
         if (!group->settings.empty()) info += q(group->settings).toHtmlEscaped();
-        if (!group->templateFile.empty())
-            info += (info.isEmpty() ? "" : " &middot; ") + QString("template ") + q(group->templateFile).toHtmlEscaped();
         auto* il = new QLabel("<span style='color:#666'>" + info + "</span>");
         head->addWidget(il, 1);
         auto* done = new QCheckBox("Done");
@@ -496,24 +494,12 @@ void PrintPlanPanel::editGroupSettings(const std::string& group) {
     auto* settings = new QLineEdit(q(g->settings));
     settings->setPlaceholderText("e.g. PLA black, 0.2 mm, 3 perimeters");
     f->addRow("Settings:", settings);
-    auto* row = new QHBoxLayout;
-    auto* tmpl = new QLineEdit(q(g->templateFile));
-    tmpl->setPlaceholderText("a PrusaSlicer project (.3mf) saved from its window");
-    row->addWidget(tmpl, 1);
-    auto* browse = new QPushButton("...");
-    connect(browse, &QPushButton::clicked, &dlg, [&] {
-        const QString file = QFileDialog::getOpenFileName(&dlg, "PrusaSlicer project", QString(), "3MF projects (*.3mf)");
-        if (!file.isEmpty()) tmpl->setText(file);
-    });
-    row->addWidget(browse);
-    f->addRow("Template:", row);
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     f->addRow(bb);
     if (dlg.exec() != QDialog::Accepted) return;
-    apply({QVariantMap{{"op", "set_group"}, {"group", q(group)}, {"settings", settings->text().trimmed()},
-                       {"template", tmpl->text().trimmed()}}});
+    apply({QVariantMap{{"op", "set_group"}, {"group", q(group)}, {"settings", settings->text().trimmed()}}});
 }
 
 } // namespace rc::app

@@ -84,6 +84,9 @@ public:
     void setPartNote(const std::string& root, const std::string& part, const std::string& text);
     // [PLAN-2] The window's edit of a print plan (it keeps its own undo). Not a revision.
     void setPlan(const std::string& root, const bom::Plan& plan);
+    // [PLAN-2, PLAN-8] Applies print plan operations (all or none; throws Rejection) and makes the groups' files
+    // follow: renamed with their group, to the trash when it is deleted. Returns what was done. Any thread.
+    std::string editPrintPlan(const std::string& root, const QVariantList& operations);
     // [PLAN-6] Unsaved: the revision differs from the saved one, or a plan (BOM snapshot, note, print plan)
     // changed since the last save.
     bool unsaved() const { return !revisions_.isSaved() || bomStore_.dirty(); }
@@ -113,6 +116,7 @@ signals:
     void staleFilesFound();   // [SAVE-7] a save left files of removed elements on disk (takeStaleFiles)
     void savedChanged();   // the project was saved (or became unsaved) without a new revision
     void bomChanged(QString root);   // [BOM-8] a snapshot, note or print plan changed
+    void printFilesChanged(QString root);   // [PLAN-8] a group's files in print_plan/ were written
 
 private:
     ToolReply dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry);

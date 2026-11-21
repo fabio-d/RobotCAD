@@ -962,7 +962,8 @@ private slots:
     // [MIR-1..4] A mirrored instance: the exact mirror image; its frames are left-handed and mate only to
     // mirrored frames (mirror(F, plane)); its joint turns the other way; its STL is a proper solid.
     void mirroredInstance() {
-        script::Session ses(Project::newProject(""), {});
+        QTemporaryDir projectDir;   // [PLAN-8] the print plan goes into the project's folder
+        script::Session ses(Project::newProject(projectDir.path().toStdString()), {});
         auto r = runFile(ses, "edit", "mirror_bracket.edit.js");
         QVERIFY2(!r.isError && txt(r).contains("left-handed") && txt(r).contains("arm::Bracket (mirrored)"), qPrintable(txt(r)));
         // An ordinary frame and a mirrored one: refused, with the options [MIR-2a].
@@ -1064,8 +1065,8 @@ private slots:
             auto m = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "move"}, {"part", v.toString()}, {"to", "All"}}}}});
             QVERIFY2(!m.isError, qPrintable(txt(m)));
         }
-        r = ses.call("export_print_plan", {{"root", "Main"}, {"directory", dir.filePath("print")}});
-        QVERIFY2(!r.isError && !txt(r).contains("as modelled") && !txt(r).contains("warning"), qPrintable(txt(r)));
+        r = ses.call("export_print_plan", {{"root", "Main"}});
+        QVERIFY2(!r.isError && !txt(r).contains("as modelled") && !txt(r).contains("warning: part"), qPrintable(txt(r)));
     }
 
     void longLevers() {

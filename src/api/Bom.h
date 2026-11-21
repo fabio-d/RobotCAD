@@ -74,7 +74,6 @@ struct PlanEntry {
 struct PlanGroup {
     std::string name;
     std::string settings;      // free text: what to print it with (shown, not interpreted)
-    std::string templateFile;  // a PrusaSlicer project 3MF whose settings the export copies [PLAN-5]
     bool done = false;
     std::vector<PlanEntry> entries;
 };
@@ -91,11 +90,26 @@ struct RootData {
     std::optional<Snapshot> snapshot;
     std::map<std::string, std::string> notes;   // by part id
     Plan plan;
+    // [PLAN-9] Parts renamed since their groups' files were written: old part id -> current id. The export
+    // renames their objects in the files in place (keeping placements and paint). Kept until the old id is used again.
+    std::map<std::string, std::string> aliases;
     bool empty() const { return !snapshot && notes.empty() && plan.groups.empty(); }
 };
 
-// [PLAN-6] The file of a product's BOM data, next to its Component: "robots/Dog.printplan.json".
+// [PLAN-9] Parts that were renamed between two snapshots (a Component, folder, layer or instance renamed):
+// old id -> new id, for ids gone from `before` and new in `after`, paired one to one when they have the same copies
+// and share their Component or layer, or (an instance renamed) the same Component, layer, body and shape.
+std::map<std::string, std::string> renamedParts(const Snapshot& before, const Snapshot& after);
+// Applies renames to the plan entries, the notes and the aliases. Returns "a -> b, ..." ("" when none).
+std::string followRenames(RootData& d, const std::map<std::string, std::string>& renames);
+
+// [PLAN-8] The print plan folder: a reserved top-level folder of the project, one sub-folder per product
+// ("print_plan/robots/Dog/") holding the plan file and the groups' files.
+inline const std::string kPrintPlanFolder = "print_plan";
+// [PLAN-6] The file of a product's BOM data (project-relative): "print_plan/robots/Dog/plan.json".
 std::string planFilePath(const std::string& root);
+// The product whose plan file `rel` is ("" when it is not one).
+std::string planFileRoot(const std::string& rel);
 std::string toJson(const RootData& d, const std::string& root);
 // nullopt with `error` when the text is not a valid plan file.
 std::optional<RootData> fromJson(const std::string& text, std::string* error);
@@ -112,7 +126,10 @@ std::vector<Problem> planProblems(const RootData& d, const std::string& root);
 // [PLAN-2] Applies plan operations, all or none: add_group, rename_group, delete_group, set_group, assign
 // (set a part's count in a group; 0 removes it), move (count from one group to another). Returns a short
 // summary, or throws Rejection.
-std::string applyPlanOperations(RootData& d, const QVariantList& operations);
+// [PLAN-8] Group names are file names (slicer::validFileName), unique ignoring case. `filesExist(name)` says
+// whether a group of that name already has files on disk (a rename onto them is refused).
+std::string applyPlanOperations(RootData& d, const QVariantList& operations,
+                                const std::function<bool(const std::string&)>& filesExist = {});
 QVariantMap planToVariant(const RootData* d, const std::string& root, bool stale, const std::string& reason);
 class Store {
 public:

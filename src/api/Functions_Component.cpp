@@ -161,6 +161,7 @@ void registerComponentFunctions(Registry& r) {
                QJSValue props = argObject(ctx, a, 2, "properties", false);
                if (!isValidQualifiedName(qn))
                    throw reject("invalid_name", "create_component: " + q(qn) + " is not a valid qualified name", {}, "glossary");
+               requireNotReserved(ctx, qn);
                if (ctx.project.elementExists(qn))
                    throw reject("duplicate_name", "create_component: an element named " + q(qn) + " already exists", {}, "glossary");
                requireDoc(ctx, doc, "a Component");
@@ -304,6 +305,7 @@ void registerComponentFunctions(Registry& r) {
                Component copy = ctx.component(from);
                if (!isValidQualifiedName(to) || ctx.project.elementExists(to))
                    throw reject("duplicate_name", "copy_component: " + q(to) + " is not a free, valid qualified name", {}, "glossary");
+               requireNotReserved(ctx, to);
                copy.qualifiedName = to;
                ctx.project.components[to] = std::make_shared<Component>(copy);
                ctx.project.editResolved(to) = ctx.project.resolvedFor(from);

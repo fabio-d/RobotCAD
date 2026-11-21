@@ -80,44 +80,50 @@ user can change them in the window at any time (read before changing), and they 
 with the design.
 
 ## Print plans
-A product's print plan arranges its printed parts (manufactured with `fdm` or `resin`) in **groups**: one 3MF each,
-e.g. a plate, or a set of plates printed with the same settings [PLAN-1]. Each group has a name, a settings summary
-(free text), a PrusaSlicer template (a project 3MF saved from PrusaSlicer's window: its printer, filament and print
-settings are copied into the export) and a done mark.
+A product's print plan arranges its printed parts (manufactured with `fdm` or `resin`) in **groups**: one slicer
+project each (a 3MF for PrusaSlicer), e.g. a plate, or a set of plates printed with the same settings [PLAN-1].
+Each group has a name, a settings summary (free text) and a done mark. A group's name names its files, so it must be
+a valid file name (no `/ \ : * ? " < > |`, no leading or trailing space or dot, not CON, NUL...) and unique ignoring
+case [PLAN-8].
 
 - `print_plan(root)` reads it: groups with their entries (part, count), the parts not fully assigned
   (`ungrouped`), and problems: `part_ungrouped`, `part_missing` (a group holds a part the BOM no longer has),
   `part_larger_than_bed` (no orientation fits the bed), `part_spares` (more than needed: info, not an error).
-- The **edit_print_plan tool** changes it: operations applied in order, all or none: `add_group`, `rename_group`,
-  `delete_group`, `set_group` (settings, template, done), `assign` (a part's count in a group; 0 removes it),
-  `move` (from a group, or from Ungrouped when `from` is omitted, to a group).
+- The **edit_print_plan tool** changes it: operations applied in order, all or none: `add_group`, `rename_group`
+  (its files are renamed too), `delete_group` (its files go to the trash), `set_group` (settings, done), `assign`
+  (a part's count in a group; 0 removes it), `move` (from a group, or from Ungrouped when `from` is omitted, to a
+  group).
 - A part may be split across groups (4 of 8 feet on each of two plates). Counts are for one product; more is spares.
 - After update_bom, entries keep their part ids; a part that is gone shows as missing until removed; new parts are
   ungrouped.
 - The **set_part_note tool** keeps a note on a part (where to buy it, how to print it).
 
-The user edits plans in View > Print Plan at any time (drag tiles between groups, split a count, groups and their
-settings), with that tab's own undo. So **read the plan before changing it**. Like the BOM, plans are kept apart
-from the design's history (undo does not touch them) and reach disk only with **save**, together with the design,
-in `<Product>.printplan.json` beside the product's Component. The window's unsaved mark and the question on close
-count plan changes too.
+The user edits plans in View > Print Plan at any time. So **read the plan before changing it**. Like the BOM, plans
+are kept apart from the design's history (undo does not touch them) and reach disk only with **save**, together with
+the design.
+
+**The print plan folder** [PLAN-8]: everything of a product's print plan lives in `print_plan/<Product path>/` in the
+project (`print_plan/robots/Dog/` for `robots::Dog`): `plan.json` (BOM, notes, groups) and, per group,
+`<group>.3mf` and its G-code. The top-level folder name `print_plan` is reserved: no element folder may use it.
 
 ## Export to 3MF
-The **export_print_plan tool** writes a product's print plan for PrusaSlicer [PLAN-5]: one 3MF per group (or just
-`group`), named after the group, in `exports/<Product>` in the project directory unless `directory` says otherwise.
+The **export_print_plan tool** writes a product's print plan for the slicer [PLAN-5]: one project file per group (or
+just `group`), `print_plan/<Product>/<group>.3mf`.
 
 - Each part of the group is one object named by its part id, lying on its print face, in its material's colour; its
   copies are build items in a grid on the bed (more than fit one bed: the reply says so; PrusaSlicer's Arrange, or
   split the group).
-- A group's **template** (`set_group` with `template`: a project 3MF saved from PrusaSlicer's window, with the
-  printer, filament and print settings chosen) gives the file those settings.
+- **Templates** are the user's, global (Edit > Preferences, per slicer): project files saved from PrusaSlicer's
+  window with the printer, filament and print settings chosen. A template is used only when a group's file is
+  written **anew**: its first export, or a reset (`reset: true`, the old file goes to the trash). `template` names
+  one; by default the user's default template. A group does not remember its template.
 - It needs an up-to-date BOM: after design changes, update_bom, then check the plan.
-- **Exporting again after the user worked on the file in PrusaSlicer** (arranged, rotated, changed settings, saved
-  the project): the file is updated in place [PLAN-7]. Parts are matched by name; a changed part gets its new shape
-  where it lay (its painted supports or seams are lost); added copies and new parts go beside the bed; parts that
-  left the group are removed; the rest of the file is kept. `fresh: true` writes it anew instead.
-- Writing files is not an edit: no revision, nothing to save. The window's Print Plan has an Export button per group
-  and Export all.
+- **Exporting again** (the user may have arranged, rotated, changed settings and saved in PrusaSlicer): the file is
+  updated in place [PLAN-7]. Parts are matched by name; a changed part gets its new shape where it lay (its painted
+  supports or seams are lost); added copies and new parts go beside the bed; parts that left the group are removed;
+  the rest of the file is kept; unchanged parts leave the file untouched.
+- `check: true` writes nothing and says per group whether its file is out of date.
+- Writing files is not an edit: no revision, nothing to save.
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the
   template's settings. Without a template, PrusaSlicer may ask whether the objects are one multi-part object
   ("positioned at multiple heights"): the answer is **No**.

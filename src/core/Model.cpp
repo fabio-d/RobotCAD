@@ -228,6 +228,8 @@ bool isValidQualifiedName(const std::string& s) {
     }
 }
 
+bool inReservedFolder(const std::string& qn) { return qn == "print_plan" || qn.rfind("print_plan::", 0) == 0; }
+
 std::string folderOf(const std::string& qn) {
     auto p = qn.rfind("::");
     return p == std::string::npos ? std::string() : qn.substr(0, p);

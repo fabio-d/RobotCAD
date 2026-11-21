@@ -10,7 +10,9 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,37 @@ struct Command {
     std::string text() const;   // for showing ("flatpak run com.prusa3d.PrusaSlicer")
 };
 
+// [SLC-6] A part's mesh, ready to print: welded, outward winding, resting on z = 0 and centred in x and y (mm).
+struct Mesh {
+    std::vector<std::array<float, 3>> vertices;
+    std::vector<std::array<unsigned, 3>> triangles;
+    std::array<double, 3> size{};   // its box
+};
+
+// [SLC-6] One part of a print group's project file: an object named by the part id, with `copies` instances.
+struct ProjectPart {
+    std::string id;
+    std::string material, colour;   // the material's name and colour "#RRGGBB" ("" = none)
+    const Mesh* mesh = nullptr;
+    int copies = 0;
+};
+struct ProjectRequest {
+    std::string file;                    // the project file to write or update
+    std::string title;                   // "Main - Legs"
+    std::vector<ProjectPart> parts;
+    std::set<std::string> ownIds;        // every part id of the product: other objects are the user's (kept)
+    std::map<std::string, std::string> aliases;   // updateProject: renamed parts, old id -> id (objects renamed in place)
+    std::array<double, 3> bed{250, 210, 220};
+    std::string templateFile;            // newProject: the settings come from this template ("" = none)
+};
+struct ProjectResult {
+    bool ok = false;
+    bool changed = false;                // updateProject: it changed (or, dry run, would change) the file
+    std::string line;                    // what happened, for the reply
+    std::string error;                   // !ok: why (the file is left as it was)
+    std::vector<std::string> warnings;
+};
+
 class Slicer {
 public:
     virtual ~Slicer() = default;
@@ -49,11 +82,28 @@ public:
     virtual Command defaultCommand() const = 0;
     // The program's version line ("PrusaSlicer-2.9.6+..."), by running it; "" with `why` when it does not run.
     virtual std::string probeVersion(const Command& command, std::string& why) const = 0;
+
+    // [SLC-6] A group's project file written anew (first export, or a reset): the parts laid out on the bed, the
+    // template's settings. Replaces the file.
+    virtual ProjectResult newProject(const ProjectRequest& r) const = 0;
+    // [SLC-7] The project file updated in place, keeping what the user did in the slicer: parts matched by name, a
+    // changed part's mesh replaced where it lies, copies added beside the bed or taken away, parts that left the
+    // group removed, objects that are not ours kept; everything else byte for byte. Unchanged parts (to 1 micron)
+    // leave the file untouched. `dryRun`: nothing is written; `changed` says whether it would be (the "out of
+    // date" check).
+    virtual ProjectResult updateProject(const ProjectRequest& r, bool dryRun) const = 0;
+    // [SLC-8] After a group's project file was renamed (from "<old>.<ext>" to `file`): the names it keeps of itself
+    // follow (PrusaSlicer: the model's title and description, each volume's source file). The output's name is not
+    // in it. False with `why` when it could not be patched (the file still works).
+    virtual bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
+                                std::string& why) const = 0;
 };
 
 // The slicers this build knows, in the order the Preferences show them.
 const std::vector<const Slicer*>& slicers();
 const Slicer* slicer(const std::string& id);
+// The slicer the print plan uses (PrusaSlicer, the only one for now).
+const Slicer& current();
 
 // [SLC-3] How to launch a slicer: the user's executable (Preferences), else the slicer's default.
 std::string executableOverride(const std::string& slicerId);   // "" = use the default
@@ -61,7 +111,7 @@ void setExecutableOverride(const std::string& slicerId, const std::string& path)
 Command command(const std::string& slicerId);                   // empty when neither finds it
 
 // [SLC-1] A name that is a valid file name on Linux, macOS and Windows; false with `why` otherwise.
-// Used for template names (and, later, print group names).
+// Used for template names and print group names.
 bool validFileName(const std::string& name, std::string& why);
 
 // [SLC-4] The user's templates for one slicer: project files copied into the user's data folder, named by their

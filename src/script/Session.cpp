@@ -4,6 +4,7 @@
 #include "api/BlueprintTool.h"
 #include "api/Export.h"
 #include "api/PrintExport.h"
+#include "slicer/Slicer.h"
 #include "eval/Poses.h"
 #include "solver/Profile.h"
 
@@ -353,7 +354,16 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         auto before = bomStore_.get(root);
         bom::Snapshot s = bom::compute(*cur.project, root);
         std::string text = bom::changes(before && before->snapshot ? &*before->snapshot : nullptr, s);
-        bomStore_.setSnapshot(root, std::move(s));
+        // [PLAN-9] Renamed parts: the plan, the notes and (at the next export) the groups' files follow.
+        const auto renames = before && before->snapshot ? bom::renamedParts(*before->snapshot, s) : std::map<std::string, std::string>{};
+        std::string followed;
+        bomStore_.update(root, [&](bom::RootData& rd) {
+            rd.snapshot = std::move(s);
+            followed = bom::followRenames(rd, renames);
+        });
+        if (!followed.empty())
+            text += "\nRenamed parts (the print plan and notes follow; the groups' files follow at their next export, keeping "
+                    "placements): " + followed;
         text += "\nStored with the project's plans, apart from the design's history (undo does not change it); it "
                 "reaches disk with save.";
         emit bomChanged(QString::fromStdString(root));
@@ -382,7 +392,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
             } else {
                 const QVariantList ops = args.value("operations").toArray().toVariantList();
                 if (ops.isEmpty()) return {"edit_print_plan needs `operations`: an array of {op, ...}.", {}, true};
-                bomStore_.update(root, [&](bom::RootData& rd) { text = bom::applyPlanOperations(rd, ops); });
+                text = editPrintPlan(root, ops);
                 auto after = bomStore_.get(root);
                 int warnings = 0;
                 for (auto& p : bom::planProblems(*after, root)) warnings += p.severity != Severity::Info;
@@ -405,11 +415,13 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
             return {"export_print_plan needs `root`: a product. " + std::string(root.empty() ? "" : "`" + root + "` does not exist."), {}, true};
         auto d = bomStore_.get(root);
         if (!d) return {"`" + root + "` has no bill of materials yet: call update_bom first, then make its print plan.", {}, true};
-        std::string dir = args.value("directory").toString().toStdString();
-        if (!dir.empty() && QFileInfo(QString::fromStdString(dir)).isRelative() && !cur.project->root.empty())
-            dir = QDir(QString::fromStdString(cur.project->root)).filePath(QString::fromStdString(dir)).toStdString();
-        auto r = bom::exportPrintGroups(*cur.project, *d, root, args.value("group").toString().toStdString(), dir,
-                                        args.value("fresh").toBool());
+        bom::ExportOptions opt;
+        opt.group = args.value("group").toString().toStdString();
+        opt.templateName = args.value("template").toString().toStdString();
+        opt.reset = args.value("reset").toBool();
+        opt.dryRun = args.value("check").toBool();
+        auto r = bom::exportPrintGroups(*cur.project, *d, root, opt);
+        emit printFilesChanged(QString::fromStdString(root));
         return {r.text, {}, !r.ok};
     }
     if (tool == "export_laser") {
@@ -483,9 +495,9 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"update_bom", desc("update_bom"), schema({{"root", "string", "the product: a Component with will_generate_bom", true}}), false},
         {"edit_print_plan", desc("edit_print_plan"),
          schema({{"root", "string", "the product", true},
-                 {"operations", "array", "applied in order, all or none: {op: \"add_group\", name, settings?, template?}, "
+                 {"operations", "array", "applied in order, all or none: {op: \"add_group\", name, settings?}, "
                                          "{op: \"rename_group\", group, name}, {op: \"delete_group\", group}, "
-                                         "{op: \"set_group\", group, settings?, template?, done?}, {op: \"assign\", part, group, count} "
+                                         "{op: \"set_group\", group, settings?, done?}, {op: \"assign\", part, group, count} "
                                          "(count 0 removes), {op: \"move\", part, from?, to, count?} (from omitted: from Ungrouped)", true}}),
          false},
         {"set_part_note", desc("set_part_note"),
@@ -495,8 +507,9 @@ std::vector<Session::ToolInfo> Session::tools() {
         {"export_print_plan", desc("export_print_plan"),
          schema({{"root", "string", "the product", true},
                  {"group", "string", "optional: one print group; default every group", false},
-                 {"directory", "string", "optional: where the files go (relative: in the project directory); default exports/<Product>", false},
-                 {"fresh", "boolean", "optional: write each file anew even when PrusaSlicer saved it (its changes there are lost); default false: such a file is updated in place", false}}),
+                 {"template", "string", "optional: the slicer template (Edit > Preferences) for files written anew; default: the user's default template", false},
+                 {"reset", "boolean", "optional: write existing files anew from the template (the user's changes in the slicer are lost; the old file goes to the trash); default false: existing files are updated in place", false},
+                 {"check", "boolean", "optional: write nothing, only say per group whether its file is out of date", false}}),
          false},
         {"export_laser", desc("export_laser"),
          schema({{"root", "string", "the product", true},
@@ -531,6 +544,48 @@ std::string Session::serverInstructions() {
     s += unsupportedJavaScript();
     s += "\n";
     return s;
+}
+
+std::string Session::editPrintPlan(const std::string& root, const QVariantList& ops) {
+    auto cur = revisions_.current();
+    // [PLAN-8] The groups' files follow their group: renamed with it, to the trash when it is deleted.
+    const slicer::Slicer& sl = slicer::current();
+    const std::vector<std::string> exts{sl.projectExtension(), sl.outputExtension()};
+    auto fileOf = [&](const std::string& g, const std::string& ext) {
+        return cur.project->root.empty() ? std::string() : bom::groupFile(*cur.project, root, g, ext);
+    };
+    auto filesExist = [&](const std::string& g) {
+        for (auto& e : exts)
+            if (!fileOf(g, e).empty() && QFileInfo::exists(QString::fromStdString(fileOf(g, e)))) return true;
+        return false;
+    };
+    std::string text;
+    bomStore_.update(root, [&](bom::RootData& rd) { text = bom::applyPlanOperations(rd, ops, filesExist); });
+    std::string fileNotes;
+    for (auto& v : ops) {
+        const QVariantMap op = v.toMap();
+        const std::string kind = op.value("op").toString().toStdString(), g = op.value("group").toString().toStdString();
+        for (auto& e : exts) {
+            const QString from = QString::fromStdString(fileOf(g, e));
+            if (from.isEmpty() || !QFileInfo::exists(from)) continue;
+            if (kind == "rename_group") {
+                const QString to = QString::fromStdString(fileOf(op.value("name").toString().toStdString(), e));
+                const QString tmp = to + ".renaming";   // a change of case only, on any file system
+                if (!(QFile::rename(from, tmp) && QFile::rename(tmp, to))) {
+                    fileNotes += " Could not rename " + from.toStdString() + " to " + to.toStdString() + ": rename it by hand.";
+                    continue;
+                }
+                std::string why;
+                if (e == sl.projectExtension() &&
+                    !sl.projectRenamed(to.toStdString(), g, op.value("name").toString().toStdString(), why))
+                    fileNotes += " " + to.toStdString() + " was renamed but the names inside it could not follow (" + why + ").";
+            } else if (kind == "delete_group") {
+                if (QFile::moveToTrash(from)) fileNotes += " " + from.toStdString() + " went to the trash.";
+                else fileNotes += " Could not move " + from.toStdString() + " to the trash: it stays.";
+            }
+        }
+    }
+    return text + fileNotes;
 }
 
 void Session::setPlan(const std::string& root, const bom::Plan& plan) {

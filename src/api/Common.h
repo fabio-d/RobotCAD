@@ -32,6 +32,13 @@ inline void checkStopped(script::CallContext& ctx) {
                      "split the work into several smaller calls", "scripts");
 }
 
+// [PLAN-8] The top-level folder `print_plan` holds the print plans: no element or folder in it.
+inline void requireNotReserved(script::CallContext& ctx, const std::string& qn) {
+    if (qn.rfind("print_plan::", 0) == 0)
+        throw reject("invalid_name", ctx.currentFunction + ": " + "`" + qn + "`: the top-level folder `print_plan` is reserved "
+                     "for the print plans (print_plan/<Product>/); choose another folder", {}, "glossary");
+}
+
 // [NAME-1] Names are identifiers, unique per kind of member.
 inline void requireIdentifier(script::CallContext& ctx, const std::string& name, const std::string& what) {
     if (!isValidIdentifier(name))

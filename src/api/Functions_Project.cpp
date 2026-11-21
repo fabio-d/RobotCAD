@@ -23,6 +23,7 @@ void requireQualifiedName(script::CallContext& ctx, const std::string& qn) {
         throw reject("invalid_name", ctx.currentFunction + ": " + q(qn) +
                                          " is not a valid qualified name; write folder::sub::Name with identifiers",
                      {}, "glossary");
+    requireNotReserved(ctx, qn);
 }
 
 void requireFreeElementName(script::CallContext& ctx, const std::string& qn) {
@@ -405,6 +406,9 @@ void registerProjectFunctions(Registry& r) {
         if (!isValidQualifiedName(f))
             throw reject("invalid_name", ctx.currentFunction + ": " + q(f) + " is not a valid folder name; write "
                          "folder or folder::sub with identifiers", {}, "glossary");
+        if (inReservedFolder(f))
+            throw reject("invalid_name", ctx.currentFunction + ": the top-level folder `print_plan` is reserved for the "
+                         "print plans (print_plan/<Product>/); choose another name", {}, "glossary");
     };
 
     r.add({.name = "create_folder",

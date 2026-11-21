@@ -82,6 +82,8 @@ const Slicer* slicer(const std::string& id) {
     return nullptr;
 }
 
+const Slicer& current() { return *slicers().front(); }
+
 std::string executableOverride(const std::string& slicerId) { return setting(slicerId, "executable").toStdString(); }
 
 void setExecutableOverride(const std::string& slicerId, const std::string& path) {

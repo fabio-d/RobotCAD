@@ -167,9 +167,9 @@ private slots:
             QTemporaryDir dir;
             std::set<std::string> known;
             io::saveProject(Project::newProject(dir.path().toStdString()), known);
-            io::writeFileAtomic(dir.filePath("Ghost.printplan.json").toStdString(), "{\"format\": 1, \"root\": \"Ghost\"}");
+            io::writeFileAtomic(dir.filePath("print_plan/Ghost/plan.json").toStdString(), "{\"format\": 1, \"root\": \"Ghost\"}");
             QVERIFY2(refusal(dir.path()).find("Ghost") != std::string::npos, refusal(dir.path()).c_str());
-            io::writeFileAtomic(dir.filePath("Ghost.printplan.json").toStdString(), "{not json");
+            io::writeFileAtomic(dir.filePath("print_plan/Ghost/plan.json").toStdString(), "{not json");
             QVERIFY2(refusal(dir.path()).find("not valid") != std::string::npos, refusal(dir.path()).c_str());
         }
         if (::geteuid() != 0) {   // permissions do not stop root

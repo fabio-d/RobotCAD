@@ -14,6 +14,10 @@ public:
     std::optional<TemplateInfo> templateInfo(const std::string& file, std::string& why) const override;
     Command defaultCommand() const override;
     std::string probeVersion(const Command& command, std::string& why) const override;
+    ProjectResult newProject(const ProjectRequest& r) const override;
+    ProjectResult updateProject(const ProjectRequest& r, bool dryRun) const override;
+    bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
+                        std::string& why) const override;
 };
 
 } // namespace rc::slicer
