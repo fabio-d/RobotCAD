@@ -712,7 +712,7 @@ struct ProductAtHome {
     const geom::Body* bodyOf(const Part& p) {
         const std::string inst = p.copies.empty() ? "" : p.copies.front();
         for (auto& b : built.bodies)
-            if (!b.construction && !b.reference && b.shape && b.instance == inst && b.name == p.body && !b.mesh.empty()) return &b;
+            if (!b.construction && !b.reference && b.route.empty() && b.shape && b.instance == inst && b.name == p.body && !b.mesh.empty()) return &b;
         warnings.push_back("part " + q(p.id) + " was not found in the product as built now: left out");
         return nullptr;
     }

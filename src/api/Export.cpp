@@ -149,7 +149,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     std::vector<Part> parts;
     int skipped = 0;
     for (auto& b : built.bodies) {
-        if (b.construction || b.reference || b.through || b.mesh.empty()) {   // [EXM-5]
+        if (b.construction || b.reference || b.through || b.mesh.empty() || !b.route.empty()) {   // [EXM-5] [CAB-2]
             ++skipped;
             continue;
         }
@@ -241,7 +241,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     for (auto& f : res.files) o << "\n  " << f;
     o << "\nParts:";
     for (auto& p : parts) o << "\n  " << p.name << (p.mirrored ? " (mirrored)" : "") << (p.material.empty() ? "" : " - " + p.material);
-    if (skipped) o << "\nLeft out: " << skipped << " construction or reference bod" << (skipped == 1 ? "y" : "ies") << ".";
+    if (skipped) o << "\nLeft out: " << skipped << " construction, reference or cable bod" << (skipped == 1 ? "y" : "ies") << ".";
     for (auto& w : res.warnings) o << "\nwarning: " << w;
     res.text = o.str();
     return res;

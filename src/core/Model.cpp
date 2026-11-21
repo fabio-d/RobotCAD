@@ -78,6 +78,12 @@ const Blueprint* Component::blueprint(const std::string& n) const {
     return nullptr;
 }
 
+const Route* Component::route(const std::string& n) const {
+    for (auto& r : routes)
+        if (r.name == n) return &r;
+    return nullptr;
+}
+
 const std::vector<std::string>& jointTypes() {
     static const std::vector<std::string> t = {"revolute", "prismatic", "cylindrical", "spherical",
                                                "universal", "planar",    "free"};
@@ -120,6 +126,7 @@ std::vector<std::string> Component::kindsOf(const std::string& n) const {
     if (joint(n)) k.push_back("joint");
     if (pose(n)) k.push_back("pose");
     if (blueprint(n)) k.push_back("blueprint");
+    if (route(n)) k.push_back("route");
     for (auto& c : constraints)
         if (c.name == n) { k.push_back("constraint"); break; }
     return k;
@@ -136,6 +143,7 @@ void Component::sortMembers() {
     sortByName(joints);
     sortByName(poses);
     sortByName(blueprints);
+    sortByName(routes);
     for (auto& s : sketches) sortByName(s.entities);
     std::stable_sort(exposures.begin(), exposures.end(), [](auto& a, auto& b) {
         return a.kind != b.kind ? a.kind < b.kind : a.as < b.as;

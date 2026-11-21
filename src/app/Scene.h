@@ -19,6 +19,7 @@ namespace rc::app {
 // it, and a pose moves the home bodies and meshes instead of rebuilding [PERF-11].
 Scene buildScene(const Project& project, const std::string& component, std::vector<Problem>& problems,
                  const std::map<std::string, double>* pose = nullptr, const std::vector<double>* start = nullptr,
-                 std::vector<double>* solved = nullptr, const std::shared_ptr<const Project>& revision = nullptr);
+                 std::vector<double>* solved = nullptr, const std::shared_ptr<const Project>& revision = nullptr,
+                 bool quick = false);   // [CAB-5] a preview: cables laid again only as display meshes
 
 } // namespace rc::app

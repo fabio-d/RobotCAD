@@ -308,6 +308,31 @@ std::string componentToXml(const Component& c) {
         x.notes(b.notes);
         x.w.writeEndElement();
     }
+    if (c.cable) {   // [CAB-1]
+        x.w.writeStartElement("cable");
+        x.attr("section", c.cable->section, true);
+        for (auto& w : c.cable->wires) {
+            x.w.writeEmptyElement("wire");
+            x.attr("entity", w.entity, true);
+            x.attr("material", w.material, true);
+        }
+        x.w.writeEndElement();
+    }
+    for (auto& r : c.routes) {   // [CAB-2]
+        x.w.writeStartElement("route");
+        x.member(r);
+        x.attr("cable", r.cable, true);
+        x.attr("from", r.from, true);
+        x.attr("to", r.to, true);
+        x.common(r);
+        for (auto& v : r.via) {
+            x.w.writeEmptyElement("via");
+            x.attr("anchor", v.anchor, true);
+            x.attr("bend_radius", v.bendRadius, true);
+        }
+        x.notes(r.notes);
+        x.w.writeEndElement();
+    }
     for (auto& e : c.exposures) {
         x.w.writeStartElement("expose");
         x.attr("kind", e.kind, true);
@@ -358,6 +383,7 @@ std::string componentGeometryText(const Component& c) {
     clear(g.checks);
     clear(g.joints);
     clear(g.poses);
+    clear(g.routes);
     g.blueprints.clear();
     return componentToXml(g);
 }
@@ -809,6 +835,35 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             }
             x.readNotes(b.notes, "blueprint");
             c.blueprints.push_back(b);
+        } else if (el == "cable") {   // [CAB-1]
+            if (c.cable) x.problem("a Component defines at most one cable");
+            CableDef d;
+            x.attrs({"section"}, {});
+            d.section = x.get("section");
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("wire")) {
+                    x.attrs({"entity", "material"}, {});
+                    d.wires.push_back(CableWire{x.get("entity"), x.get("material")});
+                    x.r.skipCurrentElement();
+                } else x.unknownElement("cable");
+            }
+            c.cable = d;
+        } else if (el == "route") {   // [CAB-2]
+            Route r;
+            x.attrs({"name", "cable", "from", "to"}, {"requires", "doc"});
+            x.readMemberCommon(r);
+            r.cable = x.get("cable");
+            r.from = x.get("from");
+            r.to = x.get("to");
+            while (x.nextChild()) {
+                if (x.r.name() == QLatin1String("via")) {
+                    x.attrs({"anchor", "bend_radius"}, {});
+                    r.via.push_back(RouteVia{x.get("anchor"), x.get("bend_radius")});
+                    x.r.skipCurrentElement();
+                } else if (x.r.name() == QLatin1String("note")) r.notes.push_back(x.text());
+                else x.unknownElement("route");
+            }
+            c.routes.push_back(r);
         } else if (el == "expose") {
             Exposure e;
             x.attrs({"kind", "member", "as"}, {"requires", "remap", "lo", "hi"});

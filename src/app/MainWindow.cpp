@@ -753,7 +753,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
         r.pose = pose;
         r.exact = exact;
         if (project->component(comp))
-            r.scene = buildScene(*project, comp, r.problems, &pose, start.empty() ? nullptr : &start, &r.solved, project);
+            r.scene = buildScene(*project, comp, r.problems, &pose, start.empty() ? nullptr : &start, &r.solved, project, !exact);
         return r;
     });
 }

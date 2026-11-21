@@ -220,7 +220,7 @@ bool hasError(const std::vector<Problem>& ps) {
 
 Scene buildScene(const Project& project, const std::string& qn, std::vector<Problem>& problems,
                  const std::map<std::string, double>* pose, const std::vector<double>* start,
-                 std::vector<double>* solved, const std::shared_ptr<const Project>& revision) {
+                 std::vector<double>* solved, const std::shared_ptr<const Project>& revision, bool quick) {
     Scene scene;
     const Component* comp = project.component(qn);
     if (!comp) return scene;
@@ -284,10 +284,10 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         }
         // [PERF-11] At a pose: the home bodies and meshes moved, when nothing but placements changed.
         std::optional<geom::BuildResult> moved;
-        if (home) moved = geom::movedToPose(home->built, home->frames, cs, {.meshes = true});
+        if (home) moved = geom::movedToPose(home->built, home->frames, cs, {.meshes = true, .quickRoutes = quick});
         if (moved) {
             solver::profile::add(solver::profile::MotionSamplesMoved);
-            if (geom::buildVerifyMode()) {
+            if (geom::buildVerifyMode() && !quick) {
                 const std::string diff = geom::compareMovedBuild(*moved, geom::build(project, cs, {.tessellate = false}));
                 if (!diff.empty()) {
                     std::fprintf(stderr, "view: moved build differs from the rebuild at the pose: %s\n", diff.c_str());
@@ -310,7 +310,8 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             sb.id = b.instance.empty() ? "layer:" + b.layer : "instance:" + b.instance + "/" + b.name;
             const Layer* layer = oc->layer(b.layer);
             std::string what = b.construction ? "Construction body" : b.reference ? "Reference body" : "Part";
-            sb.label = what + " `" + b.name + "` in layer `" + b.layer + "`";
+            if (!b.route.empty()) what = "Cable wire";   // [CAB-2]
+            sb.label = what + " `" + b.name + "`" + (b.route.empty() ? " in layer `" + b.layer + "`" : " of route `" + b.route + "`");
             if (!b.material.empty()) sb.label += ", material " + b.material;
             if (!b.instance.empty()) sb.label += "\nInstance `" + b.instance + "` of " + oc->qualifiedName;
             else sb.label += "\nComponent " + qn;

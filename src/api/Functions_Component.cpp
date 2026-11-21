@@ -328,13 +328,16 @@ void registerComponentFunctions(Registry& r) {
                std::string qn = argString(ctx, a, 0, "name");
                ctx.component(qn);
                std::vector<std::string> users;
-               for (auto& [cn, c] : ctx.project.components)
+               for (auto& [cn, c] : ctx.project.components) {
                    for (auto& in : c->instances)
                        if (in.component == qn) users.push_back(cn + "." + in.name);
+                   for (auto& rt : c->routes)
+                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);   // [CAB-2]
+               }
                if (!users.empty()) {
                    std::string list;
                    for (auto& u : users) list += (list.empty() ? "" : ", ") + q(u);
-                   throw reject("still_referenced", "delete_component: " + q(qn) + " is still instantiated by " + list,
+                   throw reject("still_referenced", "delete_component: " + q(qn) + " is still used by " + list,
                                 "remove those instances first (in the same script if you like)", "glossary", users);
                }
                ctx.project.components.erase(qn);
@@ -1096,7 +1099,7 @@ void registerComponentFunctions(Registry& r) {
            .category = "components",
            .readOnly = false,
            .args = {{"component", "string", "qualified name", false},
-                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint, pose or blueprint", false},
+                    {"kind", "string", "parameter, dimension, anchor, layer, sketch, entity, instance, feature, modifier, constraint, check, joint, pose, blueprint or route", false},
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused if anything still refers to it when the script ends)",
@@ -1197,6 +1200,7 @@ void registerComponentFunctions(Registry& r) {
                }
                else if (kind == "pose") done = eraseNamed(c.poses);
                else if (kind == "blueprint") done = eraseNamed(c.blueprints);
+               else if (kind == "route") done = eraseNamed(c.routes);   // [CAB-2]
                else if (kind == "instance") {
                    done = eraseNamed(c.instances);
                    // Its stored placement and values go with it.

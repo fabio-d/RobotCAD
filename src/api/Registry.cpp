@@ -22,6 +22,7 @@ Registry::Registry() {
     registerLabelFunctions(*this);
     registerMotionFunctions(*this);
     registerBomFunctions(*this);
+    registerCableFunctions(*this);
     std::stable_sort(functions_.begin(), functions_.end(),
                      [](auto& a, auto& b) { return a.category != b.category ? a.category < b.category : a.name < b.name; });
 }

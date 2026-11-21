@@ -458,7 +458,7 @@ void BomPanel::requestScene(const bom::Part& p) {
             if (!cs.solve().converged) return out;
             auto built = geom::build(*project, cs);
             for (auto& b : built.bodies) {
-                if (b.construction || b.reference || b.mesh.empty()) continue;
+                if (b.construction || b.reference || b.mesh.empty() || !b.route.empty()) continue;
                 const bool match = purchased ? (inst.empty() || b.instance == inst || b.instance.rfind(inst + "/", 0) == 0)
                                              : (b.instance == inst && b.name == body);
                 if (!match) continue;

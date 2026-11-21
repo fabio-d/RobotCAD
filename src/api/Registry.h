@@ -71,5 +71,6 @@ void registerInstanceFunctions(Registry& r);
 void registerLabelFunctions(Registry& r);
 void registerMotionFunctions(Registry& r);
 void registerBomFunctions(Registry& r);
+void registerCableFunctions(Registry& r);
 
 } // namespace rc::api

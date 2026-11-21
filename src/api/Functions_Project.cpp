@@ -385,6 +385,8 @@ void registerProjectFunctions(Registry& r) {
                        if (l.material == qn) users.push_back(cn + "." + l.name);
                    for (auto& in : c->instances)
                        if (in.component == qn) users.push_back(cn + "." + in.name);
+                   for (auto& rt : c->routes)
+                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);   // [CAB-2]
                }
                return ctx.toJS(toVariant(users));
            }});
@@ -560,12 +562,18 @@ void registerProjectFunctions(Registry& r) {
                        for (auto& [cn, cc] : ctx.project.components) {
                            bool uses = false;
                            for (auto& in : cc->instances) uses |= in.component == target;
+                           for (auto& rt : cc->routes) uses |= rt.cable == target;   // [CAB-2]
                            if (!uses) continue;
                            Component& ec = ctx.editComponent(cn);
                            for (auto& in : ec.instances)
                                if (in.component == target) {
                                    in.component = to;
                                    rewritten.push_back(QString::fromStdString(cn + "." + in.name));
+                               }
+                           for (auto& rt : ec.routes)
+                               if (rt.cable == target) {
+                                   rt.cable = to;
+                                   rewritten.push_back(QString::fromStdString(cn + "." + rt.name));
                                }
                        }
                    }

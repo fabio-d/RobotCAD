@@ -264,7 +264,7 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
     std::map<std::tuple<std::string, std::string, std::string>, const Component*> owners;
     if (root->supplyMethod != "purchased")
         for (auto& b : built.bodies) {
-            if (b.construction || b.reference || !b.shape || b.through) continue;
+            if (b.construction || b.reference || !b.shape || b.through || !b.route.empty()) continue;   // [CAB-2] no cables
             if (!b.instance.empty() && inSkipped(b.instance)) continue;
             const eval::ComponentSystem* os = b.instance.empty() ? &cs : cs.systemAt(b.instance);
             const Component& oc = os ? os->component() : *root;
@@ -365,7 +365,7 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
             std::vector<const geom::Body*> bodies;
             const std::string& first = paths.front();
             for (auto& b : built.bodies)
-                if (!b.construction && !b.reference && b.shape &&
+                if (!b.construction && !b.reference && b.shape && b.route.empty() &&
                     (first.empty() || b.instance == first || b.instance.rfind(first + "/", 0) == 0))
                     bodies.push_back(&b);
             p.thumbnail = thumbnailOf(bodies);

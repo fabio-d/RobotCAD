@@ -1,4 +1,5 @@
 #include "geom/Build.h"
+#include "geom/Cables.h"
 #include "solver/Profile.h"
 
 #include "eval/Loops.h"
@@ -353,7 +354,10 @@ double meshToleranceOf(const Body& b, const BuildOptions& opt) {
 Mesh tessellateBody(const Body& b, const BuildOptions& opt) {
     BuildOptions o = opt;
     o.linearDeflection = meshToleranceOf(b, opt);
-    return tessellate(*b.shape, o, b.labels.get());
+    Mesh m = tessellate(*b.shape, o, b.labels.get());
+    // [CAB-2] A wire has no outline: its lofted sections would draw as rings all along it.
+    if (!b.route.empty()) m.edges.clear();
+    return m;
 }
 
 namespace {
@@ -551,7 +555,7 @@ std::optional<std::pair<std::string, std::string>> resolveLayer(const eval::Comp
 }
 
 bool bodyIn(const Body& b, const std::pair<std::string, std::string>& where) {
-    return b.instance == where.first && b.layer == where.second;
+    return b.route.empty() && b.instance == where.first && b.layer == where.second;
 }
 
 double minDistance(const TopoDS_Shape& a, const TopoDS_Shape& b) {
@@ -1274,7 +1278,7 @@ std::vector<Problem> checkKeepOuts(const std::string& component, const BuildResu
     for (auto& k : built.bodies) {
         if (k.role != "keep_out" || !k.shape) continue;
         for (auto& m : built.bodies) {
-            if (m.construction || m.reference || !m.shape) continue;
+            if (m.construction || m.reference || !m.shape || !m.route.empty()) continue;
             // The instance that declares a keep-out may occupy it itself.
             if (!k.instance.empty() && (m.instance == k.instance || m.instance.rfind(k.instance + "/", 0) == 0)) continue;
             if (k.instance.empty() && m.instance.empty()) continue;
@@ -1457,7 +1461,51 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFram
     BuildResult out;
     out.problems = atHome.problems;
     out.bodies.reserve(atHome.bodies.size());
+    // [CAB-2] Routes are laid again at the pose: a cable runs between links, nothing moves it rigidly. An
+    // route's wires are consecutive in the build; the new ones take their place, so the order stays a rebuild's.
+    // A route whose path is the same in its owner's frame (all its frames on one link) just moves with the owner.
+    std::set<std::string> relaid;   // "instance/route" laid again
     for (const auto& hb : atHome.bodies) {
+        if (!hb.route.empty()) {
+            const std::string routeId = hb.instance + "/" + hb.route;
+            if (relaid.count(routeId)) continue;   // its new wires are in already
+            const eval::ComponentSystem* ps = systemAtPath(posed, hb.instance);
+            if (!ps) return std::nullopt;
+            const Route* decl = ps->component().route(hb.route);
+            uint64_t key = 0;
+            if (decl) {
+                std::lock_guard<std::recursive_mutex> lock(evalMutex());
+                key = routeKey(const_cast<eval::ComponentSystem&>(*ps), *decl);
+            }
+            if (key != 0 && key == hb.routeKey) goto rigid;   // its frames kept their places on the owner
+            relaid.insert(routeId);
+            Eigen::Matrix3d R;
+            Eigen::Vector3d t;
+            ps->worldTransform(R, t);
+            std::vector<Problem> problems;
+            std::vector<Body> wires;
+            {
+                std::lock_guard<std::recursive_mutex> lock(evalMutex());
+                wires = routeBodies(ps->project(), const_cast<eval::ComponentSystem&>(*ps), R, t, problems, &hb.route,
+                                    opt.quickRoutes && opt.meshes);
+            }
+            for (auto& p : problems) {
+                bool known = false;
+                for (auto& o : out.problems) known |= o.message == p.message;
+                if (!known) out.problems.push_back(p);
+            }
+            for (auto& b : wires) {
+                b.instance = hb.instance;
+                b.reference = hb.reference;
+                b.mirrored = hb.mirrored;
+                b.meshTolerance = hb.meshTolerance;
+                b.seq = hb.seq;
+                if (opt.meshes && b.shape) b.mesh = tessellateBody(b);
+                out.bodies.push_back(std::move(b));
+            }
+            continue;
+        }
+    rigid:
         Body b = hb;
         if (!opt.meshes) b.mesh = Mesh{};
         if (!b.instance.empty()) {
@@ -1707,7 +1755,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
     };
     std::vector<Item> items;
     for (auto& b : built.bodies) {
-        if (b.construction || b.reference || !b.shape || b.through) continue;
+        if (b.construction || b.reference || !b.shape || b.through || !b.route.empty()) continue;   // [CAB-2] not checked yet
         Item it{&b, {}};
         BRepBndLib::Add(*b.shape, it.box, false);
         items.push_back(it);
@@ -3385,6 +3433,15 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     }
     if (steps.size() > firstStep) storeNode(steps.size() - 1);
 
+    // [CAB-2] The routes' wires, in this Component's frame, after every step: nothing cuts or merges them.
+    if (!comp.routes.empty()) {
+        std::lock_guard<std::recursive_mutex> lock(evalMutex());
+        for (auto& b : routeBodies(project, cs, Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), res.problems)) {
+            b.seq = res.nextSeq++;
+            res.bodies.push_back(std::move(b));
+        }
+    }
+
     // At the top of the build, a through operand nothing used is sized from all the
     // other bodies, so that it can be shown.
     const bool unsized = std::any_of(res.bodies.begin(), res.bodies.end(), [](const Body& b) { return b.through && !b.shape; });
@@ -3501,6 +3558,13 @@ BuildKey keyOf(const Project& project, const eval::ComponentSystem& cs, const Bu
         h.num(u.value);
     }
     for (auto& [qn, m] : project.materials) { h.str(qn); h.str(m ? m->colour : std::string()); }
+    for (auto& r : comp.routes) {   // [CAB-1] the cables the routes lay: their sections
+        h.str(r.cable);
+        if (const Component* cc = project.component(r.cable)) {
+            h.str(io::componentGeometryText(*cc));
+            for (auto& [path, v] : project.resolvedFor(r.cable).values) { h.str(path); h.num(v); }
+        }
+    }
     for (auto& name : cs.childNames()) {
         const eval::ComponentSystem* child = cs.child(name);
         h.str(name);

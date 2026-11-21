@@ -677,6 +677,7 @@ void registerInstanceFunctions(Registry& r) {
                    // Parts only, unless a construction layer is named or asked for: the ghosted
                    // operands and keep-outs are not part of the object's size.
                    if ((b.construction || b.reference) && layer.empty() && !construction) continue;
+                   if (!b.route.empty() && layer.empty()) continue;   // [CAB-2] cables are not the object's size
                    lo = lo.cwiseMin(Eigen::Vector3d(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2]));
                    hi = hi.cwiseMax(Eigen::Vector3d(b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]));
                    ++n;

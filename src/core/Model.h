@@ -245,6 +245,36 @@ struct Blueprint : MemberBase {
     double mmPerPixel() const { return pixelWidth > 0 ? width / pixelWidth : 0; }
 };
 
+// [CAB-1] A cable definition: the Component that carries it is the cable's library entry. Its section is a
+// sketch of circles, one per wire, on a plane normal to the Component's X axis (origin.yz): the cable runs
+// along X, its ribbon is across Y. Each wire names a circle of that sketch and a material.
+struct CableWire {
+    std::string entity;              // a circle of the section sketch
+    std::string material;            // qualified name of a material element (its colour)
+    bool operator==(const CableWire&) const = default;
+};
+struct CableDef {
+    std::string section;             // the section sketch
+    std::vector<CableWire> wires;    // in declaration order
+    bool operator==(const CableDef&) const = default;
+};
+
+// [CAB-2] A route: a cable laid through frames of this Component (own anchors or anchors its instances
+// expose). The path is straight between the frames' origins and turns at each `via` on an arc of the given
+// bend radius (the frame is the corner the arc rounds, not a point on the cable). The frames' Y axes give the
+// ribbon's direction across; the cable twists evenly between them. A route is not part of the product (no BOM)
+// and is not checked for interference yet.
+struct RouteVia {
+    std::string anchor;              // a frame anchor
+    std::string bendRadius;          // expression (length)
+    bool operator==(const RouteVia&) const = default;
+};
+struct Route : MemberBase {
+    std::string cable;               // qualified name of a Component with a cable definition
+    std::string from, to;            // frame anchors: the cable's two ends
+    std::vector<RouteVia> via;       // in order from `from`
+};
+
 // [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
 struct Exposure {
     std::string kind;                  // dimension | anchor | layer | joint
@@ -286,6 +316,8 @@ struct Component {
     std::vector<Joint> joints;             // sorted by name
     std::vector<Pose> poses;               // sorted by name
     std::vector<Blueprint> blueprints;     // sorted by name [BP-1]
+    std::vector<Route> routes;             // sorted by name [CAB-2]
+    std::optional<CableDef> cable;         // [CAB-1] this Component defines a cable
     // [MESH-1] Display and export mesh tolerance (chordal deviation), mm; 0 = the default, 0.05 mm,
     // which suits small parts only: a body much larger than its tolerance is refused [MESH-2].
     double meshTolerance = 0;
@@ -315,6 +347,7 @@ struct Component {
     const Joint* joint(const std::string& n) const;
     const Pose* pose(const std::string& n) const;
     const Blueprint* blueprint(const std::string& n) const;
+    const Route* route(const std::string& n) const;
 
     // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
     std::vector<std::string> kindsOf(const std::string& n) const;

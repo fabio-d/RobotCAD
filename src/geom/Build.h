@@ -55,6 +55,8 @@ struct Body {
     bool mirrored = false;                   // [MIR-1] from a mirrored instance: a different manufactured part
     std::string role;                        // construction: operand | keep_out
     std::vector<std::string> features;       // features that contributed
+    std::string route;                       // [CAB-2] a wire of this route: not product, not checked, recomputed per pose
+    uint64_t routeKey = 0;                   // [CAB-2] its path in the owner's frame: unchanged at a pose = moves rigidly
     Mesh mesh;
     double bboxMin[3] = {0, 0, 0}, bboxMax[3] = {0, 0, 0};
     double meshTolerance = 0;                // [MESH-1] mm, from its layer or Component; 0 = the default
@@ -150,6 +152,7 @@ struct HomeFrames {
 HomeFrames homeFrames(const BuildResult& atHome, const eval::ComponentSystem& home);
 struct MoveOptions {
     bool meshes = false;   // [UI-M2] move the display meshes too (and keep face labels, by index)
+    bool quickRoutes = false;   // [CAB-5] cables that must be laid again: display meshes only, no sweep (previews)
 };
 std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFrames& home, const eval::ComponentSystem& posed,
                                        const MoveOptions& opt = {});
