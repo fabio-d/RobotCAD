@@ -38,6 +38,7 @@ add_flex_bison_dependency(ExprLexer ExprParser)
 file(GLOB ENGINE_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp src/core/*.h
   src/io/*.cpp src/io/*.h
+  src/slicer/*.cpp src/slicer/*.h
   src/expr/*.cpp src/expr/*.h
   src/solver/*.cpp src/solver/*.h
   src/eval/*.cpp src/eval/*.h

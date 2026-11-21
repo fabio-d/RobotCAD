@@ -5,6 +5,11 @@
 #include "app/MainWindow.h"
 #include "app/BomPanel.h"
 #include "app/PrintPlanPanel.h"
+#include "app/PreferencesDialog.h"
+#include "slicer/Slicer.h"
+#include <QLineEdit>
+#include <QStandardPaths>
+#include <QTreeWidget>
 #include "mcp/McpServer.h"
 #include "app/Scene.h"
 #include "script/Session.h"
@@ -44,6 +49,29 @@ QPoint at(View3D& v, const QVector3D& w) { return v.toScreen(w).toPoint(); }
 class TestUi : public QObject {
     Q_OBJECT
 private slots:
+    // [SLC-5] Edit > Preferences: a tab per slicer, its executable and its templates (test settings only).
+    void preferencesDialog() {
+        QStandardPaths::setTestModeEnabled(true);
+        const std::string id = "prusa-slicer";
+        for (auto& e : slicer::templates(id)) {
+            std::string why;
+            slicer::removeTemplate(id, e.name, why);
+        }
+        PreferencesDialog dlg;
+        QCOMPARE(dlg.tabs()->count(), int(slicer::slicers().size()));
+        QCOMPARE(dlg.tabs()->tabText(0), QString("PrusaSlicer"));
+        QWidget* page = dlg.tabs()->widget(0);
+        auto* list = page->findChild<QTreeWidget*>("templates");
+        auto* path = page->findChild<QLineEdit*>("executable");
+        QVERIFY(list && path);
+        QCOMPARE(list->topLevelItemCount(), 0);
+        path->setText("/opt/x/prusa-slicer");
+        emit path->editingFinished();
+        QCOMPARE(slicer::executableOverride(id), std::string("/opt/x/prusa-slicer"));
+        slicer::setExecutableOverride(id, "");
+        QStandardPaths::setTestModeEnabled(false);
+    }
+
     // [UI-V5] Rulers: vertex to vertex with components; face to vertex; Shift+click steps deeper; Ctrl+click axes.
     void measure() {
         View3D v;

@@ -1,6 +1,7 @@
 #include "app/MainWindow.h"
 #include "app/BomPanel.h"
 #include "app/PrintPlanPanel.h"
+#include "app/PreferencesDialog.h"
 #include "render/Blueprints.h"
 #include "app/Icons.h"
 
@@ -270,6 +271,12 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
+    auto* edit = menuBar()->addMenu("&Edit");
+    // [SLC-5] Global settings, not per project: the slicers and their templates.
+    edit->addAction("&Preferences...", QKeySequence("Ctrl+,"), this, [this] {
+        PreferencesDialog dlg(this);
+        dlg.exec();
+    });
     auto* view = menuBar()->addMenu("&View");
     // [UI-T1] Special tabs: opened, or focused when open.
     view->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);

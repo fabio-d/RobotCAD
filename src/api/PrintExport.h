@@ -8,6 +8,7 @@
 
 #include "api/Bom.h"
 #include "core/Model.h"
+#include "io/Zip.h"
 
 #include <array>
 #include <string>
@@ -54,6 +55,6 @@ PrintMesh weldMesh(const std::vector<float>& positions, const std::vector<unsign
 // smallest footprint.
 std::array<double, 9> restOn(const std::array<double, 3>& n, const std::vector<std::array<float, 3>>& vertices);
 // Reads one file from a zip archive (a template 3MF); false when it is not there or not a zip.
-bool readZipEntry(const std::string& zipPath, const std::string& entry, std::string& out);
+using io::readZipEntry;
 
 } // namespace rc::bom
