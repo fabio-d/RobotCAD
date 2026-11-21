@@ -322,7 +322,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             if (layer && !layer->doc.empty()) sb.label += "\n" + layer->doc;
             sb.colour = QColor(QString::fromStdString(b.colour));
             sb.construction = b.construction || b.reference;   // drawn ghosted
-            sb.kind = b.construction ? "construction" : "material";
+            sb.kind = !b.route.empty() ? "route" : b.construction ? "construction" : "material";
             if (b.labels)
                 for (auto& ls : b.labels->labels) sb.faceLabels.push_back(geom::labelSetText(ls));
             sb.mesh = std::move(b.mesh);

@@ -469,6 +469,19 @@ QIcon kind(const std::string& k) {
             p.setBrush(QColor("#E04040"));
             p.drawPolygon(QPolygonF({QPointF(11, 1.5), QPointF(15.5, 3.2), QPointF(11, 5)}));
         });
+    } else if (k == "route") {
+        // A cable: three wires side by side, bending (brown, red, orange).
+        icon = draw([](QPainter& p) {
+            const QColor c[3] = {QColor("#5A3220"), QColor("#C02020"), QColor("#F08C1E")};
+            for (int i = 0; i < 3; ++i) {
+                const double y = 3 + 3 * i, x = 14 - 3 * i;   // the outer wire turns widest
+                QPainterPath path(QPointF(1.5, y));
+                path.cubicTo(QPointF(x, y), QPointF(x, y), QPointF(x, 15));
+                p.setPen(pen(c[i], 1.8));
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(path);
+            }
+        });
     } else if (k == "blueprint") {
         // A blueprint: a drawing on blue paper.
         icon = draw([](QPainter& p) {

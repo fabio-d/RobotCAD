@@ -134,7 +134,8 @@ private:
     bool favouritesDirty_ = false;
     bool askingStale_ = false;
     bool keepStaleFiles_ = false;   // [SAVE-7] --no-delete-stale-files: never ask, never delete
-    std::set<std::string> shownKinds_{"material"};   // the outline's filter
+    std::set<std::string> shownKinds_{"material", "route"};
+    static bool constructionOnly(const Component& c);   // the outline's filter
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* problems_ = nullptr;
     QTableWidget* inspector_ = nullptr;

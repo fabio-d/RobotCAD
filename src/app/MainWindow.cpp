@@ -67,6 +67,8 @@ const KindInfo kKinds[] = {
      "Layers made of a material: each body in one is a real, manufactured part."},
     {"construction", "Construction layers (operands, keep-outs)", true,
      "Helper volumes that are not parts: shapes used to cut others, and keep-out zones."},
+    {"route", "Cables (routes)", true,
+     "Cables laid through frames (add_route): their wires are drawn in their colours, but are not parts."},
     {"anchor", "Anchors", true, "Named points, axes, planes and frames that other members and Components refer to."},
     {"sketch", "Sketches", true, "2D profiles on a plane, with their entities; features turn them into solids."},
     {"query", "Query anchors", false, "Faces or edges found by a rule (e.g. the top faces of a feature), named for reuse."},
@@ -1077,7 +1079,12 @@ void MainWindow::refreshOutline() {
     const Component* c = project->component(t->component);
     if (!c) { updatingOutline_ = false; return; }
     const auto& rv = project->resolvedFor(t->component);
-    auto shown = [&](const std::string& kind) { return kind == "instance" || shownKinds_.count(kind) > 0; };
+    // [UI-L5] A Component with nothing but construction layers (a cutter such as a cable route) shows them:
+    // with the default filter it would look empty.
+    const bool onlyConstruction = constructionOnly(*c);
+    auto shown = [&](const std::string& kind) {
+        return kind == "instance" || shownKinds_.count(kind) > 0 || (kind == "construction" && onlyConstruction);
+    };
 
     // One row. Checkable rows remember their state per tab; new rows get the default:
     // everything at the top level, only material (and instances) below it.
@@ -1165,6 +1172,13 @@ void MainWindow::refreshOutline() {
                     item(parent, kind, l.name, detail, l.doc, id, top);
                 }
             }
+            if (shown("route"))   // [CAB-2]
+                for (auto& r : comp.routes) {
+                    std::string via;
+                    for (auto& v : r.via) via += (via.empty() ? " via " : ", ") + v.anchor + " (r " + v.bendRadius + ")";
+                    item(parent, "route", r.name, q("cable " + r.cable + ": from " + r.from + via + " to " + r.to), r.doc,
+                         top ? "layer:" + r.name : "", top);
+                }
             if (shown("anchor")) {
                 item(parent, "anchor", "origin", "frame", "The Component's own frame", pre + "anchor:origin", top);
                 for (auto& a : comp.anchors)
@@ -1319,6 +1333,17 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
     return QMainWindow::eventFilter(obj, e);
 }
 
+// [UI-L5] Nothing but construction layers: no material layer, no instance, no route.
+bool MainWindow::constructionOnly(const Component& c) {
+    if (!c.instances.empty() || !c.routes.empty()) return false;
+    bool any = false;
+    for (auto& l : c.layers) {
+        if (l.kind == "material") return false;
+        any = true;
+    }
+    return any;
+}
+
 void MainWindow::applyVisibility() {
     Tab* t = currentTab();
     if (!t) return;
@@ -1333,8 +1358,10 @@ void MainWindow::applyVisibility() {
     };
     for (int i = 0; i < outline_->topLevelItemCount(); ++i) walk(outline_->topLevelItem(i), false);
     std::set<std::string> kinds;   // kinds the filter switches off leave the view too
-    for (const char* k : {"material", "construction", "anchor", "sketch"})
-        if (!shownKinds_.count(k)) kinds.insert(k);
+    const Component* shownComp = projectFor(*t)->component(t->component);
+    for (const char* k : {"material", "construction", "route", "anchor", "sketch"})
+        if (!shownKinds_.count(k) && !(std::string(k) == "construction" && shownComp && constructionOnly(*shownComp)))
+            kinds.insert(k);
     t->view->setHidden(hidden);
     t->view->setHiddenKinds(kinds);
 }
