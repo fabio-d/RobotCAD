@@ -326,6 +326,17 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             if (b.labels)
                 for (auto& ls : b.labels->labels) sb.faceLabels.push_back(geom::labelSetText(ls));
             sb.mesh = std::move(b.mesh);
+            sb.owner = oc->qualifiedName;
+            sb.layer = b.layer;
+            sb.name = b.name;
+            sb.instance = b.instance;
+            if (owner) {   // [PLAN-12] the frame its toolpaths are laid in
+                Eigen::Matrix3d R;
+                Eigen::Vector3d t;
+                owner->worldTransform(R, t);
+                sb.frame = QMatrix4x4(float(R(0, 0)), float(R(0, 1)), float(R(0, 2)), float(t[0]), float(R(1, 0)), float(R(1, 1)),
+                                      float(R(1, 2)), float(t[1]), float(R(2, 0)), float(R(2, 1)), float(R(2, 2)), float(t[2]), 0, 0, 0, 1);
+            }
             scene.bodies.push_back(std::move(sb));
         }
         bodiesScope.reset();

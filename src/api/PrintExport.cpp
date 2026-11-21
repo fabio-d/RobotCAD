@@ -244,6 +244,44 @@ struct ProductAtHome {
     }
 };
 
+// A part's printable mesh: its first copy's body as built in the product, turned onto its print face, centred
+// in x and y and resting on z = 0; with how it was turned (for mapping the slicer's toolpaths back).
+std::optional<PrintMesh> printMeshOf(ProductAtHome& home, const Part& p) {
+    const geom::Body* body = home.bodyOf(p);
+    if (!body) return std::nullopt;
+    PrintMesh m = weldMesh(body->mesh.positions, body->mesh.indices);
+    const Eigen::Vector3d down = home.downOf(p, *body, m.vertices, m.face, "printed");
+    const auto R = restOn({down.x(), down.y(), down.z()}, m.vertices);
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (auto& v : m.vertices) {
+        const std::array<float, 3> p0 = v;
+        for (int i = 0; i < 3; ++i) v[size_t(i)] = float(R[size_t(i * 3)] * p0[0] + R[size_t(i * 3 + 1)] * p0[1] + R[size_t(i * 3 + 2)] * p0[2]);
+        for (int i = 0; i < 3; ++i) lo[i] = std::min(lo[i], double(v[size_t(i)])), hi[i] = std::max(hi[i], double(v[size_t(i)]));
+    }
+    const double cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
+    for (auto& v : m.vertices) v = {float(v[0] - cx), float(v[1] - cy), float(v[2] - lo[2])};
+    m.size = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
+    m.rotation = R;
+    m.offset = {cx, cy, lo[2]};
+    m.down = {down.x(), down.y(), down.z()};
+    // Its frame: where the first copy's instance is in the product at home (the part's own frame is its Component's).
+    geom::HomeFrames::Frame fr;
+    if (auto it = home.frames.frames.find(body->instance); it != home.frames.frames.end()) fr = it->second;
+    for (int i = 0; i < 3; ++i) {
+        m.instanceT[size_t(i)] = fr.t[i];
+        for (int j = 0; j < 3; ++j) m.instanceR[size_t(i * 3 + j)] = fr.R(i, j);
+    }
+    // The area it stands on: the triangles lying on the bed.
+    for (auto& t : m.triangles) {
+        const auto& a = m.vertices[t[0]];
+        const auto& b = m.vertices[t[1]];
+        const auto& c = m.vertices[t[2]];
+        if (a[2] < 0.01f && b[2] < 0.01f && c[2] < 0.01f)
+            m.contactArea += std::abs((double(b[0]) - a[0]) * (double(c[1]) - a[1]) - (double(c[0]) - a[0]) * (double(b[1]) - a[1])) / 2;
+    }
+    return m;
+}
+
 std::string printPlanDirectory(const Project& project, const std::string& root) {
     QString rel = QString::fromStdString(root);
     rel.replace("::", "/");
@@ -318,21 +356,9 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
     std::map<std::string, PrintMesh> meshes;
     auto meshOf = [&](const Part& p) -> const PrintMesh* {
         if (auto it = meshes.find(p.id); it != meshes.end()) return &it->second;
-        const geom::Body* body = home.bodyOf(p);
-        if (!body) return nullptr;
-        PrintMesh m = weldMesh(body->mesh.positions, body->mesh.indices);
-        const Eigen::Vector3d down = home.downOf(p, *body, m.vertices, m.face, "printed");
-        const auto R = restOn({down.x(), down.y(), down.z()}, m.vertices);
-        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
-        for (auto& v : m.vertices) {
-            const std::array<float, 3> p0 = v;
-            for (int i = 0; i < 3; ++i) v[size_t(i)] = float(R[size_t(i * 3)] * p0[0] + R[size_t(i * 3 + 1)] * p0[1] + R[size_t(i * 3 + 2)] * p0[2]);
-            for (int i = 0; i < 3; ++i) lo[i] = std::min(lo[i], double(v[size_t(i)])), hi[i] = std::max(hi[i], double(v[size_t(i)]));
-        }
-        const double cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
-        for (auto& v : m.vertices) v = {float(v[0] - cx), float(v[1] - cy), float(v[2] - lo[2])};
-        m.size = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
-        return &meshes.emplace(p.id, std::move(m)).first->second;
+        auto m = printMeshOf(home, p);
+        if (!m) return nullptr;
+        return &meshes.emplace(p.id, std::move(*m)).first->second;
     };
 
     const QString dir = QString::fromStdString(opt.directory.empty() ? printPlanDirectory(project, root) : opt.directory);
@@ -428,6 +454,193 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
                 "an edit: nothing to undo or save.";
     r.text = text;
     return r;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// [PLAN-12] As printed: the slicer's toolpaths mapped back onto the parts.
+
+AsPrinted asPrinted(const Project& project, const RootData& data, const std::string& root) {
+    AsPrinted out;
+    const Component* rootC = project.component(root);
+    if (project.root.empty() || !data.snapshot || !rootC) return out;
+    const slicer::Slicer& sl = slicer::current();
+    struct Group {
+        std::string name;
+        slicer::ProjectContents project;
+        bool stale = false;
+    };
+    std::vector<Group> groups;
+    for (auto& g : data.plan.groups) {
+        const std::string gcode = groupFile(project, root, g.name, sl.outputExtension());
+        const std::string file = groupFile(project, root, g.name, sl.projectExtension());
+        if (!QFileInfo::exists(QString::fromStdString(gcode))) continue;
+        std::string why;
+        auto tp = sl.readToolpaths(gcode, why);
+        if (!tp) {
+            out.notes.push_back("group " + q(g.name) + ": its G-code cannot be read: " + why);
+            continue;
+        }
+        auto pc = sl.readProject(file, why);
+        if (!pc) {
+            out.notes.push_back("group " + q(g.name) + ": its 3MF cannot be read (" + why + "): its toolpaths are shown on the bed only");
+            out.beds[g.name] = std::move(*tp);
+            continue;
+        }
+        if (auto sum = sl.readSummary(gcode)) out.summaries[g.name] = *sum;
+        if (tp->objects.empty()) {
+            // No object labels in the G-code (the template's "label objects" is off): each piece goes to the copy whose
+            // footprint on the bed holds it (copies must not overlap on the bed anyway).
+            std::map<size_t, int> copies;
+            struct Box {
+                double lo[2], hi[2];
+            };
+            std::vector<Box> boxes;
+            for (auto& it : pc->items) {
+                const auto& o = pc->objects[it.object];
+                const auto& t = it.transform;
+                Box b{{1e300, 1e300}, {-1e300, -1e300}};
+                for (auto& v : o.vertices) {
+                    const double x = v[0] * t[0] + v[1] * t[3] + v[2] * t[6] + t[9], y = v[0] * t[1] + v[1] * t[4] + v[2] * t[7] + t[10];
+                    b.lo[0] = std::min(b.lo[0], x - 1), b.lo[1] = std::min(b.lo[1], y - 1);
+                    b.hi[0] = std::max(b.hi[0], x + 1), b.hi[1] = std::max(b.hi[1], y + 1);
+                }
+                boxes.push_back(b);
+                tp->objects.push_back({o.name, copies[it.object]++});
+            }
+            for (auto& sg : tp->segments) {
+                if (sg.feature == slicer::Feature::Skirt || sg.feature == slicer::Feature::WipeTower) continue;
+                const double mx = (sg.a[0] + sg.b[0]) / 2, my = (sg.a[1] + sg.b[1]) / 2;
+                for (size_t i = 0; i < boxes.size(); ++i)
+                    if (mx >= boxes[i].lo[0] && mx <= boxes[i].hi[0] && my >= boxes[i].lo[1] && my <= boxes[i].hi[1]) {
+                        sg.object = int(i);
+                        break;
+                    }
+            }
+        }
+        Group gr;
+        gr.name = g.name;
+        gr.project = std::move(*pc);
+        gr.stale = QFileInfo(QString::fromStdString(gcode)).lastModified() < QFileInfo(QString::fromStdString(file)).lastModified();
+        out.beds[g.name] = std::move(*tp);
+        groups.push_back(std::move(gr));
+    }
+    if (groups.empty()) return out;
+    ProductAtHome home(project, *rootC, root);
+    if (!home.error.empty()) {
+        out.notes.push_back(home.error + " The toolpaths are shown on the beds only.");
+        return out;
+    }
+    for (auto& p : data.snapshot->parts) {
+        if (!isPrinted(p)) continue;
+        // The first group, and the first copy in it, that print this part.
+        for (auto& g : groups) {
+            const slicer::Toolpaths& tp = out.beds[g.name];
+            int tpObject = -1;
+            for (size_t i = 0; i < tp.objects.size(); ++i)
+                if (tp.objects[i].name == p.id && tp.objects[i].copy == 0) tpObject = int(i);
+            const slicer::ProjectItem* item = nullptr;
+            const slicer::ProjectObject* obj = nullptr;
+            for (auto& it : g.project.items)
+                if (g.project.objects[it.object].name == p.id) {
+                    item = &it;
+                    obj = &g.project.objects[it.object];
+                    break;
+                }
+            if (tpObject < 0 || !item || obj->vertices.empty()) continue;
+            auto m = printMeshOf(home, p);
+            if (!m) break;
+            // bed -> object: the item's transform inverted (3MF: row vectors, bed = obj * M).
+            const auto& t = item->transform;
+            Eigen::Matrix3d A;
+            A << t[0], t[3], t[6], t[1], t[4], t[7], t[2], t[5], t[8];
+            const Eigen::Vector3d T(t[9], t[10], t[11]);
+            // object -> our rest frame: the printed volume's box (the slicer recentres objects).
+            double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+            for (auto& tr : obj->triangles)
+                for (unsigned k : tr)
+                    for (int i = 0; i < 3; ++i)
+                        lo[i] = std::min(lo[i], double(obj->vertices[k][size_t(i)])), hi[i] = std::max(hi[i], double(obj->vertices[k][size_t(i)]));
+            const Eigen::Vector3d cObj((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]);
+            Eigen::Matrix3d R, Ri;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) R(i, j) = m->rotation[size_t(i * 3 + j)], Ri(i, j) = m->instanceR[size_t(i * 3 + j)];
+            const Eigen::Vector3d off(m->offset[0], m->offset[1], m->offset[2]), Ti(m->instanceT[0], m->instanceT[1], m->instanceT[2]);
+            const Eigen::Matrix3d Ainv = A.inverse();
+            auto toLocal = [&](const float* b) {
+                const Eigen::Vector3d obj3 = Ainv * (Eigen::Vector3d(b[0], b[1], b[2]) - T);
+                const Eigen::Vector3d homeP = R.transpose() * (obj3 - cObj + off);
+                return Eigen::Vector3d(Ri.transpose() * (homeP - Ti));
+            };
+            PrintedPart pp;
+            pp.part = p.id;
+            pp.group = g.name;
+            pp.stale = g.stale;
+            const Eigen::Vector3d up = (Ri.transpose() * (R.transpose() * (Ainv * Eigen::Vector3d::UnitZ()))).normalized();
+            pp.up = {up.x(), up.y(), up.z()};
+            for (auto& sgm : tp.segments) {
+                if (sgm.object != tpObject) continue;
+                slicer::Segment l = sgm;
+                const Eigen::Vector3d a = toLocal(sgm.a), b = toLocal(sgm.b);
+                for (int i = 0; i < 3; ++i) l.a[i] = float(a[i]), l.b[i] = float(b[i]);
+                l.object = -1;
+                pp.height = std::max(pp.height, double(std::max(sgm.a[2], sgm.b[2])));
+                const bool support = sgm.feature == slicer::Feature::Support || sgm.feature == slicer::Feature::SupportInterface;
+                (support ? pp.supportMm : pp.filamentMm) += sgm.e;
+                pp.segments.push_back(l);
+                pp.bedZ.push_back(std::max(sgm.a[2], sgm.b[2]));
+            }
+            pp.grams = tp.filamentDensity > 0 ? pp.filamentMm * tp.gramsPerMm() : -1;   // the profile may not say
+            out.parts[p.id] = std::move(pp);
+            break;
+        }
+    }
+    return out;
+}
+
+std::map<std::string, PrintFace> printFaces(const Project& project, const RootData& data, const std::string& root) {
+    std::map<std::string, PrintFace> out;
+    const Component* rootC = project.component(root);
+    if (!data.snapshot || !rootC) return out;
+    ProductAtHome home(project, *rootC, root);
+    if (!home.error.empty()) return out;
+    for (auto& p : data.snapshot->parts) {
+        if (!isPrinted(p)) continue;
+        auto m = printMeshOf(home, p);
+        if (!m) continue;
+        Eigen::Matrix3d Ri;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) Ri(i, j) = m->instanceR[size_t(i * 3 + j)];
+        const Eigen::Vector3d d = (Ri.transpose() * Eigen::Vector3d(m->down[0], m->down[1], m->down[2])).normalized();
+        PrintFace f;
+        // The outline of what stands on the bed: edges of one contact triangle only, mapped back.
+        {
+            Eigen::Matrix3d R;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) R(i, j) = m->rotation[size_t(i * 3 + j)];
+            const Eigen::Vector3d off(m->offset[0], m->offset[1], m->offset[2]), Ti(m->instanceT[0], m->instanceT[1], m->instanceT[2]);
+            std::map<std::pair<unsigned, unsigned>, int> edges;
+            for (auto& t : m->triangles)
+                if (m->vertices[t[0]][2] < 0.01f && m->vertices[t[1]][2] < 0.01f && m->vertices[t[2]][2] < 0.01f)
+                    for (int k = 0; k < 3; ++k) {
+                        const unsigned a = t[size_t(k)], b = t[size_t((k + 1) % 3)];
+                        ++edges[{std::min(a, b), std::max(a, b)}];
+                    }
+            auto local = [&](unsigned v) {
+                const Eigen::Vector3d rest(m->vertices[v][0], m->vertices[v][1], m->vertices[v][2]);
+                const Eigen::Vector3d p = Ri.transpose() * (R.transpose() * (rest + off) - Ti);
+                return std::array<double, 3>{p.x(), p.y(), p.z()};
+            };
+            for (auto& [e, n] : edges)
+                if (n == 1) f.outline.push_back({local(e.first), local(e.second)});
+        }
+        f.face = m->face;
+        f.down = {d.x(), d.y(), d.z()};
+        f.area = m->contactArea;
+        f.size = m->size;
+        out[p.id] = f;
+    }
+    return out;
 }
 
 

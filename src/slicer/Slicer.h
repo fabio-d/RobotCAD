@@ -99,6 +99,30 @@ struct OutputSummary {
     std::string text() const;                   // "1h 13m 13s · 42.06 g · 14.10 m of filament"
 };
 
+// [SLC-13] The toolpaths of a sliced file, in bed coordinates (mm): extrusion segments by object and feature.
+enum class Feature : unsigned char {
+    OuterWall, InnerWall, Overhang, Infill, SolidInfill, TopSurface, Bridge, Support, SupportInterface, Skirt, WipeTower, Other
+};
+const char* featureName(Feature f);   // "outer wall", ...
+std::array<float, 3> featureColour(Feature f);   // r g b 0..1, close to the slicer's own preview
+constexpr int kFeatureCount = 12;
+struct Segment {
+    float a[3], b[3];
+    float e = 0;            // filament fed, mm
+    Feature feature = Feature::Other;
+    int object = -1;        // index in Toolpaths::objects; -1 = none (skirt, wipe tower)
+};
+struct ToolpathObject {
+    std::string name;       // as labelled: our part id
+    int copy = 0;           // which copy of that name (in label order)
+};
+struct Toolpaths {
+    std::vector<ToolpathObject> objects;
+    std::vector<Segment> segments;
+    double filamentDiameter = 1.75, filamentDensity = 1.24;   // mm, g/cm3
+    double gramsPerMm() const { return 3.14159265358979 * filamentDiameter * filamentDiameter / 4 * filamentDensity / 1000; }
+};
+
 class Slicer {
 public:
     virtual ~Slicer() = default;
@@ -133,6 +157,8 @@ public:
     virtual OutputLine parseOutputLine(const std::string& line, bool fromStderr) const = 0;
     // [SLC-11] Print time and filament from a sliced file; nullopt when it does not say.
     virtual std::optional<OutputSummary> readSummary(const std::string& output) const = 0;
+    // [SLC-13] The toolpaths of a sliced file; nullopt with `why` when it cannot be read.
+    virtual std::optional<Toolpaths> readToolpaths(const std::string& output, std::string& why) const = 0;
     // [SLC-12] The arguments that open a project in the slicer's window, and a sliced file in its viewer.
     virtual std::vector<std::string> openArguments(const std::string& project) const = 0;
     virtual std::vector<std::string> viewerArguments(const std::string& output) const = 0;

@@ -83,6 +83,30 @@ const Slicer* slicer(const std::string& id) {
     return nullptr;
 }
 
+const char* featureName(Feature f) {
+    static const char* names[] = {"outer wall", "inner wall", "overhang wall", "infill", "solid infill", "top surface",
+                                  "bridge", "support", "support interface", "skirt and brim", "wipe tower", "other"};
+    return names[int(f)];
+}
+
+// [PLAN-12] The colours of the toolpaths, by feature (close to the slicer's own preview).
+std::array<float, 3> featureColour(Feature f) {
+    switch (f) {
+    case Feature::OuterWall: return {1.00f, 0.49f, 0.22f};
+    case Feature::InnerWall: return {1.00f, 0.90f, 0.30f};
+    case Feature::Overhang: return {0.15f, 0.25f, 0.95f};
+    case Feature::Infill: return {0.69f, 0.19f, 0.16f};
+    case Feature::SolidInfill: return {0.59f, 0.33f, 0.80f};
+    case Feature::TopSurface: return {0.94f, 0.25f, 0.25f};
+    case Feature::Bridge: return {0.30f, 0.50f, 0.73f};
+    case Feature::Support: return {0.10f, 0.80f, 0.10f};
+    case Feature::SupportInterface: return {0.00f, 0.50f, 0.00f};
+    case Feature::Skirt: return {0.00f, 0.53f, 0.43f};
+    case Feature::WipeTower: return {0.70f, 0.89f, 0.67f};
+    default: return {0.50f, 0.50f, 0.50f};
+    }
+}
+
 std::string OutputSummary::text() const {
     std::string out = time;
     char buf[64];

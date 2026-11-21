@@ -6,7 +6,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
-#include <QStandardPaths>
+#include <QTemporaryDir>
 
 namespace rc::bom {
 
@@ -53,16 +53,14 @@ std::vector<GroupStatus> checkStatus(const Project& project, const RootData& dat
     ExportOptions dry;
     dry.dryRun = true;
     PrintExportResult r = exportPrintGroups(project, data, root, dry);
-    // Not exported: our own layout, written anew into a cache folder for the bed view.
-    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/RobotCAD/previews/" +
-                          QCryptographicHash::hash(QByteArray::fromStdString(project.root + "|" + root), QCryptographicHash::Sha1).toHex();
+    // Not exported: our own layout, written anew into a temporary folder, read back into memory, the folder removed.
+    QTemporaryDir temp;
     bool anyMissing = false;
     for (auto& s : quick) anyMissing |= s.project == FileState::NotExported;
     PrintExportResult pr;
-    if (anyMissing && r.groups.size() == quick.size()) {
-        QDir(cache).removeRecursively();
+    if (anyMissing && r.groups.size() == quick.size() && temp.isValid()) {
         ExportOptions prev;
-        prev.directory = cache.toStdString();
+        prev.directory = temp.path().toStdString();
         prev.templateName = "";
         pr = exportPrintGroups(project, data, root, prev);
     }
@@ -85,7 +83,11 @@ std::vector<GroupStatus> checkStatus(const Project& project, const RootData& dat
             }
         }
         for (auto& x : pr.groups)
-            if (x.group == s.group && x.result.ok) s.previewFile = x.file;
+            if (x.group == s.group && x.result.ok && s.project == FileState::NotExported) {
+                std::string why;
+                if (auto c = slicer::current().readProject(x.file, why))
+                    s.preview = std::make_shared<const slicer::ProjectContents>(std::move(*c));
+            }
         s.output = outputState(s.projectFile, s.project, s.outputFile);
     }
     return quick;

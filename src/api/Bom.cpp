@@ -970,10 +970,6 @@ std::string thumbnailKey(const Part& p, const std::map<std::string, std::string>
 }
 
 namespace {
-QString thumbnailFile(const std::string& key) {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/RobotCAD/thumbnails/" +
-           QString::fromStdString(key) + ".png";
-}
 std::mutex& thumbnailMutex() {
     static std::mutex m;
     return m;
@@ -987,27 +983,13 @@ std::map<std::string, std::string>& thumbnailMemory() {
 std::string cachedThumbnail(const std::string& key) {
     std::lock_guard<std::mutex> lock(thumbnailMutex());
     auto& mem = thumbnailMemory();
-    if (auto it = mem.find(key); it != mem.end()) return it->second;
-    QFile f(thumbnailFile(key));
-    if (!f.open(QIODevice::ReadOnly)) return {};
-    std::string b64 = f.readAll().toBase64().toStdString();
-    mem[key] = b64;
-    return b64;
+    auto it = mem.find(key);
+    return it == mem.end() ? std::string() : it->second;
 }
 
 void cacheThumbnail(const std::string& key, const std::string& base64Png) {
     std::lock_guard<std::mutex> lock(thumbnailMutex());
-    auto& mem = thumbnailMemory();
-    if (auto it = mem.find(key); it != mem.end() && it->second == base64Png) return;
-    mem[key] = base64Png;
-    const QString file = thumbnailFile(key);
-    if (QFileInfo::exists(file)) return;
-    QDir().mkpath(QFileInfo(file).absolutePath());
-    QSaveFile f(file);
-    if (f.open(QIODevice::WriteOnly)) {
-        f.write(QByteArray::fromBase64(QByteArray::fromStdString(base64Png)));
-        f.commit();
-    }
+    thumbnailMemory()[key] = base64Png;
 }
 
 void Store::setThumbnails(const std::string& root, const std::map<std::string, std::string>& byPart) {

@@ -60,7 +60,48 @@ PrintExportResult exportLaser(const Project& project, const RootData& data, cons
 // A part's mesh, ready to print: welded vertices, outward winding, resting on z = 0 and centred in x and y.
 struct PrintMesh : slicer::Mesh {
     std::string face;   // how it was turned: the anchor, "largest planar face", or "as modelled"
+    // How (rest = rotation * home - offset, row-major): from the product's world at home to the bed's frame.
+    std::array<double, 9> rotation{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::array<double, 3> offset{};
+    std::array<double, 3> down{0, 0, -1};   // the outward normal put down, world at home
+    // The first copy's instance frame at home (world = instanceR * own + instanceT): the part's own frame.
+    std::array<double, 9> instanceR{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::array<double, 3> instanceT{};
+    double contactArea = 0;   // mm2 on the bed
 };
+// [PLAN-12] As printed: each sliced part's toolpaths in its own frame (its Component's), mapped back from the bed
+// through the 3MF item, the object's box, and how the export turned it; the first group and copy that print it.
+struct PrintedPart {
+    std::string part, group;
+    std::vector<slicer::Segment> segments;   // in the part's own frame; object = -1
+    std::vector<float> bedZ;                 // per segment: its height above the bed (for "printed up to")
+    std::array<double, 3> up{0, 0, 1};       // the bed's +Z (build direction) in the part's frame
+    double height = 0;                       // its print height, mm
+    double filamentMm = 0, grams = 0;        // fed for one copy: the part itself (no supports, skirt, wipe tower);
+                                             // grams -1: unknown (the filament profile has no density)
+    double supportMm = 0;                    // fed for its supports
+    bool stale = false;                      // its G-code is out of date
+};
+struct AsPrinted {
+    std::map<std::string, PrintedPart> parts;                     // by part id
+    std::map<std::string, slicer::Toolpaths> beds;                // by group: the toolpaths as on the bed
+    std::map<std::string, slicer::OutputSummary> summaries;       // by group
+    std::vector<std::string> notes;                               // groups that could not be read, and why
+};
+// Reads every group's G-code (those that exist). Builds the product at home (seconds): run it in the background.
+AsPrinted asPrinted(const Project& project, const RootData& data, const std::string& root);
+
+// [BOM-*] Where each printed part lies when printed (for agents): the face, the down direction in its own frame,
+// the area it stands on, its footprint and height. Builds the product at home.
+struct PrintFace {
+    std::string face;                        // the anchor, "largest planar face" or "as modelled"
+    std::array<double, 3> down{};            // in the part's own frame
+    double area = 0;                         // mm2 standing on the bed
+    std::array<double, 3> size{};            // footprint (x, y) and height on the bed, mm
+    std::vector<std::array<std::array<double, 3>, 2>> outline;   // the face's boundary edges, in the part's own frame
+};
+std::map<std::string, PrintFace> printFaces(const Project& project, const RootData& data, const std::string& root);
+
 // Welds coincident vertices (to 1e-4 mm), drops degenerate triangles, and turns the winding outward.
 PrintMesh weldMesh(const std::vector<float>& positions, const std::vector<unsigned>& indices);
 // The rotation (row-major 3 x 3) that puts the outward normal `n` straight down, then turns about Z for the

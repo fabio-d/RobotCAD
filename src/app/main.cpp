@@ -50,6 +50,8 @@ int main(int argc, char** argv) {
     parser.addOption(shotDelayOpt);
     QCommandLineOption planOpt("print-plan", "Show View > Print Plan at start.");
     parser.addOption(planOpt);
+    QCommandLineOption printedOpt("as-printed", "Start with View > As printed on.");
+    parser.addOption(printedOpt);
     QCommandLineOption openOpt("open", "Open this Component in a view at start.", "component");
     parser.addOption(openOpt);
     QCommandLineOption xrayOpt("xray", "Start with X-ray on (View > X-ray).");
@@ -96,6 +98,7 @@ int main(int argc, char** argv) {
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
     if (parser.isSet(xrayOpt)) window.setXRay(true);
     if (parser.isSet(hlOpt)) window.highlightInView(parser.value(hlOpt).toStdString());
+    if (parser.isSet(printedOpt)) window.setAsPrinted(true);
     if (parser.isSet(planOpt)) window.showPrintPlan();
     if (parser.isSet(shotOpt)) {
         QString file = parser.value(shotOpt);

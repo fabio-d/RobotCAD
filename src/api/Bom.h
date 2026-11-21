@@ -37,8 +37,8 @@ struct Part {
     std::string thumbnail;             // PNG, base64 ("" when none could be drawn); not saved: the thumbnail cache
 };
 
-// [PLAN-10] Thumbnails are not saved with the plan: they are cached on disk (~/.cache/RobotCAD/thumbnails), keyed by
-// the part's geometry (its Component's definition key, id, variant and size figures), and drawn again when missing.
+// [PLAN-10] Thumbnails are not saved with the plan: they are kept in memory only (a few KB each), keyed by the part's
+// geometry (its Component's definition key, id, variant and size figures), and drawn again when missing (after a start).
 std::string thumbnailKey(const Part& p, const std::map<std::string, std::string>& componentKeys);
 std::string cachedThumbnail(const std::string& key);   // base64 PNG, "" when not cached
 void cacheThumbnail(const std::string& key, const std::string& base64Png);

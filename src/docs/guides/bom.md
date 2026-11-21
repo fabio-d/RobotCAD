@@ -101,7 +101,7 @@ case [PLAN-8].
 The user edits plans in View > Print Plan at any time: a 3D view of the selected group's bed on top (as in its 3MF, or
 the layout an export would write), groups as icons on the left (drag a part onto one to move it), the group's files'
 states, Export (update) with Export (reset from template) in its menu, Slice, Open in PrusaSlicer and Show in G-code
-viewer, and its parts with their counts on the right (right-click: Copies..., Move to). So **read the plan before
+viewer, and its parts with their counts on the right (right-click: Set quantity..., Move to). So **read the plan before
 changing it**.
 
 **The files' states** (never saved) [PLAN-11]: per group, the 3MF is *not exported*, *out of date* (an export would
@@ -137,6 +137,19 @@ just `group`), `print_plan/<Product>/<group>.3mf`.
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the
   template's settings. Without a template, PrusaSlicer may ask whether the objects are one multi-part object
   ("positioned at multiple heights"): the answer is **No**.
+
+## As printed
+View > As printed (the user's) shows each sliced part as its toolpaths from its group's G-code, in the Component views
+(mapped back onto every copy, following poses) and on the Print Plan's bed; the "3D print preview" dock chooses features
+and "printed up to %" [PLAN-12]. For agents:
+
+- `render_view(C, {as_printed: true})` draws the sliced printed parts as their toolpaths (no supports), coloured by
+  feature; the reply's `as_printed` lists them with their group, print height, filament (mm) and grams, `stale` when
+  the G-code is older than its 3MF. Parts not sliced are drawn as usual (`print_notes` says why).
+- `render_view(C, {print_faces: true})` (or a colour) outlines the face each printed part stands on when printed.
+- `bom(root, {print_faces: true})` adds `print_face` to printed parts: the face (the `print_face` anchor, "largest
+  planar face" or "as modelled"), `down` (the outward normal put on the bed, in the part's own frame), `area_mm2`
+  (what stands on the bed), `footprint` and `height_mm`. Both build the product: a few seconds.
 
 ## Export for a laser cutter
 The **export_laser tool** writes each laser part of a product (`manufacturing_process: "laser"`) as DXF (R12: lines,

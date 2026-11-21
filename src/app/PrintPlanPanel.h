@@ -11,6 +11,7 @@
 #include "app/LatestJob.h"
 #include "core/Problem.h"
 #include "script/Session.h"
+#include "slicer/Slicer.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -23,6 +24,7 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -52,6 +54,8 @@ public:
     // next export of that group).
     void setExportWarnings(const std::string& group, const std::vector<std::string>& warnings);
     bool checking() const { return job_ && job_->running(); }
+    // [PLAN-12] As printed (View > As printed): the bed shows the G-code's toolpaths instead of the parts.
+    void setAsPrinted(bool on);
     // [SLC-10] Slices a group's 3MF into its G-code in the background (PrusaSlicer's own, written under a temporary
     // name and renamed when it succeeded). Every message the slicer prints is kept among the problems.
     void slice(const std::string& group);
@@ -115,6 +119,7 @@ private:
     qint64 shownBedTime_ = 0;
     bool updating_ = false;
     bool sized_ = false;
+    bool asPrinted_ = false;
     std::set<std::string> thumbnailsAsked_;   // products whose missing thumbnails were asked for (once)
 };
 

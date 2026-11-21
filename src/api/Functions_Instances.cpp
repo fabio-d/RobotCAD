@@ -9,6 +9,7 @@
 #include "expr/Ast.h"
 #include "geom/Build.h"
 #include "render/ComponentView.h"
+#include "api/PrintExport.h"
 
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -768,7 +769,7 @@ void registerInstanceFunctions(Registry& r) {
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
                      "highlight?: { query: string, colour: string, label?: string }[], section?: string, pose?: string | object, "
                      "poses?: (string | object)[], construction?: boolean, blueprints?: boolean | { opacity?: number, scene_opacity?: number, over?: boolean }, "
-                     "region?: number[] }",
+                     "region?: number[], as_printed?: boolean, print_faces?: boolean | string }",
                      "views: iso, front, back, top, bottom, left, right (default iso; guide \"views\" gives each one's "
                      "orientation, e.g. bottom keeps X to the right), or \"blueprint:<name>\" (straight at a blueprint); several give one tiled image; construction: true "
                      "shows construction layers (hidden by default; naming one in items shows it too)", true}},
@@ -793,13 +794,18 @@ void registerInstanceFunctions(Registry& r) {
                           "coordinates, like add_blueprint's crop) zooms a blueprint view onto that part of the image, to read "
                           "small print or check a detail [BP-7]; `blueprints` "
                           "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
-                          "drawing through the model) and over: true to draw them on top of the scene [BP-4]. A query used by a fillet or chamfer is shown as found at "
+                          "drawing through the model) and over: true to draw them on top of the scene [BP-4]. `as_printed` draws each sliced "
+                          "printed part as its toolpaths from the print plan's G-code (the part itself: no supports), coloured by "
+                          "feature like the slicer's preview, mapped back onto every copy at the pose; the reply's `as_printed` lists "
+                          "them (group, height, filament, grams) [PLAN-12]. `print_faces` (true, or a colour) outlines on top the face "
+                          "each printed part stands on when printed. A query used by a fillet or chamfer is shown as found at "
                           "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
                           "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
                           "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
                     "camera, in order), highlights?: per highlight its label, query, colour, kind, expected, found and "
-                    "the labels it matched, at_step? (the fillet or chamfer whose input it shows) }.",
+                    "the labels it matched, at_step? (the fillet or chamfer whose input it shows), as_printed?: [{ part, group, "
+                    "height_mm, filament_mm, grams?, stale? }], print_notes?: why some parts are not as printed }.",
            .errors = {"unknown view (the views are listed)", "unknown item (the bodies are listed)", "unknown anchor",
                       "size above the cap", "unknown pose or joint", "no OpenGL (no display)",
                       "ruler without a colour, or with one too close to another ruler's or to an axis colour"},
@@ -951,6 +957,86 @@ void registerInstanceFunctions(Registry& r) {
                        req.ghostPoses.push_back(ghosts.back().get());
                    }
                }
+               // [PLAN-12] As printed: sliced parts drawn as their toolpaths; print faces outlined.
+               const bool asPrintedOpt = boolField(o, "as_printed");
+               std::optional<QColor> faceColour;
+               if (QJSValue pf = o.isUndefined() ? QJSValue() : o.property("print_faces"); !pf.isUndefined()) {
+                   if (pf.isBool()) {
+                       if (pf.toBool()) faceColour = QColor("#E000E0");
+                   } else if (pf.isString() && QColor(pf.toString()).isValid()) {
+                       faceColour = QColor(pf.toString());
+                   } else {
+                       throw badArgument(ctx, "print_faces is true or a colour (#RRGGBB)");
+                   }
+               }
+               std::map<std::string, render::ViewRequest::Replacement> replacements;   // by part id
+               std::multimap<std::string, std::pair<std::string, std::vector<std::string>>> partsOf;   // owner|layer|body -> id, copies
+               QVariantList printedInfo, printNotes;
+               bool rootIsProduct = false;
+               if ((asPrintedOpt || faceColour) && ctx.bomStore) {
+                   for (auto& root : ctx.bomStore->roots()) {
+                       auto d = ctx.bomStore->get(root);
+                       if (!d || !d->snapshot || !ctx.project.component(root)) continue;
+                       rootIsProduct |= root == comp;
+                       for (auto& p : d->snapshot->parts)
+                           if (bom::isPrinted(p)) partsOf.insert({p.component + "|" + p.layer + "|" + p.body, {p.id, p.copies}});
+                       if (asPrintedOpt) {
+                           const bom::AsPrinted ap = bom::asPrinted(ctx.project, *d, root);
+                           for (auto& n : ap.notes) printNotes.push_back(QString::fromStdString(n));
+                           for (auto& [id, pp] : ap.parts) {
+                               // Flat ribbons along the toolpaths (0.45 mm wide, in the bed's plane), one mesh per colour;
+                               // the part itself (no supports).
+                               std::map<int, geom::Mesh> byFeature;
+                               const Eigen::Vector3d up(pp.up[0], pp.up[1], pp.up[2]);
+                               for (auto& sg : pp.segments) {
+                                   if (sg.feature == slicer::Feature::Support || sg.feature == slicer::Feature::SupportInterface) continue;
+                                   const Eigen::Vector3d a(sg.a[0], sg.a[1], sg.a[2]), b(sg.b[0], sg.b[1], sg.b[2]);
+                                   Eigen::Vector3d side = up.cross(b - a);
+                                   if (side.norm() < 1e-9) continue;
+                                   side = side.normalized() * 0.225;
+                                   geom::Mesh& m = byFeature[int(sg.feature)];
+                                   const unsigned base = unsigned(m.positions.size() / 3);
+                                   for (const Eigen::Vector3d& v : {Eigen::Vector3d(a - side), Eigen::Vector3d(a + side), Eigen::Vector3d(b + side), Eigen::Vector3d(b - side)}) {
+                                       m.positions.insert(m.positions.end(), {float(v.x()), float(v.y()), float(v.z())});
+                                       m.normals.insert(m.normals.end(), {float(up.x()), float(up.y()), float(up.z())});
+                                   }
+                                   m.indices.insert(m.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                               }
+                               auto& r = replacements[id];
+                               for (auto& [f, m] : byFeature) {
+                                   const auto c = slicer::featureColour(slicer::Feature(f));
+                                   r.pieces.push_back({QColor::fromRgbF(c[0], c[1], c[2]), std::move(m)});
+                               }
+                               QVariantMap pi{{"part", QString::fromStdString(id)}, {"group", QString::fromStdString(pp.group)},
+                                              {"height_mm", pp.height}, {"filament_mm", pp.filamentMm}};
+                               if (pp.grams >= 0) pi["grams"] = pp.grams;
+                               if (pp.stale) pi["stale"] = true;
+                               printedInfo.push_back(pi);
+                           }
+                       }
+                       if (faceColour)
+                           for (auto& [id, f] : bom::printFaces(ctx.project, *d, root)) {
+                               auto& r = replacements[id];
+                               r.outlineColour = *faceColour;
+                               for (auto& e : f.outline)
+                                   r.outline.push_back({Eigen::Vector3d(e[0][0], e[0][1], e[0][2]), Eigen::Vector3d(e[1][0], e[1][1], e[1][2])});
+                           }
+                   }
+                   req.replace = [&](const std::string& owner, const std::string& layer, const std::string& body,
+                                     const std::string& instance) -> const render::ViewRequest::Replacement* {
+                       auto [lo, hi] = partsOf.equal_range(owner + "|" + layer + "|" + body);
+                       const std::string* pick = nullptr;
+                       for (auto it = lo; it != hi; ++it) {   // the variant with this copy (copies are named from the product)
+                           const auto& copies = it->second.second;
+                           if (rootIsProduct && std::find(copies.begin(), copies.end(), instance) != copies.end()) pick = &it->second.first;
+                       }
+                       for (auto it = lo; it != hi && !pick; ++it)
+                           if (it->second.first.find('@') == std::string::npos) pick = &it->second.first;
+                       if (!pick) return nullptr;
+                       auto r = replacements.find(*pick);
+                       return r == replacements.end() ? nullptr : &r->second;
+                   };
+               }
                auto csp = systemAtPose(ctx, comp, first);
                eval::ComponentSystem& cs = *csp;
                auto res = render::renderComponent(ctx.project, cs, req);
@@ -1005,6 +1091,12 @@ void registerInstanceFunctions(Registry& r) {
                ctx.rendered.push_back(img);
                QVariantMap m{{"handle", QString::fromStdString(img.handle)}, {"rulers", table}};
                if (!hlTable.isEmpty()) m["highlights"] = hlTable;
+               if (asPrintedOpt) {
+                   m["as_printed"] = printedInfo;
+                   if (printedInfo.isEmpty())
+                       printNotes.push_back("no sliced part: the print groups' G-code is made by the user (View > Print Plan, Slice)");
+               }
+               if (!printNotes.isEmpty()) m["print_notes"] = printNotes;
                if (!res.blueprintsDrawn.empty()) {
                    QVariantList ids;
                    for (auto& id : res.blueprintsDrawn) ids.push_back(QString::fromStdString(id));

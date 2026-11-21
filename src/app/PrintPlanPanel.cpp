@@ -25,6 +25,7 @@
 #include <QPainterPath>
 #include <QProcess>
 #include <QSplitter>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -156,6 +157,8 @@ SceneBody bedBody(const std::array<double, 3>& bed) {
 
 } // namespace
 
+
+
 PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWidget(parent), session_(session) {
     auto* l = new QVBoxLayout(this);
     auto* top = new QHBoxLayout;
@@ -240,6 +243,8 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     state_ = new QLabel;
     state_->setObjectName("groupState");
     state_->setTextFormat(Qt::RichText);
+    state_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // never widens the layout
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     row->addWidget(state_, 1);
     export_ = new QToolButton;
     export_->setObjectName("export");
@@ -449,13 +454,13 @@ void PrintPlanPanel::recheck() {
         auto quick = bom::quickStatus(*project, *data_, r);
         for (auto& s : quick)   // the preview stays shown while checking
             for (auto& old : statuses_)
-                if (old.group == s.group) s.previewFile = old.previewFile;
+                if (old.group == s.group) s.preview = old.preview;
         statuses_ = quick;
         if (data_->snapshot && !data_->plan.groups.empty()) {
             const bom::RootData d = *data_;
             job_->request([project, d, r, quick] { return bom::checkStatus(*project, d, r, quick); });
         }
-        // [PLAN-10] Thumbnails missing (a cleared cache, or the plan from another machine): drawn in the background.
+        // [PLAN-10] Thumbnails missing (they live in memory only: after a start): drawn in the background.
         if (data_->snapshot) {
             bool missing = false;
             for (auto& p : data_->snapshot->parts) missing |= bom::isPrinted(p) && p.thumbnail.empty();
@@ -672,8 +677,11 @@ void PrintPlanPanel::fillDetails() {
                         dot(st ? st->output : bom::FileState::Checking));
         state_->setToolTip(st ? q(st->detail) : QString());
         const bool exists = st && st->project != bom::FileState::NotExported;
-        if (process_ && slicingGroup_ == g->name)
-            state_->setText(state_->text() + " &nbsp; <b>slicing " + q(slicingProgress_).toHtmlEscaped() + "</b>");
+        if (process_ && slicingGroup_ == g->name) {   // only the percentage: the step's name is in the tooltip
+            const std::string pct = slicingProgress_.substr(0, slicingProgress_.find(' '));
+            state_->setText(state_->text() + " &nbsp; <b>slicing " + q(pct).toHtmlEscaped() + "</b>");
+            state_->setToolTip(q(slicingProgress_));
+        }
         slice_->setEnabled(exists && (!process_ || slicingGroup_ == g->name));
         slice_->setText(process_ && slicingGroup_ == g->name ? "Cancel slicing" : "Slice");
         slice_->setToolTip(st && st->project == bom::FileState::OutOfDate ? "The 3MF is out of date: export (update) it first, or slice it as it is"
@@ -723,19 +731,20 @@ void PrintPlanPanel::showBed() {
     std::string file;
     bool preview = false;
     if (st && QFileInfo::exists(q(st->projectFile))) file = st->projectFile;
-    else if (st && !st->previewFile.empty() && QFileInfo::exists(q(st->previewFile))) file = st->previewFile, preview = true;
+    else if (st && st->preview) preview = true;
     const qint64 time = (file.empty() ? 0 : QFileInfo(q(file)).lastModified().toMSecsSinceEpoch()) +
                         (hasOutput ? QFileInfo(q(st->outputFile)).lastModified().toMSecsSinceEpoch() : 0);
-    const std::string key = selectedGroup() + "|" + file;
-    if (key == shownBedFile_ && time == shownBedTime_ && !file.empty()) return;
+    const std::string key = selectedGroup() + "|" + file + (asPrinted_ ? "|printed" : "") +
+                            (preview ? "|preview" + std::to_string(reinterpret_cast<std::uintptr_t>(st->preview.get())) : "");
+    if (key == shownBedFile_ && time == shownBedTime_ && (!file.empty() || preview)) return;
     const bool sameGroup = !shownBedFile_.empty() && shownBedFile_.substr(0, shownBedFile_.find('|')) == selectedGroup();
     shownBedFile_ = key;
     shownBedTime_ = time;
     Scene scene;
     std::array<double, 3> bed = data_ ? data_->plan.bed : std::array<double, 3>{250, 210, 220};
-    if (!file.empty()) {
+    if (!file.empty() || preview) {
         std::string why;
-        auto c = slicer::current().readProject(file, why);
+        auto c = preview ? std::optional<slicer::ProjectContents>(*st->preview) : slicer::current().readProject(file, why);
         if (!c) {
             bedNote_->setText(q("Cannot read " + file + ": " + why));
         } else {
@@ -764,11 +773,44 @@ void PrintPlanPanel::showBed() {
                                                                             : QString());
     }
     scene.bodies.insert(scene.bodies.begin(), bedBody(bed));
+    // [PLAN-12] As printed: the G-code's toolpaths on the bed (the parts themselves, no supports, skirt or wipe tower).
+    std::set<std::string> replaced;
+    if (asPrinted_ && hasOutput) {
+        std::string why;
+        if (auto tp = slicer::current().readToolpaths(st->outputFile, why)) {
+            SceneToolpaths sp;
+            sp.id = "toolpaths:bed";
+            for (auto& sg : tp->segments) {
+                if (sg.feature == slicer::Feature::Support || sg.feature == slicer::Feature::SupportInterface ||
+                    sg.feature == slicer::Feature::Skirt || sg.feature == slicer::Feature::WipeTower)
+                    continue;
+                // Outside every object: the purge line and the like (when the G-code labels its objects).
+                if (sg.object < 0 && (!tp->objects.empty() || sg.feature == slicer::Feature::Other)) continue;
+                const auto c = slicer::featureColour(sg.feature);
+                sp.xyz.insert(sp.xyz.end(), {sg.a[0], sg.a[1], sg.a[2], sg.b[0], sg.b[1], sg.b[2]});
+                sp.rgb.insert(sp.rgb.end(), {c[0], c[1], c[2], c[0], c[1], c[2]});
+            }
+            scene.toolpaths.push_back(std::move(sp));
+            for (auto& b : scene.bodies)
+                if (b.id != "bed") replaced.insert(b.id);
+        } else {
+            bedNote_->setText(bedNote_->text() + q("  (G-code: " + why + ")"));
+        }
+    }
+    const bool noPaths = scene.toolpaths.empty();
     bed_->setScene(std::move(scene), sameGroup);
+    if (noPaths) bed_->setToolpaths({});   // setScene keeps the previous ones otherwise
+    bed_->setReplaced(replaced);
     if (!sameGroup) {   // from the front, looking down onto the bed as standing at the printer
         bed_->fitAll();
         bed_->setViewAngles(0, 60);
     }
+}
+
+void PrintPlanPanel::setAsPrinted(bool on) {
+    if (asPrinted_ == on) return;
+    asPrinted_ = on;
+    showBed();
 }
 
 void PrintPlanPanel::setExportWarnings(const std::string& group, const std::vector<std::string>& warnings) {
@@ -862,19 +904,51 @@ void PrintPlanPanel::requestExport(const std::string& group, bool reset) {
                                                        "settings? " + sl.name() + " then uses its current ones.")) != QMessageBox::Yes)
                 return;
         } else {
-            QStringList names;
-            int current = 0;
-            for (size_t i = 0; i < list.size(); ++i) {
+            // The templates with what each sets (as in Edit > Preferences); the default preselected.
+            QDialog dlg(this);
+            dlg.setWindowTitle(reset ? "Reset from template" : "Export");
+            dlg.resize(900, 320);
+            auto* v = new QVBoxLayout(&dlg);
+            v->addWidget(new QLabel(q("Template for `" + group + "` (its printer, filament and print settings):")));
+            auto* tree = new QTreeWidget;
+            tree->setObjectName("templatePicker");
+            tree->setRootIsDecorated(false);
+            tree->setHeaderLabels({"Name", "Printer", "Print", "Filament", "Nozzle", "Infill", "Supports", "Bed"});
+            for (auto& t : list) {
                 std::string why;
-                auto info = sl.templateInfo(list[i].file, why);
-                names << q(list[i].name + (info ? "  (" + info->summary() + ")" : ""));
-                if (list[i].isDefault) current = int(i);
+                auto info = sl.templateInfo(t.file, why);
+                QStringList cols{q(t.name)};
+                if (info) {
+                    QString bedText;
+                    if (info->bed) bedText = QString("%1 x %2 x %3 mm").arg((*info->bed)[0]).arg((*info->bed)[1]).arg((*info->bed)[2]);
+                    cols << q(info->printer) << q(info->print) << q(info->filament) << q(info->nozzle.empty() ? "" : info->nozzle + " mm")
+                         << q(info->infill) << q(info->supports) << bedText;
+                } else {
+                    cols << q("cannot be read: " + why);
+                }
+                auto* it = new QTreeWidgetItem(cols);
+                it->setToolTip(0, q(t.file));
+                if (t.isDefault) {
+                    QFont f = it->font(0);
+                    f.setBold(true);
+                    it->setFont(0, f);
+                    it->setText(0, it->text(0) + " (default)");
+                }
+                it->setData(0, Qt::UserRole, q(t.name));
+                tree->addTopLevelItem(it);
+                if (t.isDefault) tree->setCurrentItem(it);
             }
-            bool ok = false;
-            const QString pick = QInputDialog::getItem(this, reset ? "Reset from template" : "Export", q("Template for `" + group + "`:"),
-                                                       names, current, false, &ok);
-            if (!ok) return;
-            templateName = q(list[size_t(std::max<qsizetype>(0, names.indexOf(pick)))].name);
+            if (!tree->currentItem()) tree->setCurrentItem(tree->topLevelItem(0));
+            for (int c = 0; c < tree->columnCount(); ++c) tree->resizeColumnToContents(c);
+            v->addWidget(tree, 1);
+            auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+            bb->button(QDialogButtonBox::Ok)->setText(reset ? "Reset" : "Export");
+            connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+            connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            connect(tree, &QTreeWidget::itemDoubleClicked, &dlg, &QDialog::accept);
+            v->addWidget(bb);
+            if (dlg.exec() != QDialog::Accepted || !tree->currentItem()) return;
+            templateName = tree->currentItem()->data(0, Qt::UserRole).toString();
         }
     }
     emit exportRequested(q(root()), q(group), templateName, reset);
@@ -931,9 +1005,9 @@ void PrintPlanPanel::partMenu(const QPoint& pos) {
     const int count = it->data(kCountRole).toInt();
     QMenu m(this);
     if (!from.empty()) {
-        m.addAction("Copies...", this, [this, part, from, count] {
+        m.addAction("Set quantity...", this, [this, part, from, count] {
             bool ok = false;
-            const int n = QInputDialog::getInt(this, "Copies", q("Copies of " + part + " in `" + from + "` (0 removes it):"), count, 0, 999, 1, &ok);
+            const int n = QInputDialog::getInt(this, "Set quantity", q("How many " + part + " in `" + from + "` (0 removes it):"), count, 0, 999, 1, &ok);
             if (ok && n != count) apply({QVariantMap{{"op", "assign"}, {"part", q(part)}, {"group", q(from)}, {"count", n}}});
         });
     }

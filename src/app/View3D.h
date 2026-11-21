@@ -26,6 +26,10 @@ namespace rc::app {
 
 struct SceneBody {
     std::string id;            // "body:<name>"
+    // Where it comes from (for As printed): the Component holding the body, its layer and name, and that
+    // Component's frame in the view's world at the shown pose.
+    std::string owner, layer, name, instance;
+    QMatrix4x4 frame;
     std::string label;         // hover text
     QColor colour;
     bool construction = false;
@@ -48,8 +52,16 @@ struct SceneAnchor {
     std::string type;
 };
 
+// [PLAN-12] A slicer's toolpaths: line segments (pairs of points), a colour per point.
+struct SceneToolpaths {
+    std::string id;            // "toolpaths:<what>"
+    std::vector<float> xyz;    // x y z per point, two points per segment
+    std::vector<float> rgb;    // r g b per point, 0..1
+};
+
 struct Scene {
     std::vector<SceneBody> bodies;
+    std::vector<SceneToolpaths> toolpaths;
     std::vector<SceneCurve> curves;
     std::vector<SceneAnchor> anchors;
     std::vector<render::BlueprintDraw> blueprints;   // [BP-2] the Component's, at this pose
@@ -86,6 +98,11 @@ public:
     ~View3D() override;
 
     void setScene(Scene scene, bool keepCamera);
+    const Scene& scene() const { return scene_; }
+    // [PLAN-12] As printed: toolpaths drawn with the scene (replacing the scene's own), and bodies they stand in for
+    // (not drawn, not picked). Kept until changed; a new scene keeps them too.
+    void setToolpaths(std::vector<SceneToolpaths> paths);
+    void setReplaced(const std::set<std::string>& ids);
     void setHidden(const std::set<std::string>& ids);
     // Kinds switched off by the outline's filter: material, construction, anchor, sketch.
     void setHiddenKinds(const std::set<std::string>& kinds);
@@ -204,8 +221,16 @@ private:
     Scene scene_;
     std::set<std::string> hidden_, highlighted_, hiddenKinds_;
     bool dirty_ = true;
+    std::set<std::string> replaced_;
     std::vector<GpuMesh> gpu_;
     QOpenGLShaderProgram shaded_, flat_, oit_, composite_;
+    QOpenGLShaderProgram coloured_;   // per-vertex colour lines (toolpaths)
+    struct GpuLines {
+        std::unique_ptr<QOpenGLVertexArrayObject> vao;
+        QOpenGLBuffer vbo{QOpenGLBuffer::VertexBuffer};
+        int count = 0;
+    };
+    std::vector<GpuLines> gpuPaths_;
     std::unique_ptr<QOpenGLFramebufferObject> accum_, reveal_;   // WBOIT targets
     std::unique_ptr<QOpenGLVertexArrayObject> quadVao_;
     bool oitReady_ = false;

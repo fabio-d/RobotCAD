@@ -6,6 +6,7 @@
 #include "script/Session.h"
 
 #include <QDir>
+#include <QProcess>
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QtTest>
@@ -547,6 +548,79 @@ private slots:
         // The top-level folder print_plan is reserved.
         r = ses.call("edit", s("create_component(\"print_plan::X\", \"A thing\", {supply_method: \"none\"});"));
         QVERIFY2(r.isError && txt(r).contains("reserved"), qPrintable(txt(r)));
+    }
+
+    // [PLAN-12] As printed: PrusaSlicer's toolpaths (sliced for real) mapped back into the part's own frame: every
+    // point of the block's toolpaths lies in its own box, whatever face it was printed on and wherever its copies
+    // are. And the print face for agents. Skipped where PrusaSlicer is not installed.
+    void asPrinted() {
+        const slicer::Command cmd = slicer::command("prusa-slicer");
+        if (cmd.empty()) QSKIP("PrusaSlicer is not installed");
+        QTemporaryDir dir;
+        Session ses(Project::newProject(dir.path().toStdString()), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Block\", \"A block. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Block\", \"body\", \"material\", \"materials::PLA\", \"The block\");\n"
+            "create_sketch(\"p::Block\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Block\", \"base\", rectangle(\"outline\", {width: 20, height: 10, centre: [0, 0]}));\n"
+            "add_feature(\"p::Block\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 16, layer: \"body\"}), {doc: \"The block\"});\n"
+            "declare_query(\"p::Block\", faces(\"base_face\", {feature: \"slab\", role: \"start\"}), \"The base, -Z\");\n"
+            "set_print_face(\"p::Block\", \"body\", \"base_face\");\n"
+            "declare_anchor(\"p::Block\", \"base\", \"frame\", \"origin\", \"Base centre, Z up\");\n"
+            "expose_anchor(\"p::Block\", \"base\");\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "add_instance(\"Main\", \"b0\", \"p::Block\", {doc: \"A block, moved and turned (the copy the toolpaths are mapped through)\"});\n"
+            "add_instance(\"Main\", \"b1\", \"p::Block\", {doc: \"A block\"});\n"
+            "add_constraint(\"Main\", mate_fixed(\"b0.base\", \"rotate(translate(origin, 50mm, 30mm, 5mm), x, 30deg)\"));"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY(!ses.call("update_bom", {{"root", "Main"}}).isError);
+        QVERIFY(!ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Blocks"}},
+            QJsonObject{{"op", "move"}, {"part", "p::Block.body"}, {"to", "Blocks"}}}}}).isError);
+        r = ses.call("export_print_plan", {{"root", "Main"}});
+        QVERIFY2(!r.isError && txt(r).contains("on base_face"), qPrintable(txt(r)));
+        const std::string file3mf = dir.filePath("print_plan/Main/Blocks.3mf").toStdString(), gcode = dir.filePath("print_plan/Main/Blocks.gcode").toStdString();
+        QProcess pr;
+        QStringList args;
+        for (auto& a : cmd.args) args << QString::fromStdString(a);
+        for (auto& a : slicer::current().sliceArguments(file3mf, gcode)) args << QString::fromStdString(a);
+        pr.start(QString::fromStdString(cmd.program), args);
+        QVERIFY(pr.waitForFinished(120000) && pr.exitCode() == 0);
+        auto project = ses.revisions().current().project;
+        const auto d = ses.bomStore().get("Main");
+        bom::AsPrinted ap = bom::asPrinted(*project, *d, "Main");
+        QVERIFY2(ap.notes.empty(), ap.notes.empty() ? "" : ap.notes[0].c_str());
+        if (!ap.parts.count("p::Block.body"))
+            for (auto& o : ap.beds["Blocks"].objects) qInfo("object in the G-code: '%s' copy %d", o.name.c_str(), o.copy);
+        QVERIFY(ap.parts.count("p::Block.body"));
+        const bom::PrintedPart& pp = ap.parts.at("p::Block.body");
+        QVERIFY(pp.segments.size() > 100 && !pp.stale);
+        QVERIFY2(std::abs(pp.height - 16) < 0.3, qPrintable(QString::number(pp.height)));   // on its base: 16 high
+        QVERIFY2(std::abs(pp.up[2] - 1) < 1e-6, qPrintable(QString("%1 %2 %3").arg(pp.up[0]).arg(pp.up[1]).arg(pp.up[2])));   // built towards -X
+        double worst = 0;
+        for (auto& sg : pp.segments)
+            for (const float* pt : {sg.a, sg.b}) {
+                const double ox = std::max(0.0, std::abs(pt[0]) - 10.0), oy = std::max(0.0, std::abs(pt[1]) - 5.0),
+                             oz = std::max({0.0, -double(pt[2]), double(pt[2]) - 16.0});
+                worst = std::max(worst, std::max({ox, oy, oz}));
+            }
+        QVERIFY2(worst < 0.35, qPrintable(QString("a toolpath point is %1 mm outside the block").arg(worst)));   // half a line width
+        QVERIFY2((pp.grams > 0.5 || pp.grams == -1) && pp.filamentMm > 100, qPrintable(QString("%1 g, %2 mm, support %3 mm, %4 segments").arg(pp.grams).arg(pp.filamentMm).arg(pp.supportMm).arg(pp.segments.size())));
+        QVERIFY(ap.summaries.count("Blocks"));
+        // The print face for agents: down is -Z in the block's frame, standing on 20 x 10.
+        auto faces = bom::printFaces(*project, *d, "Main");
+        QVERIFY(faces.count("p::Block.body"));
+        const auto& f = faces.at("p::Block.body");
+        QCOMPARE(f.face, std::string("base_face"));
+        QVERIFY(std::abs(f.down[2] + 1) < 1e-6 && std::abs(f.area - 200) < 0.5 && std::abs(f.size[2] - 16) < 1e-3);
+        QCOMPARE(int(f.outline.size()), 4);   // the base's four edges, in the block's frame (z = 0)
+        for (auto& e : f.outline) QVERIFY(std::abs(e[0][2]) < 1e-6 && std::abs(e[1][2]) < 1e-6);
+        // The same for agents: bom(root, {print_faces: true}).
+        r = ses.call("query", s("const p = bom(\"Main\", {print_faces: true}).parts.find(x => x.id == \"p::Block.body\");"
+                               "return p.print_face.face + \" \" + p.print_face.down.map(v => Math.round(v) + 0).join(\",\") + \" \" + Math.round(p.print_face.area_mm2);"));
+        QVERIFY2(!r.isError && txt(r).trimmed() == "base_face 0,0,-1 200", qPrintable(txt(r)));
     }
 
     // [LASER-1] Laser parts as DXF and SVG: the outline of the face a part lies on, holes included; arcs as ARC

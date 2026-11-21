@@ -4,13 +4,17 @@
 #pragma once
 
 #include "app/LatestJob.h"
+#include "api/PrintExport.h"
 #include "app/MonitorWindow.h"
 #include "app/Scene.h"
 #include "app/View3D.h"
 #include "mcp/McpServer.h"
 #include "script/Session.h"
 
+#include <QCheckBox>
+#include <QDockWidget>
 #include <QLabel>
+#include <QSlider>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QPlainTextEdit>
@@ -36,6 +40,7 @@ public:
 public slots:
     void openComponent(const QString& qn);
     void showPrintPlan();   // View > Print Plan
+    void setAsPrinted(bool on) { if (asPrintedAction_) asPrintedAction_->setChecked(on); }   // View > As printed
     void openMaterial(const QString& qn);
     void openElement(const QString& qn, const QString& kind);   // "component" or "material"
     void addFavourite(const QString& qn, const QString& kind);
@@ -176,6 +181,17 @@ private:
     bool updatingOutline_ = false;
     bool xray_ = false;
     QAction* xrayAction_ = nullptr;
+    // [PLAN-12] View > As printed: sliced parts shown as their toolpaths, here and in the Print Plan's bed view.
+    QAction* asPrintedAction_ = nullptr;
+    QDockWidget* printDock_ = nullptr;      // "3D print preview": what of the toolpaths to show (Component views)
+    QLabel* printFigures_ = nullptr;
+    QSlider* printUpTo_ = nullptr;
+    std::map<int, QCheckBox*> printFeatures_;   // by slicer::Feature
+    std::map<std::string, std::shared_ptr<const bom::AsPrinted>> asPrinted_;   // by product
+    std::string asPrintedKey_;              // what asPrinted_ was read from (revision, files' times)
+    bool asPrintedRunning_ = false;
+    void refreshAsPrinted();                // reads the G-codes again when they or the design changed (background)
+    void applyAsPrinted(Tab& t);            // lays the toolpaths onto the tab's bodies (or takes them away)
 };
 
 } // namespace rc::app

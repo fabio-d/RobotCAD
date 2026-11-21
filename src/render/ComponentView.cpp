@@ -129,6 +129,42 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             if (matches(b, item)) hits.push_back({item, &style});
         std::sort(hits.begin(), hits.end(), [](auto& a, auto& c) { return a.first.size() < c.first.size(); });
         for (auto& h : hits) vb.style = *h.second;
+        // [PLAN-12] Drawn as something else (as printed), placed with the body's instance.
+        if (req.replace && !b.construction && !b.reference && !vb.style.hidden) {
+            const eval::ComponentSystem* owner = b.instance.empty() ? &cs : cs.systemAt(b.instance);
+            const ViewRequest::Replacement* rp = owner ? req.replace(owner->component().qualifiedName, b.layer, b.name, b.instance) : nullptr;
+            if (rp) {
+                Eigen::Matrix3d R;
+                Eigen::Vector3d t;
+                owner->worldTransform(R, t);
+                for (size_t i = 0; i < rp->pieces.size(); ++i) {
+                    geom::Mesh m = rp->pieces[i].second;
+                    for (size_t k = 0; k + 2 < m.positions.size(); k += 3) {
+                        const Eigen::Vector3d p = R * Eigen::Vector3d(m.positions[k], m.positions[k + 1], m.positions[k + 2]) + t;
+                        const Eigen::Vector3d n = R * Eigen::Vector3d(m.normals[k], m.normals[k + 1], m.normals[k + 2]);
+                        for (int j = 0; j < 3; ++j) m.positions[k + size_t(j)] = float(p[j]), m.normals[k + size_t(j)] = float(n[j]);
+                    }
+                    meshes.push_back(std::move(m));
+                    ViewBody pb = vb;
+                    pb.key = vb.key + "#printed" + std::to_string(i);
+                    pb.mesh = &meshes.back();
+                    pb.colour = rp->pieces[i].first;
+                    pb.style.colour = rp->pieces[i].first;
+                    bodies.push_back(pb);
+                }
+                if (!rp->outline.empty()) {
+                    Overlay ov;
+                    ov.colour = rp->outlineColour;
+                    for (auto& line : rp->outline) {
+                        std::vector<Eigen::Vector3d> w;
+                        for (auto& p : line) w.push_back(R * p + t);
+                        ov.lines.push_back(w);
+                    }
+                    overlays.push_back(ov);
+                }
+                if (!rp->pieces.empty()) continue;   // the body itself is not drawn
+            }
+        }
         bodies.push_back(vb);
         for (auto& [colour, mesh] : pieces) {
             ViewBody hb = vb;

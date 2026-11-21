@@ -7,6 +7,9 @@
 
 #include "api/Bom.h"
 #include "core/Model.h"
+#include "slicer/Slicer.h"
+
+#include <memory>
 
 #include <string>
 #include <vector>
@@ -21,7 +24,9 @@ struct GroupStatus {
     std::string projectFile, outputFile;   // absolute paths (they may not exist)
     FileState project = FileState::Checking, output = FileState::Checking;
     std::string detail;                    // why out of date, or why unknown
-    std::string previewFile;               // not exported: our layout written anew to a cache folder, for the bed view
+    // Not exported: the layout an export would write, for the bed view (written to a temporary folder, read back,
+    // kept in memory only).
+    std::shared_ptr<const slicer::ProjectContents> preview;
 };
 
 // The quick part (GUI thread): file paths, which exist; the project state stays Checking where a file exists.

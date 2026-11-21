@@ -10,6 +10,7 @@
 #include "eval/ComponentSystem.h"
 #include "render/ViewImage.h"
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -61,6 +62,17 @@ struct ViewRequest {
     std::optional<double> blueprintOpacity;   // overrides each blueprint's own
     double sceneOpacity = 1.0;
     bool blueprintsOver = false;
+    // [PLAN-12] Bodies drawn as something else, given in their Component's own frame (the renderer places them where
+    // the body's instance is): `replace` returns coloured meshes instead of the body (nullptr: the body as it is), and
+    // `outline` lines drawn on top of everything (a print face), by the body's Component, layer, name and instance.
+    struct Replacement {
+        std::vector<std::pair<QColor, geom::Mesh>> pieces;
+        std::vector<std::vector<Eigen::Vector3d>> outline;
+        QColor outlineColour;
+    };
+    std::function<const Replacement*(const std::string& owner, const std::string& layer, const std::string& body,
+                                     const std::string& instance)>
+        replace;
 };
 
 struct ViewResult {

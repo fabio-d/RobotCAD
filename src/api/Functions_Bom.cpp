@@ -1,6 +1,7 @@
 // [BOM-8] Reading bills of materials in scripts. Making one is the update_bom tool (not a script function:
 // it is expensive, so it cannot be called in a loop).
 #include "api/Bom.h"
+#include "api/PrintExport.h"
 #include "api/Common.h"
 #include "api/Convert.h"
 #include "api/Registry.h"
@@ -11,7 +12,8 @@ void registerBomFunctions(Registry& r) {
     r.add({.name = "bom",
            .category = "bom",
            .readOnly = true,
-           .args = {{"root", "string", "a product (a Component with will_generate_bom)", false}},
+           .args = {{"root", "string", "a product (a Component with will_generate_bom)", false},
+                    {"options", "{ print_faces?: boolean }", "print_faces: also where each printed part lies when printed (builds the product)", true}},
            .returns = "{ root, stale, reason?, updated?, parts: [...], problems: [...] }",
            .summary = "The stored bill of materials of a product, and whether it is out of date [BOM-8]",
            .description = "Returns the product's BOM snapshot, as the update_bom tool last made it: cheap, nothing is "
@@ -22,7 +24,10 @@ void registerBomFunctions(Registry& r) {
                     "(Component.layer[#n], @<instance> for a variant; the Component for a purchased item), component, "
                     "purchased: boolean, supply_method, manufacturing_process?, layer?, body?, material?, variant?, "
                     "cut_by?: modifiers from outside that shape this variant, quantity, copies: instance paths, "
-                    "volume? (mm3), size? ([x, y, z] mm, in the Component's frame), note? }], problems: [{ severity, "
+                    "volume? (mm3), size? ([x, y, z] mm, in the Component's frame), note?, print_face? (with "
+                    "print_faces: { face: the print_face anchor, \"largest planar face\" or \"as modelled\", down: the outward "
+                    "normal put on the bed, in the part's frame, area_mm2: what stands on the bed, footprint: [x, y] mm, "
+                    "height_mm }) }], problems: [{ severity, "
                     "code, message, hint }] (part_variants, parts_look_identical, supply_method_missing, ...) }.",
            .errors = {"unknown Component", "not a product"},
            .guides = {"bom"},
@@ -40,7 +45,27 @@ void registerBomFunctions(Registry& r) {
                std::string reason;
                if (s) reason = bom::staleReason(*s, bom::stalenessKeys(ctx.project, root));
                static const std::map<std::string, std::string> none;
-               return ctx.toJS(bom::toVariant(s, root, !s || !reason.empty(), reason, d ? d->notes : none));
+               QVariantMap out = bom::toVariant(s, root, !s || !reason.empty(), reason, d ? d->notes : none);
+               QJSValue opts = argObject(ctx, a, 1, "options");
+               if (s && !opts.isUndefined() && opts.property("print_faces").toBool()) {
+                   // [PLAN-12] Where each printed part lies when printed (the export's choice).
+                   const auto faces = bom::printFaces(ctx.project, *d, root);
+                   QVariantList parts = out.value("parts").toList();
+                   for (auto& pv : parts) {
+                       QVariantMap pm = pv.toMap();
+                       auto f = faces.find(pm.value("id").toString().toStdString());
+                       if (f == faces.end()) continue;
+                       pm["print_face"] = QVariantMap{
+                           {"face", QString::fromStdString(f->second.face)},
+                           {"down", QVariantList{f->second.down[0], f->second.down[1], f->second.down[2]}},
+                           {"area_mm2", f->second.area},
+                           {"footprint", QVariantList{f->second.size[0], f->second.size[1]}},
+                           {"height_mm", f->second.size[2]}};
+                       pv = pm;
+                   }
+                   out["parts"] = parts;
+               }
+               return ctx.toJS(out);
            }});
 
     r.add({.name = "print_plan",

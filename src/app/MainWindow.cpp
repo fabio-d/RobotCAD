@@ -18,6 +18,9 @@
 #include "solver/Profile.h"
 
 #include <QAction>
+#include <QGridLayout>
+#include <QPainter>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QActionGroup>
 #include <QDir>
 #include <QJsonArray>
@@ -223,6 +226,68 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     // Below the outline, as the favourites are below the project tree.
     splitDockWidget(outlineDock, md, Qt::Vertical);
     resizeDocks({outlineDock, md}, {660, 330}, Qt::Vertical);
+    {   // [PLAN-12] The 3D print preview: what of the toolpaths the Component views show (As printed only).
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        auto* hint = new QLabel("Sliced parts are shown as their toolpaths (View > As printed). By default only the part "
+                                "itself, fully printed.");
+        hint->setWordWrap(true);
+        l->addWidget(hint);
+        const std::vector<std::pair<slicer::Feature, bool>> features = {
+            {slicer::Feature::OuterWall, true},  {slicer::Feature::InnerWall, true},   {slicer::Feature::Overhang, true},
+            {slicer::Feature::Infill, true},     {slicer::Feature::SolidInfill, true}, {slicer::Feature::TopSurface, true},
+            {slicer::Feature::Bridge, true},     {slicer::Feature::Other, true},       {slicer::Feature::Support, false},
+            {slicer::Feature::SupportInterface, false}};
+        auto* grid = new QGridLayout;
+        int i = 0;
+        for (auto [f, on] : features) {
+            QString name = slicer::featureName(f);
+            name[0] = name[0].toUpper();
+            auto* cb = new QCheckBox(name);
+            cb->setObjectName(QString("feature_%1").arg(int(f)));
+            cb->setChecked(on);
+            QPixmap sw(12, 12);
+            const auto c = slicer::featureColour(f);
+            sw.fill(QColor::fromRgbF(c[0], c[1], c[2]));
+            cb->setIcon(QIcon(sw));
+            printFeatures_[int(f)] = cb;
+            grid->addWidget(cb, i / 2, i % 2);
+            ++i;
+            connect(cb, &QCheckBox::toggled, this, [this] {
+                if (Tab* t = currentTab()) applyAsPrinted(*t);
+            });
+        }
+        l->addLayout(grid);
+        auto* upRow = new QHBoxLayout;
+        auto* upLabel = new QLabel("Printed up to: 100%");
+        printUpTo_ = new QSlider(Qt::Horizontal);
+        printUpTo_->setObjectName("printedUpTo");
+        printUpTo_->setRange(0, 100);
+        printUpTo_->setValue(100);
+        printUpTo_->setToolTip("Each part as printed up to this share of its own print height");
+        upRow->addWidget(upLabel);
+        upRow->addWidget(printUpTo_, 1);
+        l->addLayout(upRow);
+        connect(printUpTo_, &QSlider::valueChanged, this, [this, upLabel](int v) {
+            upLabel->setText(QString("Printed up to: %1%").arg(v));
+            if (Tab* t = currentTab()) applyAsPrinted(*t);
+        });
+        printFigures_ = new QLabel;
+        printFigures_->setObjectName("printFigures");
+        printFigures_->setWordWrap(true);
+        printFigures_->setTextFormat(Qt::RichText);
+        l->addWidget(printFigures_);
+        l->addStretch();
+        auto* sc = new QScrollArea;
+        sc->setWidgetResizable(true);
+        sc->setWidget(w);
+        printDock_ = new QDockWidget("3D print preview");
+        printDock_->setObjectName("printPreview");
+        printDock_->setWidget(sc);
+        tabifyDockWidget(md, printDock_);   // a tab beside Motion
+        printDock_->hide();
+        md->raise();
+    }
     poseTimer_ = new QTimer(this);
     poseTimer_->setSingleShot(true);
     // [UI-R2] While a slider moves, previews follow it (each from the pose on screen; the job
@@ -267,7 +332,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     connect(planPage_, &PrintPlanPanel::problemsChanged, this, [this] {
         if (tabs_->currentWidget() == planPage_) refreshProblems();
+        refreshAsPrinted();   // [PLAN-12] a G-code or 3MF may have changed (only reads again when so)
     });
+    connect(session_, &script::Session::revisionChanged, this, [this] { refreshAsPrinted(); }, Qt::QueuedConnection);
 
     // Menus and tool bar.
     auto* file = menuBar()->addMenu("&File");
@@ -331,6 +398,36 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         xray_ = on;
         for (auto& t : tabList_) t->view->setXRay(on);
         publishViewerState();
+    });
+    // [PLAN-12] As printed: sliced parts as their toolpaths, in the Component views and the Print Plan's bed view.
+    auto* ap = asPrintedAction_ = view->addAction("As &printed");
+    ap->setCheckable(true);
+    ap->setIconText("As printed");
+    {
+        QPixmap pm(32, 32);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QColor layers[] = {QColor("#FF7D38"), QColor("#FFE64D"), QColor("#B03029"), QColor("#FF7D38"), QColor("#FFE64D")};
+        for (int i = 0; i < 5; ++i) {
+            p.setPen(QPen(layers[i], 3, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(6, 27 - i * 5, 26, 27 - i * 5);
+        }
+        p.setPen(QPen(QColor("#404040"), 2));
+        p.setBrush(QColor("#808080"));
+        p.drawPolygon(QPolygon({QPoint(12, 2), QPoint(20, 2), QPoint(16, 8)}));
+        ap->setIcon(QIcon(pm));
+    }
+    ap->setToolTip("As printed: sliced parts shown as their toolpaths, here and in the Print Plan's bed view "
+                   "(the 3D print preview dock chooses what of them)");
+    connect(ap, &QAction::toggled, this, [this](bool on) {
+        if (printDock_) {
+            printDock_->setVisible(on && dockMode_ == 0);
+            if (on && dockMode_ == 0) printDock_->raise();
+        }
+        planPage_->setAsPrinted(on);
+        if (on) refreshAsPrinted();
+        for (auto& t : tabList_) applyAsPrinted(*t);
     });
     // [UI-S1, UI-V5] Select or measure; [UI-S2] back and home after entering an instance.
     view->addSeparator();
@@ -409,6 +506,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     vb->addAction(homeAction_);
     vb->addSeparator();
     vb->addAction(xrayAction_);
+    vb->addAction(asPrintedAction_);
     vb->addAction(orthoAction_);
     vb->addSeparator();
     vb->addAction(fitAct);
@@ -724,6 +822,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                 const bool keep = !tp->fitPending;
                 tp->fitPending = false;
                 tp->view->setScene(std::move(r.scene), keep);
+                applyAsPrinted(*tp);   // [PLAN-12] the toolpaths follow the bodies' frames at this pose
                 solver::timing::mark("scene " + tp->component);
                 if (currentTab() == tp) applyVisibility();
                 if (!tp->pendingFind.empty() && currentTab() == tp) {   // asked before the scene was there
@@ -1673,6 +1772,7 @@ void MainWindow::applyDockMode() {
         for (auto* d : findChildren<QDockWidget*>())
             if (d->objectName() == "outline" || d->objectName() == "motion") d->hide();
     }
+    if (printDock_) printDock_->setVisible(dockMode_ == 0 && asPrintedAction_ && asPrintedAction_->isChecked());
     if (!isMaximized() && !isFullScreen() && size() != keep) resize(keep);
 }
 
@@ -1813,6 +1913,137 @@ void MainWindow::applyContext(Tab& t) {
     t.view->setContext(t.contextStack.empty() ? "" : t.contextStack.back());
     backAction_->setEnabled(!t.contextStack.empty());
     homeAction_->setEnabled(!t.contextStack.empty());
+}
+
+void MainWindow::refreshAsPrinted() {
+    if (!asPrintedAction_ || !asPrintedAction_->isChecked()) return;
+    auto cur = session_->revisions().current();
+    auto project = cur.project;
+    const slicer::Slicer& sl = slicer::current();
+    // What the toolpaths depend on: the design (the parts' frames) and the files.
+    std::string key = std::to_string(cur.id);
+    std::vector<std::string> roots;
+    for (auto& root : session_->bomStore().roots()) {
+        auto d = session_->bomStore().get(root);
+        if (!d || !d->snapshot || d->plan.groups.empty() || !project->component(root) || project->root.empty()) continue;
+        roots.push_back(root);
+        for (auto& g : d->plan.groups)
+            for (auto& ext : {sl.projectExtension(), sl.outputExtension()}) {
+                const QFileInfo fi(q(bom::groupFile(*project, root, g.name, ext)));
+                key += "|" + fi.filePath().toStdString() + "@" + std::to_string(fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0);
+            }
+    }
+    if (key == asPrintedKey_ || asPrintedRunning_) return;
+    asPrintedRunning_ = true;
+    std::map<std::string, bom::RootData> data;
+    for (auto& r : roots) data[r] = *session_->bomStore().get(r);
+    auto* w = new QFutureWatcher<std::map<std::string, std::shared_ptr<const bom::AsPrinted>>>(this);
+    connect(w, &QFutureWatcher<std::map<std::string, std::shared_ptr<const bom::AsPrinted>>>::finished, this, [this, w, key] {
+        asPrinted_ = w->result();
+        asPrintedKey_ = key;
+        asPrintedRunning_ = false;
+        w->deleteLater();
+        setBusy(false);
+        for (auto& t : tabList_) applyAsPrinted(*t);
+        refreshAsPrinted();   // changed again meanwhile?
+    });
+    setBusy(true);
+    w->setFuture(QtConcurrent::run([project, data] {
+        std::map<std::string, std::shared_ptr<const bom::AsPrinted>> out;
+        for (auto& [root, d] : data) out[root] = std::make_shared<const bom::AsPrinted>(bom::asPrinted(*project, d, root));
+        return out;
+    }));
+}
+
+void MainWindow::applyAsPrinted(Tab& t) {
+    const bool on = asPrintedAction_ && asPrintedAction_->isChecked();
+    if (!on) {
+        if (!t.view->scene().toolpaths.empty()) t.view->setToolpaths({});
+        t.view->setReplaced({});
+        return;
+    }
+    std::set<int> shown;
+    for (auto& [f, cb] : printFeatures_)
+        if (cb->isChecked()) shown.insert(f);
+    const float upTo = printUpTo_ ? float(printUpTo_->value()) / 100.0f : 1.0f;
+    // A body's part: its Component, layer and body name; among variants, the one with this copy.
+    std::map<std::string, std::vector<std::pair<const bom::Part*, std::string>>> parts;   // owner|layer|name -> (part, root)
+    std::map<std::string, bom::RootData> datas;
+    for (auto& [root, ap] : asPrinted_) {
+        auto d = session_->bomStore().get(root);
+        if (d && d->snapshot) datas[root] = std::move(*d);
+    }
+    for (auto& [root, d] : datas)
+        for (auto& p : d.snapshot->parts)
+            if (bom::isPrinted(p)) parts[p.component + "|" + p.layer + "|" + p.body].push_back({&p, root});
+    std::vector<SceneToolpaths> paths;
+    std::set<std::string> replaced;
+    double grams = 0, mm = 0, support = 0;
+    bool unknownGrams = false, stale = false;
+    std::set<std::string> groups;
+    int shownParts = 0;
+    for (auto& b : t.view->scene().bodies) {
+        if (b.owner.empty() || b.construction) continue;
+        auto it = parts.find(b.owner + "|" + b.layer + "|" + b.name);
+        if (it == parts.end()) continue;
+        const bom::PrintedPart* pp = nullptr;
+        auto pick = [&](bool exact) {
+            for (auto& [p, root] : it->second) {
+                const auto& ap = asPrinted_.at(root);
+                auto f = ap->parts.find(p->id);
+                if (f == ap->parts.end()) continue;
+                const bool has = std::find(p->copies.begin(), p->copies.end(), b.instance) != p->copies.end();
+                if ((exact && has) || (!exact && p->id.find('@') == std::string::npos)) return &f->second;
+            }
+            return static_cast<const bom::PrintedPart*>(nullptr);
+        };
+        pp = asPrinted_.count(t.component) ? pick(true) : nullptr;   // copies are named from the product
+        if (!pp) pp = pick(false);
+        if (!pp) continue;
+        SceneToolpaths sp;
+        sp.id = "toolpaths:" + b.id;
+        sp.xyz.reserve(pp->segments.size() * 6);
+        sp.rgb.reserve(pp->segments.size() * 6);
+        for (size_t i = 0; i < pp->segments.size(); ++i) {
+            const auto& sg = pp->segments[i];
+            if (!shown.count(int(sg.feature))) continue;
+            if (upTo < 1 && pp->bedZ[i] > upTo * pp->height + 1e-3) continue;
+            const QVector3D a = b.frame.map(QVector3D(sg.a[0], sg.a[1], sg.a[2])), c = b.frame.map(QVector3D(sg.b[0], sg.b[1], sg.b[2]));
+            const auto col = slicer::featureColour(sg.feature);
+            sp.xyz.insert(sp.xyz.end(), {a.x(), a.y(), a.z(), c.x(), c.y(), c.z()});
+            sp.rgb.insert(sp.rgb.end(), {col[0], col[1], col[2], col[0], col[1], col[2]});
+        }
+        paths.push_back(std::move(sp));
+        replaced.insert(b.id);
+        ++shownParts;
+        mm += pp->filamentMm;
+        support += pp->supportMm;
+        if (pp->grams < 0) unknownGrams = true;
+        else grams += pp->grams;
+        stale |= pp->stale;
+        groups.insert(pp->group);
+    }
+    t.view->setToolpaths(std::move(paths));
+    t.view->setReplaced(replaced);
+    if (&t != currentTab() || !printFigures_) return;
+    // The figures: the shown parts (each copy counted), and their groups' G-codes as a whole.
+    QString text;
+    if (asPrintedRunning_ && asPrinted_.empty()) text = "<i>Reading the G-code...</i>";
+    else if (!shownParts) text = "No sliced part here: slice its print groups in View > Print Plan.";
+    else {
+        text = QString("<b>%1 sliced part%2 shown</b>: %3%4 m of filament").arg(shownParts).arg(shownParts == 1 ? "" : "s")
+                   .arg(unknownGrams ? QString() : QString::number(grams, 'f', 1) + " g, ").arg(mm / 1000, 0, 'f', 2);
+        if (support > 0) text += QString(", plus %1 m for their supports").arg(support / 1000, 0, 'f', 2);
+        text += ".";
+        if (stale) text += "<br><span style='color:#A06000'>Some G-code is older than its 3MF: slice again.</span>";
+        for (auto& [root, ap] : asPrinted_)
+            for (auto& g : groups)
+                if (auto s = ap->summaries.find(g); s != ap->summaries.end())
+                    text += "<br>Group <b>" + q(g).toHtmlEscaped() + "</b>: " + q(s->second.text()).toHtmlEscaped();
+    }
+    for (auto& [root, ap] : asPrinted_)
+        for (auto& n : ap->notes) text += "<br><span style='color:#A06000'>" + q(n).toHtmlEscaped() + "</span>";
+    printFigures_->setText(text);
 }
 
 } // namespace rc::app

@@ -51,6 +51,19 @@ uniform vec4 colour;
 out vec4 fragColour;
 void main() { fragColour = colour; })";
 
+const char* kColouredVs = R"(#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 rgb;
+uniform mat4 mvp;
+out vec3 vColour;
+void main() { vColour = rgb; gl_Position = mvp * vec4(position, 1.0); })";
+
+const char* kColouredFs = R"(#version 330 core
+in vec3 vColour;
+uniform float alpha;
+out vec4 fragColour;
+void main() { fragColour = vec4(vColour, alpha); })";
+
 // [UI-X1] Weighted blended order-independent transparency (McGuire and Bavoil 2013).
 // Pass 0 accumulates premultiplied colour * weight (blend ONE, ONE); pass 1
 // multiplies the revealage by (1 - alpha) (blend ZERO, ONE_MINUS_SRC_COLOR).
@@ -143,6 +156,7 @@ View3D::~View3D() {
 }
 
 void View3D::setScene(Scene scene, bool keepCamera) {
+    if (scene.toolpaths.empty()) scene.toolpaths = std::move(scene_.toolpaths);   // As printed stays on
     scene_ = std::move(scene);
     dirty_ = true;
     // Picked items hold indices into the scene: keep only those still pointing at the same thing.
@@ -166,8 +180,20 @@ void View3D::setScene(Scene scene, bool keepCamera) {
     update();
 }
 
+void View3D::setToolpaths(std::vector<SceneToolpaths> paths) {
+    scene_.toolpaths = std::move(paths);
+    dirty_ = true;
+    update();
+}
+
+void View3D::setReplaced(const std::set<std::string>& ids) {
+    if (ids == replaced_) return;
+    replaced_ = ids;
+    update();
+}
+
 bool View3D::isHidden(const std::string& id) const {
-    if (hidden_.count(id)) return true;
+    if (hidden_.count(id) || replaced_.count(id)) return true;
     // An instance hides everything under it: "instance:cyl" hides "instance:cyl/solid".
     // A layer row hides every body of that layer: "instance:cyl/solid" hides "instance:cyl/solid#2".
     for (auto& h : hidden_)
@@ -427,7 +453,9 @@ void View3D::initializeGL() {
     glReady_ = shaded_.addShaderFromSourceCode(QOpenGLShader::Vertex, kShadedVs) &&
                shaded_.addShaderFromSourceCode(QOpenGLShader::Fragment, kShadedFs) && shaded_.link() &&
                flat_.addShaderFromSourceCode(QOpenGLShader::Vertex, kFlatVs) &&
-               flat_.addShaderFromSourceCode(QOpenGLShader::Fragment, kFlatFs) && flat_.link();
+               flat_.addShaderFromSourceCode(QOpenGLShader::Fragment, kFlatFs) && flat_.link() &&
+               coloured_.addShaderFromSourceCode(QOpenGLShader::Vertex, kColouredVs) &&
+               coloured_.addShaderFromSourceCode(QOpenGLShader::Fragment, kColouredFs) && coloured_.link();
     oitReady_ = glReady_ && oit_.addShaderFromSourceCode(QOpenGLShader::Vertex, kShadedVs) &&
                 oit_.addShaderFromSourceCode(QOpenGLShader::Fragment, kOitFs) && oit_.link() &&
                 composite_.addShaderFromSourceCode(QOpenGLShader::Vertex, kQuadVs) &&
@@ -565,6 +593,8 @@ void View3D::freeGpu() {
         g.edgeVbo.destroy();
     }
     gpu_.clear();
+    for (auto& g : gpuPaths_) g.vbo.destroy();
+    gpuPaths_.clear();
 }
 
 void View3D::upload() {
@@ -609,6 +639,28 @@ void View3D::upload() {
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
         g.edgeVao->release();
+    }
+    gpuPaths_.resize(scene_.toolpaths.size());
+    for (size_t i = 0; i < scene_.toolpaths.size(); ++i) {
+        const auto& tp = scene_.toolpaths[i];
+        auto& g = gpuPaths_[i];
+        std::vector<float> inter;
+        const size_t n = std::min(tp.xyz.size(), tp.rgb.size()) / 3;
+        inter.reserve(n * 6);
+        for (size_t k = 0; k < n; ++k)
+            inter.insert(inter.end(), {tp.xyz[k * 3], tp.xyz[k * 3 + 1], tp.xyz[k * 3 + 2], tp.rgb[k * 3], tp.rgb[k * 3 + 1], tp.rgb[k * 3 + 2]});
+        g.vao = std::make_unique<QOpenGLVertexArrayObject>();
+        g.vao->create();
+        g.vao->bind();
+        g.vbo.create();
+        g.vbo.bind();
+        g.vbo.allocate(inter.data(), int(inter.size() * sizeof(float)));
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+        g.vao->release();
+        g.count = int(n);
     }
     dirty_ = false;
 }
@@ -696,6 +748,29 @@ void View3D::paintGL() {
         gpu_[i].edgeVao->bind();
         for (auto [first, count] : gpu_[i].edgeRanges) glDrawArrays(GL_LINE_STRIP, first, count);
         gpu_[i].edgeVao->release();
+    }
+    // [PLAN-12] Toolpaths, depth tested with the bodies; translucent like the bodies they stand in for (X-ray, or
+    // outside the entered instance).
+    if (!gpuPaths_.empty()) {
+        glEnable(GL_BLEND);
+        blendOver();   // X-ray's passes leave their own blending
+        coloured_.bind();
+        coloured_.setUniformValue("mvp", mvp);
+        glLineWidth(1.5f);
+        for (size_t i = 0; i < gpuPaths_.size() && i < scene_.toolpaths.size(); ++i) {
+            const std::string& id = scene_.toolpaths[i].id;
+            if (isHidden(id) || !gpuPaths_[i].count) continue;
+            const std::string body = id.rfind("toolpaths:", 0) == 0 ? id.substr(10) : id;
+            const float alpha = !inContext(body) ? 0.12f : xray_ ? 0.3f : 1.0f;
+            coloured_.setUniformValue("alpha", alpha);
+            glDepthMask(alpha < 1 ? GL_FALSE : GL_TRUE);
+            gpuPaths_[i].vao->bind();
+            glDrawArrays(GL_LINES, 0, gpuPaths_[i].count);
+            gpuPaths_[i].vao->release();
+        }
+        glDepthMask(GL_TRUE);
+        flat_.bind();
+        flat_.setUniformValue("mvp", mvp);
     }
     for (auto& c : scene_.curves) {
         if (isHidden(c.id) || hiddenKinds_.count("sketch") || !inContext(c.id)) continue;
