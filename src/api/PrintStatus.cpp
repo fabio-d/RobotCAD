@@ -21,10 +21,19 @@ const char* fileStateName(FileState s) {
     return "";
 }
 
-FileState outputState(const std::string& projectFile, FileState project, const std::string& outputFile) {
+FileState outputState(const std::string& projectFile, FileState project, const std::string& outputFile, int beds) {
     const QFileInfo out(QString::fromStdString(outputFile)), in(QString::fromStdString(projectFile));
     if (!out.exists()) return FileState::NotExported;
     if (!in.exists() || out.lastModified() < in.lastModified()) return FileState::OutOfDate;
+    // [SLC-14] Every bed's G-code: those there must be newer than the project; with `beds` known, all must be there.
+    for (int b = 1; b < (beds > 0 ? beds : 64); ++b) {
+        const QFileInfo o(QString::fromStdString(slicer::bedOutputFile(outputFile, b)));
+        if (!o.exists()) {
+            if (beds > 0) return FileState::OutOfDate;
+            break;
+        }
+        if (o.lastModified() < in.lastModified()) return FileState::OutOfDate;
+    }
     if (project == FileState::Checking) return FileState::Checking;
     return project == FileState::Ready ? FileState::Ready : FileState::OutOfDate;
 }
@@ -88,7 +97,12 @@ std::vector<GroupStatus> checkStatus(const Project& project, const RootData& dat
                 if (auto c = slicer::current().readProject(x.file, why))
                     s.preview = std::make_shared<const slicer::ProjectContents>(std::move(*c));
             }
-        s.output = outputState(s.projectFile, s.project, s.outputFile);
+        int beds = -1;
+        if (s.project != FileState::NotExported) {
+            std::string why;
+            if (auto c = slicer::current().readProject(s.projectFile, why)) beds = c->beds;
+        }
+        s.output = outputState(s.projectFile, s.project, s.outputFile, beds);
     }
     return quick;
 }

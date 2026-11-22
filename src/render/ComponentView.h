@@ -64,14 +64,15 @@ struct ViewRequest {
     bool blueprintsOver = false;
     // [PLAN-12] Bodies drawn as something else, given in their Component's own frame (the renderer places them where
     // the body's instance is): `replace` returns coloured meshes instead of the body (nullptr: the body as it is), and
-    // `outline` lines drawn on top of everything (a print face), by the body's Component, layer, name and instance.
+    // `outline` lines drawn on top of everything (a print face), by the body's Component, layer, name and instance;
+    // `mesh` is the body's own (to check its shape: [BOM-10]).
     struct Replacement {
         std::vector<std::pair<QColor, geom::Mesh>> pieces;
         std::vector<std::vector<Eigen::Vector3d>> outline;
         QColor outlineColour;
     };
     std::function<const Replacement*(const std::string& owner, const std::string& layer, const std::string& body,
-                                     const std::string& instance)>
+                                     const std::string& instance, const geom::Mesh& mesh)>
         replace;
 };
 

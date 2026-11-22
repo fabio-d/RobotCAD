@@ -77,10 +77,18 @@ struct ProjectObject {
 struct ProjectItem {
     size_t object = 0;
     std::array<double, 12> transform{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};   // 3MF order: m00 m01 m02 m10 ... m32
+    // [SLC-14] Which bed it is on (0 = the first), and where that bed is from the first one (the transform is in
+    // the first bed's coordinates; the bed's own G-code is in its own: subtract this).
+    int bed = 0;
+    std::array<double, 2> bedOffset{0, 0};
+    bool printable = true;
 };
 struct ProjectContents {
     std::vector<ProjectObject> objects;
     std::vector<ProjectItem> items;
+    int beds = 1;                        // [SLC-14] how many beds have items (PrusaSlicer 2.9: several side by side)
+    // [SLC-14] Where bed `i` is from the first one (the slicer's layout), for drawing the plates.
+    std::vector<std::array<double, 2>> bedOffsets{{0, 0}};
     std::string thumbnail;               // PNG bytes ("" = none)
     std::optional<std::array<double, 3>> bed;   // from the file's settings
 };
@@ -104,6 +112,8 @@ enum class Feature : unsigned char {
     OuterWall, InnerWall, Overhang, Infill, SolidInfill, TopSurface, Bridge, Support, SupportInterface, Skirt, WipeTower, Other
 };
 const char* featureName(Feature f);   // "outer wall", ...
+// [SLC-14] A bed's own output file: the first bed's is `output` itself, bed i's "<name>.bed<i+1>.<ext>".
+std::string bedOutputFile(const std::string& output, int bed);
 std::array<float, 3> featureColour(Feature f);   // r g b 0..1, close to the slicer's own preview
 constexpr int kFeatureCount = 12;
 struct Segment {
@@ -164,6 +174,9 @@ public:
     virtual std::vector<std::string> viewerArguments(const std::string& output) const = 0;
     // [SLC-9] The project file read back; nullopt with `why` when it cannot be read.
     virtual std::optional<ProjectContents> readProject(const std::string& file, std::string& why) const = 0;
+    // [SLC-14] The slicer's command line slices the first bed only: a copy of `project` at `file` where only bed
+    // `bed`'s items are printed, moved onto the first bed. False and `why` when it cannot.
+    virtual bool bedProject(const std::string& project, int bed, const std::string& file, std::string& why) const = 0;
     virtual bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
                                 std::string& why) const = 0;
 };

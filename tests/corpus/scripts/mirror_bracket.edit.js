@@ -28,7 +28,7 @@ add_sketch_entity(B, "h", circle("inboard_hole", {centre: [12, 5], radius: 3}));
 add_constraint(B, sketch("h", equation("inboard_hole.radius = 3mm")));
 add_constraint(B, sketch("h", equation("inboard_hole.centre.x = 12mm")));
 add_constraint(B, sketch("h", equation("inboard_hole.centre.y = 5mm")));
-add_feature(B, extrude("hole_volume", {sketch: "h", distance: 5, layer: "hole"}));
+add_feature(B, extrude("hole_volume", {sketch: "h", distance: 3, layer: "hole"}));   // blind: the plate has no mirror symmetry [BOM-10]
 add_modifier(B, "drill", "cut", "hole", ["plate"], "The off-centre hole");
 declare_anchor(B, "mount_frame", "frame", "origin", "Mounting corner, Z up");
 declare_anchor(B, "hinge_frame", "frame", "rotate(translate(origin, -20mm, 0mm, 5mm), x, -90deg)", "Hinge on the -X edge, Z along +Y");

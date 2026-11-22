@@ -2,6 +2,7 @@
 
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
+#include "geom/Congruence.h"
 #include "slicer/Slicer.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -164,9 +165,19 @@ struct ProductAtHome {
         frames = geom::homeFrames(built, *cs);
     }
 
+    // A copy's body as built in the product (nullptr when it is not there).
+    const geom::Body* copyBody(const Part& p, const std::string& inst) const {
+        for (auto& b : built.bodies)
+            if (!b.construction && !b.reference && b.route.empty() && b.shape && b.instance == inst && b.layer == p.layer &&
+                b.name == p.body && !b.mesh.empty())
+                return &b;
+        return nullptr;
+    }
+
     // The first copy's body as built in the product.
     const geom::Body* bodyOf(const Part& p) {
         const std::string inst = p.copies.empty() ? "" : p.copies.front();
+        if (const geom::Body* b = copyBody(p, inst)) return b;
         for (auto& b : built.bodies)
             if (!b.construction && !b.reference && b.route.empty() && b.shape && b.instance == inst && b.name == p.body && !b.mesh.empty()) return &b;
         warnings.push_back("part " + q(p.id) + " was not found in the product as built now: left out");
@@ -460,6 +471,20 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
 // ---------------------------------------------------------------------------------------------------------------
 // [PLAN-12] As printed: the slicer's toolpaths mapped back onto the parts.
 
+namespace {
+// Congruent; when that cannot tell (round, or meshed differently), the volumes decide.
+bool sameSolid(const geom::SolidMesh& a, const geom::ShapeFrame& fa, const geom::SolidMesh& b, const geom::ShapeFrame& fb) {
+    if (auto r = geom::congruent(a, fa, b, fb)) return *r;
+    return fa.ok && fb.ok && std::abs(fa.volume - fb.volume) <= 1e-3 * std::max(fa.volume, fb.volume);
+}
+} // namespace
+
+bool slicedShape(const PrintedPart& pp, const geom::Mesh& body) {
+    if (!pp.slicedMesh) return false;
+    const geom::SolidMesh m = geom::solidMesh(body);
+    return sameSolid(m, geom::shapeFrame(m), *pp.slicedMesh, pp.slicedFrame);
+}
+
 AsPrinted asPrinted(const Project& project, const RootData& data, const std::string& root) {
     AsPrinted out;
     const Component* rootC = project.component(root);
@@ -468,7 +493,8 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
     struct Group {
         std::string name;
         slicer::ProjectContents project;
-        bool stale = false;
+        std::vector<std::optional<slicer::Toolpaths>> beds;   // [SLC-14] per bed, in that bed's own coordinates
+        std::vector<bool> stale;                              // per bed: its G-code is older than the 3MF
     };
     std::vector<Group> groups;
     for (auto& g : data.plan.groups) {
@@ -476,53 +502,104 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
         const std::string file = groupFile(project, root, g.name, sl.projectExtension());
         if (!QFileInfo::exists(QString::fromStdString(gcode))) continue;
         std::string why;
-        auto tp = sl.readToolpaths(gcode, why);
-        if (!tp) {
-            out.notes.push_back("group " + q(g.name) + ": its G-code cannot be read: " + why);
-            continue;
-        }
         auto pc = sl.readProject(file, why);
         if (!pc) {
+            auto tp = sl.readToolpaths(gcode, why);
+            if (!tp) {
+                out.notes.push_back("group " + q(g.name) + ": its G-code cannot be read: " + why);
+                continue;
+            }
             out.notes.push_back("group " + q(g.name) + ": its 3MF cannot be read (" + why + "): its toolpaths are shown on the bed only");
             out.beds[g.name] = std::move(*tp);
             continue;
         }
-        if (auto sum = sl.readSummary(gcode)) out.summaries[g.name] = *sum;
-        if (tp->objects.empty()) {
-            // No object labels in the G-code (the template's "label objects" is off): each piece goes to the copy whose
-            // footprint on the bed holds it (copies must not overlap on the bed anyway).
-            std::map<size_t, int> copies;
-            struct Box {
-                double lo[2], hi[2];
-            };
-            std::vector<Box> boxes;
-            for (auto& it : pc->items) {
-                const auto& o = pc->objects[it.object];
-                const auto& t = it.transform;
-                Box b{{1e300, 1e300}, {-1e300, -1e300}};
-                for (auto& v : o.vertices) {
-                    const double x = v[0] * t[0] + v[1] * t[3] + v[2] * t[6] + t[9], y = v[0] * t[1] + v[1] * t[4] + v[2] * t[7] + t[10];
-                    b.lo[0] = std::min(b.lo[0], x - 1), b.lo[1] = std::min(b.lo[1], y - 1);
-                    b.hi[0] = std::max(b.hi[0], x + 1), b.hi[1] = std::max(b.hi[1], y + 1);
-                }
-                boxes.push_back(b);
-                tp->objects.push_back({o.name, copies[it.object]++});
-            }
-            for (auto& sg : tp->segments) {
-                if (sg.feature == slicer::Feature::Skirt || sg.feature == slicer::Feature::WipeTower) continue;
-                const double mx = (sg.a[0] + sg.b[0]) / 2, my = (sg.a[1] + sg.b[1]) / 2;
-                for (size_t i = 0; i < boxes.size(); ++i)
-                    if (mx >= boxes[i].lo[0] && mx <= boxes[i].hi[0] && my >= boxes[i].lo[1] && my <= boxes[i].hi[1]) {
-                        sg.object = int(i);
-                        break;
-                    }
-            }
-        }
         Group gr;
         gr.name = g.name;
+        gr.beds.resize(size_t(pc->beds));
+        gr.stale.resize(size_t(pc->beds));
+        slicer::Toolpaths& merged = out.beds[g.name];   // all beds, in the first bed's coordinates (as in the 3MF)
+        slicer::OutputSummary total;
+        bool anySummary = false;
+        for (int bed = 0; bed < pc->beds; ++bed) {
+            const std::string bedGcode = slicer::bedOutputFile(gcode, bed);
+            const std::string bedName = pc->beds > 1 ? "group " + q(g.name) + " bed " + std::to_string(bed + 1) : "group " + q(g.name);
+            if (!QFileInfo::exists(QString::fromStdString(bedGcode))) {
+                out.notes.push_back(bedName + ": not sliced (" + bedGcode + " is missing): slice the group again");
+                continue;
+            }
+            auto tp = sl.readToolpaths(bedGcode, why);
+            if (!tp) {
+                out.notes.push_back(bedName + ": its G-code cannot be read: " + why);
+                continue;
+            }
+            if (auto sum = sl.readSummary(bedGcode)) {
+                if (sum->grams) total.grams = total.grams.value_or(0) + *sum->grams;
+                if (sum->millimetres) total.millimetres = total.millimetres.value_or(0) + *sum->millimetres;
+                if (!sum->time.empty()) total.time += (total.time.empty() ? "" : " + ") + sum->time;
+                anySummary = true;
+            }
+            const std::array<double, 2> off = bed < int(pc->bedOffsets.size()) ? pc->bedOffsets[size_t(bed)] : std::array<double, 2>{0, 0};
+            if (tp->objects.empty()) {
+                // No object labels in the G-code (the template's "label objects" is off): each piece goes to the copy whose
+                // footprint on the bed holds it (copies must not overlap on the bed anyway).
+                std::map<size_t, int> copies;
+                struct Box {
+                    double lo[2], hi[2];
+                };
+                std::vector<Box> boxes;
+                for (auto& it : pc->items) {
+                    if (it.bed != bed) continue;
+                    const auto& o = pc->objects[it.object];
+                    const auto& t = it.transform;
+                    Box bx{{1e300, 1e300}, {-1e300, -1e300}};
+                    for (auto& v : o.vertices) {
+                        const double x = v[0] * t[0] + v[1] * t[3] + v[2] * t[6] + t[9] - off[0], y = v[0] * t[1] + v[1] * t[4] + v[2] * t[7] + t[10] - off[1];
+                        bx.lo[0] = std::min(bx.lo[0], x - 1), bx.lo[1] = std::min(bx.lo[1], y - 1);
+                        bx.hi[0] = std::max(bx.hi[0], x + 1), bx.hi[1] = std::max(bx.hi[1], y + 1);
+                    }
+                    boxes.push_back(bx);
+                    tp->objects.push_back({o.name, copies[it.object]++});
+                }
+                for (auto& sg : tp->segments) {
+                    if (sg.feature == slicer::Feature::Skirt || sg.feature == slicer::Feature::WipeTower) continue;
+                    const double mx = (sg.a[0] + sg.b[0]) / 2, my = (sg.a[1] + sg.b[1]) / 2;
+                    for (size_t i = 0; i < boxes.size(); ++i)
+                        if (mx >= boxes[i].lo[0] && mx <= boxes[i].hi[0] && my >= boxes[i].lo[1] && my <= boxes[i].hi[1]) {
+                            sg.object = int(i);
+                            break;
+                        }
+                }
+            }
+            // A part (or the user's own object) on this bed that the G-code has nothing for: not printable, off the
+            // bed, or sliced before it was added. Said, never just drawn as modelled.
+            {
+                std::set<std::string> printed, said;
+                std::vector<size_t> count(tp->objects.size(), 0);
+                for (auto& sg : tp->segments)
+                    if (sg.object >= 0 && size_t(sg.object) < count.size()) ++count[size_t(sg.object)];
+                for (size_t i = 0; i < tp->objects.size(); ++i)
+                    if (count[i]) printed.insert(tp->objects[i].name);
+                for (auto& it : pc->items) {
+                    const std::string& name = pc->objects[it.object].name;
+                    if (it.bed != bed || printed.count(name) || !said.insert(name).second) continue;
+                    out.notes.push_back(name + " is in " + q(g.name) + "'s 3MF" + (pc->beds > 1 ? " (bed " + std::to_string(bed + 1) + ")" : "") +
+                                        " but no G-code was generated");
+                }
+            }
+            // Into the merged toolpaths, moved to where the bed is.
+            const int objectBase = int(merged.objects.size());
+            merged.objects.insert(merged.objects.end(), tp->objects.begin(), tp->objects.end());
+            for (auto sg : tp->segments) {
+                sg.a[0] += float(off[0]), sg.b[0] += float(off[0]), sg.a[1] += float(off[1]), sg.b[1] += float(off[1]);
+                if (sg.object >= 0) sg.object += objectBase;
+                merged.segments.push_back(sg);
+            }
+            merged.filamentDiameter = tp->filamentDiameter, merged.filamentDensity = tp->filamentDensity;
+            gr.stale[size_t(bed)] = QFileInfo(QString::fromStdString(bedGcode)).lastModified() < QFileInfo(QString::fromStdString(file)).lastModified();
+            gr.beds[size_t(bed)] = std::move(*tp);
+        }
+        if (anySummary) out.summaries[g.name] = total;
         gr.project = std::move(*pc);
-        gr.stale = QFileInfo(QString::fromStdString(gcode)).lastModified() < QFileInfo(QString::fromStdString(file)).lastModified();
-        out.beds[g.name] = std::move(*tp);
         groups.push_back(std::move(gr));
     }
     if (groups.empty()) return out;
@@ -533,16 +610,27 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
     }
     for (auto& p : data.snapshot->parts) {
         if (!isPrinted(p)) continue;
-        // The first group, and the first copy in it, that print this part.
-        for (auto& g : groups) {
-            const slicer::Toolpaths& tp = out.beds[g.name];
+        // The first group and bed, and the first copy there, that print this part.
+        std::vector<std::pair<const Group*, int>> bedRefs;
+        for (auto& g : groups)
+            for (int bed = 0; bed < int(g.beds.size()); ++bed)
+                if (g.beds[size_t(bed)]) bedRefs.push_back({&g, bed});
+        for (auto& [gp, bed] : bedRefs) {
+            const Group& g = *gp;
+            const slicer::Toolpaths& tp = *g.beds[size_t(bed)];
+            // Its object: named by its id, or by an older id it was renamed from (the file follows at its next export).
+            auto named = [&](const std::string& name) {
+                if (name == p.id) return true;
+                auto a = data.aliases.find(name);
+                return a != data.aliases.end() && a->second == p.id;
+            };
             int tpObject = -1;
             for (size_t i = 0; i < tp.objects.size(); ++i)
-                if (tp.objects[i].name == p.id && tp.objects[i].copy == 0) tpObject = int(i);
+                if (named(tp.objects[i].name) && tp.objects[i].copy == 0) tpObject = int(i);
             const slicer::ProjectItem* item = nullptr;
             const slicer::ProjectObject* obj = nullptr;
             for (auto& it : g.project.items)
-                if (g.project.objects[it.object].name == p.id) {
+                if (it.bed == bed && named(g.project.objects[it.object].name)) {
                     item = &it;
                     obj = &g.project.objects[it.object];
                     break;
@@ -550,11 +638,35 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
             if (tpObject < 0 || !item || obj->vertices.empty()) continue;
             auto m = printMeshOf(home, p);
             if (!m) break;
+            // [BOM-10] Only what was sliced is shown as printed: the 3MF's object must still be the part as built now
+            // (else the design changed since the export), and each copy must still be that shape (else the bill of
+            // materials is out of date: e.g. a copy became the mirror image). Refused copies are drawn as modelled.
+            const auto sameAs = [](const geom::SolidMesh& a, const geom::SolidMesh& b) {
+                return sameSolid(a, geom::shapeFrame(a), b, geom::shapeFrame(b));
+            };
+            if (!sameAs(geom::SolidMesh{obj->vertices, obj->triangles}, geom::SolidMesh{m->vertices, m->triangles})) {
+                out.notes.push_back("part " + q(p.id) + ": not the shape in group " + q(g.name) +
+                                    "'s 3MF (the design changed since it was exported): export and slice again; shown as modelled");
+                break;
+            }
+            std::vector<std::string> shown;
+            auto firstMesh = std::make_shared<geom::SolidMesh>(geom::solidMesh(home.bodyOf(p)->mesh));
+            {
+                const geom::Body* first = home.bodyOf(p);
+                for (auto& c : p.copies) {
+                    const geom::Body* b = c == p.copies.front() ? first : home.copyBody(p, c);
+                    if (b && (b == first || (b->mirrored == first->mirrored && sameAs(*firstMesh, geom::solidMesh(b->mesh)))))
+                        shown.push_back(c);
+                    else
+                        out.notes.push_back("part " + q(p.id) + ": the copy " + q(c) + " is not the shape that was sliced " +
+                                            "(the bill of materials is out of date: update_bom, then export and slice again); shown as modelled");
+                }
+            }
             // bed -> object: the item's transform inverted (3MF: row vectors, bed = obj * M).
             const auto& t = item->transform;
             Eigen::Matrix3d A;
             A << t[0], t[3], t[6], t[1], t[4], t[7], t[2], t[5], t[8];
-            const Eigen::Vector3d T(t[9], t[10], t[11]);
+            const Eigen::Vector3d T(t[9] - item->bedOffset[0], t[10] - item->bedOffset[1], t[11]);   // in its bed's own frame
             // object -> our rest frame: the printed volume's box (the slicer recentres objects).
             double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
             for (auto& tr : obj->triangles)
@@ -575,7 +687,12 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
             PrintedPart pp;
             pp.part = p.id;
             pp.group = g.name;
-            pp.stale = g.stale;
+            pp.bed = bed;
+            pp.beds = int(g.beds.size());
+            pp.stale = g.stale[size_t(bed)];
+            pp.copies = std::move(shown);
+            pp.slicedFrame = geom::shapeFrame(*firstMesh);
+            pp.slicedMesh = std::move(firstMesh);
             const Eigen::Vector3d up = (Ri.transpose() * (R.transpose() * (Ainv * Eigen::Vector3d::UnitZ()))).normalized();
             pp.up = {up.x(), up.y(), up.z()};
             for (auto& sgm : tp.segments) {

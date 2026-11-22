@@ -1977,6 +1977,7 @@ void MainWindow::refreshAsPrinted() {
     auto* w = new QFutureWatcher<std::map<std::string, std::shared_ptr<const bom::AsPrinted>>>(this);
     connect(w, &QFutureWatcher<std::map<std::string, std::shared_ptr<const bom::AsPrinted>>>::finished, this, [this, w, key] {
         asPrinted_ = w->result();
+        slicedShapes_.clear();
         asPrintedKey_ = key;
         asPrintedRunning_ = false;
         w->deleteLater();
@@ -2021,6 +2022,7 @@ void MainWindow::applyAsPrinted(Tab& t) {
     double grams = 0, mm = 0, support = 0;
     bool unknownGrams = false, stale = false;
     std::set<std::string> groups;
+    std::map<std::string, std::pair<const bom::PrintedPart*, int>> sources;   // part id -> its G-code, copies shown
     int shownParts = 0;
     for (auto& b : t.view->scene().bodies) {
         // The active parts only: all at Home, those of the entered instance deeper in the tree.
@@ -2028,18 +2030,28 @@ void MainWindow::applyAsPrinted(Tab& t) {
         auto it = parts.find(b.owner + "|" + b.layer + "|" + b.name);
         if (it == parts.end()) continue;
         const bom::PrintedPart* pp = nullptr;
+        // [BOM-10] Only on a body of the shape that was sliced (not, say, its mirror image: a stale BOM).
+        auto isSliced = [&](const bom::PrintedPart& cand) {
+            auto key = std::make_pair(b.id, &cand);
+            auto c = slicedShapes_.find(key);
+            if (c == slicedShapes_.end()) c = slicedShapes_.emplace(key, bom::slicedShape(cand, b.mesh)).first;
+            return c->second;
+        };
         auto pick = [&](bool exact) {
             for (auto& [p, root] : it->second) {
                 const auto& ap = asPrinted_.at(root);
                 auto f = ap->parts.find(p->id);
                 if (f == ap->parts.end()) continue;
                 const bool has = std::find(p->copies.begin(), p->copies.end(), b.instance) != p->copies.end();
-                if ((exact && has) || (!exact && p->id.find('@') == std::string::npos)) return &f->second;
+                if (exact && has) return isSliced(f->second) ? &f->second : nullptr;
+                if (!exact && isSliced(f->second)) return &f->second;   // a Component alone: the part of that shape
             }
             return static_cast<const bom::PrintedPart*>(nullptr);
         };
-        pp = asPrinted_.count(t.component) ? pick(true) : nullptr;   // copies are named from the product
-        if (!pp) pp = pick(false);
+        bool named = false;   // a copy of the product: its own part decides
+        if (asPrinted_.count(t.component))
+            for (auto& [p, root] : it->second) named |= std::find(p->copies.begin(), p->copies.end(), b.instance) != p->copies.end();
+        pp = pick(named);
         if (!pp) continue;
         SceneToolpaths sp;
         sp.id = "toolpaths:" + b.id;
@@ -2063,6 +2075,9 @@ void MainWindow::applyAsPrinted(Tab& t) {
         else grams += pp->grams;
         stale |= pp->stale;
         groups.insert(pp->group);
+        auto& src = sources[pp->part];
+        src.first = pp;
+        ++src.second;
     }
     t.view->setToolpaths(std::move(paths));
     t.view->setReplaced(replaced);
@@ -2081,6 +2096,16 @@ void MainWindow::applyAsPrinted(Tab& t) {
             for (auto& g : groups)
                 if (auto s = ap->summaries.find(g); s != ap->summaries.end())
                     text += "<br>Group <b>" + q(g).toHtmlEscaped() + "</b>: " + q(s->second.text()).toHtmlEscaped();
+        // Where each shown part's toolpaths come from: its group and bed.
+        text += "<br>";
+        for (auto& [id, src] : sources) {
+            const auto colons = id.rfind("::");
+            const std::string shortId = colons == std::string::npos ? id : id.substr(colons + 2);
+            const bom::PrintedPart& pp = *src.first;
+            std::string from = pp.group + (pp.beds > 1 ? ", bed " + std::to_string(pp.bed + 1) : "");
+            text += "<br>" + q(shortId + " from " + from).toHtmlEscaped() +
+                    (pp.stale ? " <span style='color:#A06000'>(older than its 3MF)</span>" : "");
+        }
     }
     for (auto& [root, ap] : asPrinted_)
         for (auto& n : ap->notes) text += "<br><span style='color:#A06000'>" + q(n).toHtmlEscaped() + "</span>";

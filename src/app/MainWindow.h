@@ -190,6 +190,8 @@ private:
     QSlider* printUpTo_ = nullptr;
     std::map<int, QCheckBox*> printFeatures_;   // by slicer::Feature
     std::map<std::string, std::shared_ptr<const bom::AsPrinted>> asPrinted_;   // by product
+    // [BOM-10] Whether a scene body is the shape sliced for a printed part: by body id and the part (cleared with asPrinted_).
+    std::map<std::pair<std::string, const bom::PrintedPart*>, bool> slicedShapes_;
     std::string asPrintedKey_;              // what asPrinted_ was read from (revision, files' times)
     bool asPrintedRunning_ = false;
     void refreshAsPrinted();                // reads the G-codes again when they or the design changed (background)

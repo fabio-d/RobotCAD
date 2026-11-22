@@ -120,12 +120,23 @@ MassResult massProperties(const Project& project, const std::string& component, 
                 const auto& copies = it->second.part->copies;
                 if (it->second.root == component && std::find(copies.begin(), copies.end(), b.instance) != copies.end()) pick = &it->second;
             }
+            // [BOM-10] Not a copy of a product (a Component alone): the printed part of that shape.
+            for (auto it = lo; it != hi && !pick; ++it)
+                if (it->second.printed && b.mesh && slicedShape(*it->second.printed, *b.mesh)) pick = &it->second;
             for (auto it = lo; it != hi && !pick; ++it)
                 if (it->second.part->id.find('@') == std::string::npos) pick = &it->second;
+            // In a bill of materials, but no printed part of its shape: not sliced (or another shape was).
+            for (auto it = lo; it != hi && !pick; ++it)
+                if (!it->second.printed) pick = &it->second;
+            if (lo != hi && !pick) pick = &lo->second;
             if (!pick) {
                 unknownByKey[label] = label + ": printed, not in a product's bill of materials";
             } else if (!pick->printed) {
                 unknownByKey[label] = label + ": printed, its print group is not sliced (" + pick->part->id + ")";
+            } else if (!b.mesh || !slicedShape(*pick->printed, *b.mesh)) {
+                // [BOM-10] e.g. the mirror image of what was sliced (the bill of materials is out of date)
+                unknownByKey[label] = label + ": printed, but not the shape that was sliced for " + pick->part->id +
+                                      " (update_bom, then export and slice again)";
             } else if (pick->printed->grams < 0) {
                 unknownByKey[label] = label + ": its G-code's filament profile has no density";
             } else {

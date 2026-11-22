@@ -313,6 +313,61 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("not a faces anchor"), qPrintable(txt(r)));
     }
 
+    // [BOM-10] A parameter that puts a feature on the other side makes the mirror image: the same volume, area and
+    // principal moments, but another part to make. Copies turned around are still one part.
+    void bomMirrorByParameter() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Hook\", \"A plate with a peg on one side. Origin at its centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_parameter(\"p::Hook\", \"side\", \"number\", 1, \"Which side the peg is on: +1 on +X, -1 on -X\");\n"
+            "declare_layer(\"p::Hook\", \"body\", \"material\", \"materials::PLA\", \"The plate\");\n"
+            "create_sketch(\"p::Hook\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Hook\", \"base\", rectangle(\"outline\", {width: 40, height: 30, centre: [0, 0]}));\n"
+            "add_feature(\"p::Hook\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 4, layer: \"body\"}), {doc: \"The slab\"});\n"
+            "create_sketch(\"p::Hook\", \"peg_sketch\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Hook\", \"peg_sketch\", circle(\"peg_round\", {radius: 3}));\n"
+            "add_constraint(\"p::Hook\", sketch(\"peg_sketch\", equation(\"peg_round.centre.x = side*12mm\")));\n"
+            "add_constraint(\"p::Hook\", sketch(\"peg_sketch\", equation(\"peg_round.centre.y = 5mm\")));\n"
+            "add_feature(\"p::Hook\", extrude(\"peg\", {sketch: \"peg_sketch\", profile: [\"peg_round\"], distance: 10, layer: \"body\"}), {doc: \"The peg\"});\n"
+            "expose_layer(\"p::Hook\", \"body\");\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "add_instance(\"Main\", \"right\", \"p::Hook\", {doc: \"Peg on +X\"});\n"
+            "add_instance(\"Main\", \"right_turned\", \"p::Hook\", {doc: \"Peg on +X, turned\"});\n"
+            "add_instance(\"Main\", \"left\", \"p::Hook\", {doc: \"Peg on -X\", bind: {side: -1}});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit", s("move_instance(\"Main\", \"right_turned\", {translate: [100, 0, 0], rotate: {axis: [0, 0, 1], angle: 90}});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("query", s("const b = bom(\"Main\"); return JSON.stringify(b.parts.map(p => [p.id, p.quantity, p.copies]));"));
+        QVERIFY2(txt(r).contains("[\"p::Hook.body\",1,[\"left\"]]") && txt(r).contains("[\"p::Hook.body@right\",2,[\"right\",\"right_turned\"]]"),
+                 qPrintable(txt(r)));
+    }
+
+    // [BOM-10] A part split in two (its copies found to differ) follows the new part with its first copy: the shape
+    // it was exported with. The other half is a new part.
+    void bomSplitFollowsFirstCopy() {
+        auto part = [](std::string id, std::vector<std::string> copies) {
+            bom::Part p;
+            p.id = std::move(id);
+            p.component = "printed::Thigh";
+            p.layer = "thigh";
+            p.body = "thigh";
+            p.copies = std::move(copies);
+            p.quantity = int(p.copies.size());
+            return p;
+        };
+        bom::Snapshot before, after;
+        before.parts = {part("printed::Thigh.thigh", {"fl/thigh", "fr/thigh", "rl/thigh", "rr/thigh"})};
+        after.parts = {part("printed::Thigh.thigh@fr.thigh", {"fr/thigh", "rl/thigh"}),
+                       part("printed::Thigh.thigh@fl.thigh", {"fl/thigh", "rr/thigh"})};
+        auto r = bom::renamedParts(before, after);
+        QCOMPARE(r.size(), size_t(1));
+        QCOMPARE(QString::fromStdString(r["printed::Thigh.thigh"]), QString("printed::Thigh.thigh@fl.thigh"));
+    }
+
     // [PLAN-5] 3MF export: one file per group, a named object per part on its print face (default: the largest
     // face it stands on), its copies as build items on the bed, the template's settings; refused when stale.
     void printExport() {
@@ -621,6 +676,45 @@ private slots:
         r = ses.call("query", s("const p = bom(\"Main\", {print_faces: true}).parts.find(x => x.id == \"p::Block.body\");"
                                "return p.print_face.face + \" \" + p.print_face.down.map(v => Math.round(v) + 0).join(\",\") + \" \" + Math.round(p.print_face.area_mm2);"));
         QVERIFY2(!r.isError && txt(r).trimmed() == "base_face 0,0,-1 200", qPrintable(txt(r)));
+        // [BOM-10] Only what was sliced is shown or weighed as printed: a copy changed since (the bill of materials
+        // not updated) is refused, with a note; the other copies keep their toolpaths.
+        QCOMPARE(pp.copies, (std::vector<std::string>{"b0", "b1"}));
+        r = ses.call("edit", s("declare_layer(\"Main\", \"notch\", \"construction\", {role: \"operand\"}, \"A notch\");\n"
+                               "create_sketch(\"Main\", \"n\", \"origin.xy\");\n"
+                               "add_sketch_entity(\"Main\", \"n\", circle(\"c\", {radius: 3}));\n"
+                               "add_constraint(\"Main\", sketch(\"n\", coincident(\"c.centre\", \"origin\")));\n"
+                               "add_feature(\"Main\", extrude(\"notch_volume\", {sketch: \"n\", profile: [\"c\"], extent: \"through\", layer: \"notch\"}));\n"
+                               "expose_layer(\"p::Block\", \"body\");\n"
+                               "add_modifier(\"Main\", \"notch_cut\", \"cut\", \"notch\", [\"b1.body\"], \"A notch in one block\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        project = ses.revisions().current().project;
+        ap = bom::asPrinted(*project, *d, "Main");
+        QVERIFY(ap.parts.count("p::Block.body"));
+        QCOMPARE(ap.parts.at("p::Block.body").copies, std::vector<std::string>{"b0"});
+        QVERIFY2(ap.notes.size() == 1 && ap.notes[0].find("`b1`") != std::string::npos && ap.notes[0].find("update_bom") != std::string::npos,
+                 ap.notes.empty() ? "no note" : ap.notes[0].c_str());
+        r = ses.call("query", s("return mass_properties(\"Main\").unknown.filter(u => u.includes(\"not the shape that was sliced\")).map(u => u.split(\"/\")[0]).join(\",\");"));
+        QVERIFY2(!r.isError && txt(r).trimmed() == "b1", qPrintable(txt(r)));
+        // A part exported into the group but not sliced since: said, not just drawn as modelled.
+        r = ses.call("edit", s("create_component(\"p::Peg\", \"A peg. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+                               "declare_layer(\"p::Peg\", \"body\", \"material\", \"materials::PLA\", \"The peg\");\n"
+                               "create_sketch(\"p::Peg\", \"base\", \"origin.xy\");\n"
+                               "add_sketch_entity(\"p::Peg\", \"base\", rectangle(\"outline\", {width: 6, height: 4, centre: [0, 0]}));\n"
+                               "add_feature(\"p::Peg\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 8, layer: \"body\"}), {doc: \"The peg\"});\n"
+                               "add_instance(\"Main\", \"peg\", \"p::Peg\", {doc: \"A peg\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QVERIFY(!ses.call("update_bom", {{"root", "Main"}}).isError);
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "move"}, {"part", "p::Peg.body"}, {"to", "Blocks"}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("export_print_plan", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        project = ses.revisions().current().project;
+        ap = bom::asPrinted(*project, *ses.bomStore().get("Main"), "Main");
+        bool said = false;
+        for (auto& n : ap.notes) said |= n == "p::Peg.body is in `Blocks`'s 3MF but no G-code was generated";
+        QString all;
+        for (auto& n : ap.notes) all += QString::fromStdString(n) + "\n";
+        QVERIFY2(said, qPrintable(all));
     }
 
     // [LASER-1] Laser parts as DXF and SVG: the outline of the face a part lies on, holes included; arcs as ARC

@@ -1028,7 +1028,8 @@ private slots:
         r = run(ses, "query", "return check_motion(\"Main\", {grid: {\"bracket_l.fold\": 3, \"bracket_r.fold\": 3}}).samples;");
         QVERIFY2(!r.isError && txt(r).trimmed() == "9", qPrintable(txt(r)));
         QVERIFY2(geom::interferenceCacheHits() > hitsBefore, "no pair came from the cache");
-        // [BOM-6, MIR-1] In a bill of materials the mirror image is its own part (same volume and moments).
+        // [BOM-6, MIR-1, BOM-10] In a bill of materials the mirror image is its own part (same volume and moments), as
+        // the blind hole leaves the plate with no mirror symmetry (with a through hole it would be the same part).
         r = run(ses, "edit", "set_supply_method(\"Main\", \"none\");\nset_will_generate_bom(\"Main\", true);");
         QVERIFY2(!r.isError, qPrintable(txt(r)));
         r = ses.call("update_bom", {{"root", "Main"}});

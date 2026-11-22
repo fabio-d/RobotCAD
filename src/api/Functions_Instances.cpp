@@ -970,6 +970,7 @@ void registerInstanceFunctions(Registry& r) {
                    }
                }
                std::map<std::string, render::ViewRequest::Replacement> replacements;   // by part id
+               std::map<std::string, bom::PrintedPart> sliced;   // by part id: [BOM-10] the shape that was sliced
                std::multimap<std::string, std::pair<std::string, std::vector<std::string>>> partsOf;   // owner|layer|body -> id, copies
                QVariantList printedInfo, printNotes;
                bool rootIsProduct = false;
@@ -984,6 +985,10 @@ void registerInstanceFunctions(Registry& r) {
                            const bom::AsPrinted ap = bom::asPrinted(ctx.project, *d, root);
                            for (auto& n : ap.notes) printNotes.push_back(QString::fromStdString(n));
                            for (auto& [id, pp] : ap.parts) {
+                               bom::PrintedPart shape;
+                               shape.slicedMesh = pp.slicedMesh;
+                               shape.slicedFrame = pp.slicedFrame;
+                               sliced[id] = std::move(shape);
                                // Flat ribbons along the toolpaths (0.45 mm wide, in the bed's plane), one mesh per colour;
                                // the part itself (no supports).
                                std::map<int, geom::Mesh> byFeature;
@@ -1023,15 +1028,24 @@ void registerInstanceFunctions(Registry& r) {
                            }
                    }
                    req.replace = [&](const std::string& owner, const std::string& layer, const std::string& body,
-                                     const std::string& instance) -> const render::ViewRequest::Replacement* {
+                                     const std::string& instance, const geom::Mesh& mesh) -> const render::ViewRequest::Replacement* {
                        auto [lo, hi] = partsOf.equal_range(owner + "|" + layer + "|" + body);
+                       // [BOM-10] Only on a body of the shape that was sliced (not its mirror image: a stale BOM).
+                       auto isSliced = [&](const std::string& id) {
+                           auto f = sliced.find(id);
+                           return f != sliced.end() && bom::slicedShape(f->second, mesh);
+                       };
                        const std::string* pick = nullptr;
                        for (auto it = lo; it != hi; ++it) {   // the variant with this copy (copies are named from the product)
                            const auto& copies = it->second.second;
                            if (rootIsProduct && std::find(copies.begin(), copies.end(), instance) != copies.end()) pick = &it->second.first;
                        }
-                       for (auto it = lo; it != hi && !pick; ++it)
-                           if (it->second.first.find('@') == std::string::npos) pick = &it->second.first;
+                       if (pick) {
+                           if (!isSliced(*pick)) return nullptr;
+                       } else {   // a Component alone: the printed part of that shape
+                           for (auto it = lo; it != hi && !pick; ++it)
+                               if (isSliced(it->second.first)) pick = &it->second.first;
+                       }
                        if (!pick) return nullptr;
                        auto r = replacements.find(*pick);
                        return r == replacements.end() ? nullptr : &r->second;

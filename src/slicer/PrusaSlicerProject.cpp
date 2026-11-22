@@ -7,6 +7,8 @@
 #include <QColor>
 #include <QFileInfo>
 #include <QXmlStreamReader>
+#include <QFile>
+#include <QRegularExpression>
 #include <QXmlStreamWriter>
 
 #include <lib3mf_implicit.hpp>
@@ -58,6 +60,60 @@ bool replaceZipEntries(const std::string& zipPath, const std::map<std::string, s
         return false;
     }
     return true;
+}
+
+// [SLC-14] PrusaSlicer 2.9's beds: the first at the origin, the others in a grid beside it, each a bed and a fifth
+// apart (its MultipleBeds layout: bed n at grid cell (x, y), filled by growing squares). An item is on the bed
+// whose area holds the middle of its footprint (the nearest bed when it lies in a gap).
+constexpr double kBedGap = 1.0 / 5.0;
+std::array<int, 2> bedCell(int id) {
+    if (id == 0) return {0, 0};
+    ++id;
+    int a = 1;
+    while ((a + 1) * (a + 1) < id) ++a;
+    id -= a * a;
+    int x = a, y = a;
+    if (id <= a) y = id - 1;
+    else x = id - a - 1;
+    return {x, y};
+}
+
+void assignBeds(ProjectContents& pc) {
+    if (!pc.bed) return;
+    const double W = (*pc.bed)[0], D = (*pc.bed)[1], sx = W * (1 + kBedGap), sy = D * (1 + kBedGap);
+    constexpr int kMaxBeds = 64;
+    int most = 0;
+    for (auto& it : pc.items) {
+        const auto& o = pc.objects[it.object];
+        const auto& t = it.transform;
+        double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+        for (auto& tr : o.triangles)
+            for (unsigned k : tr) {
+                const auto& v = o.vertices[k];
+                const double x = v[0] * t[0] + v[1] * t[3] + v[2] * t[6] + t[9], y = v[0] * t[1] + v[1] * t[4] + v[2] * t[7] + t[10];
+                lo[0] = std::min(lo[0], x), lo[1] = std::min(lo[1], y), hi[0] = std::max(hi[0], x), hi[1] = std::max(hi[1], y);
+            }
+        if (lo[0] > hi[0]) continue;
+        const double cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
+        int best = 0;
+        double bestD = 1e300;
+        for (int id = 0; id < kMaxBeds; ++id) {
+            const auto c = bedCell(id);
+            for (int sign : {1, -1}) {   // beds beyond the first row: behind or in front, whichever holds it
+                const double ox = c[0] * sx, oy = sign * c[1] * sy;
+                const double dx = std::max({ox - cx, 0.0, cx - (ox + W)}), dy = std::max({oy - cy, 0.0, cy - (oy + D)});
+                const double d = dx * dx + dy * dy;
+                if (d < bestD - 1e-9) bestD = d, best = id, it.bedOffset = {ox, oy};
+                if (c[1] == 0) break;
+            }
+        }
+        it.bed = best;
+        most = std::max(most, best);
+    }
+    pc.beds = most + 1;
+    pc.bedOffsets.assign(size_t(pc.beds), {0, 0});
+    for (int id = 0; id < pc.beds; ++id) pc.bedOffsets[size_t(id)] = {bedCell(id)[0] * sx, bedCell(id)[1] * sy};
+    for (auto& it : pc.items) pc.bedOffsets[size_t(it.bed)] = it.bedOffset;   // the side the items are on
 }
 
 struct Tri {
@@ -759,6 +815,7 @@ std::optional<ProjectContents> PrusaSlicer::readProject(const std::string& file,
                 const QStringList f = a.value("transform").toString().split(' ', Qt::SkipEmptyParts);
                 if (f.size() == 12)
                     for (int i = 0; i < 12; ++i) item.transform[size_t(i)] = f[i].toDouble();
+                item.printable = a.value("printable") != u"0";
                 out.items.push_back(item);
             }
         } else if (x.isEndElement() && x.name() == u"object") {
@@ -773,7 +830,73 @@ std::optional<ProjectContents> PrusaSlicer::readProject(const std::string& file,
         o.triangles.erase(std::remove_if(o.triangles.begin(), o.triangles.end(), [&](auto& t) {
                               return t[0] >= o.vertices.size() || t[1] >= o.vertices.size() || t[2] >= o.vertices.size();
                           }), o.triangles.end());
+    assignBeds(out);
     return out;
+}
+
+bool PrusaSlicer::bedProject(const std::string& project, int bed, const std::string& file, std::string& why) const {
+    auto pc = readProject(project, why);
+    if (!pc) return false;
+    std::string model;
+    if (!io::readZipEntry(project, "3D/3dmodel.model", model)) {
+        why = "it has no 3D/3dmodel.model";
+        return false;
+    }
+    std::set<std::string> ids;   // the objects readProject knows (items of others are skipped there too)
+    {
+        QXmlStreamReader x(QByteArray::fromStdString(model));
+        while (!x.atEnd())
+            if (x.readNext() == QXmlStreamReader::StartElement && x.name() == u"object") ids.insert(x.attributes().value("id").toString().toStdString());
+    }
+    // Rewrite each <item .../> of the build in order: only bed `bed`'s are printable, moved onto the first bed.
+    const QString text = QString::fromStdString(model);
+    static const QRegularExpression itemRe(R"re(<item\b[^>]*/>)re");
+    static const QRegularExpression attrRe(R"re(\s(objectid|transform|printable)="([^"]*)")re");
+    QString outText;
+    qsizetype last = 0;
+    size_t k = 0;
+    bool any = false;
+    for (auto m = itemRe.globalMatch(text); m.hasNext();) {
+        const auto im = m.next();
+        outText += text.mid(last, im.capturedStart() - last);
+        last = im.capturedEnd();
+        QString el = im.captured(0);
+        QString objectId;
+        for (auto am = attrRe.globalMatch(el); am.hasNext();) {
+            const auto a = am.next();
+            if (a.captured(1) == "objectid") objectId = a.captured(2);
+        }
+        if (!ids.count(objectId.toStdString()) || k >= pc->items.size()) {
+            outText += el;
+            continue;
+        }
+        const ProjectItem& it = pc->items[k++];
+        const bool on = it.bed == bed && it.printable;
+        any |= on;
+        el.remove(QRegularExpression(R"re(\sprintable="[^"]*")re"));
+        if (on) {
+            auto t = it.transform;
+            t[9] -= it.bedOffset[0];
+            t[10] -= it.bedOffset[1];
+            QStringList f;
+            for (double v : t) f << QString::number(v, 'g', 12);
+            el.replace(QRegularExpression(R"re(\stransform="[^"]*")re"), " transform=\"" + f.join(' ') + "\"");
+        }
+        el.replace(QRegularExpression(R"re(\s*/>$)re"), on ? " printable=\"1\"/>" : " printable=\"0\"/>");
+        outText += el;
+    }
+    outText += text.mid(last);
+    if (!any) {
+        why = "bed " + std::to_string(bed + 1) + " has no printable item";
+        return false;
+    }
+    QFile::remove(QString::fromStdString(file));
+    if (!QFile::copy(QString::fromStdString(project), QString::fromStdString(file))) {
+        why = "cannot write " + file;
+        return false;
+    }
+    QFile(QString::fromStdString(file)).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return replaceZipEntries(file, {{"3D/3dmodel.model", outText.toStdString()}}, why);
 }
 
 bool PrusaSlicer::projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,

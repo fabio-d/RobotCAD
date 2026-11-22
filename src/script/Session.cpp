@@ -552,9 +552,11 @@ std::string Session::editPrintPlan(const std::string& root, const QVariantList& 
     auto cur = revisions_.current();
     // [PLAN-8] The groups' files follow their group: renamed with it, to the trash when it is deleted.
     const slicer::Slicer& sl = slicer::current();
-    const std::vector<std::string> exts{sl.projectExtension(), sl.outputExtension()};
-    auto fileOf = [&](const std::string& g, const std::string& ext) {
-        return cur.project->root.empty() ? std::string() : bom::groupFile(*cur.project, root, g, ext);
+    // The project, and the output of each bed ([SLC-14] "<group>.gcode", "<group>.bed2.gcode", ...).
+    std::vector<std::pair<std::string, int>> exts{{sl.projectExtension(), 0}};
+    for (int b = 0; b < 64; ++b) exts.push_back({sl.outputExtension(), b});
+    auto fileOf = [&](const std::string& g, const std::pair<std::string, int>& e) {
+        return cur.project->root.empty() ? std::string() : slicer::bedOutputFile(bom::groupFile(*cur.project, root, g, e.first), e.second);
     };
     auto filesExist = [&](const std::string& g) {
         for (auto& e : exts)
@@ -578,7 +580,7 @@ std::string Session::editPrintPlan(const std::string& root, const QVariantList& 
                     continue;
                 }
                 std::string why;
-                if (e == sl.projectExtension() &&
+                if (e.first == sl.projectExtension() &&
                     !sl.projectRenamed(to.toStdString(), g, op.value("name").toString().toStdString(), why))
                     fileNotes += " " + to.toStdString() + " was renamed but the names inside it could not follow (" + why + ").";
             } else if (kind == "delete_group") {

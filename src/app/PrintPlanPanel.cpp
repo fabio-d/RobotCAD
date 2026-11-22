@@ -140,20 +140,24 @@ SceneBody itemBody(const slicer::ProjectObject& o, const std::array<double, 12>&
 }
 
 // The bed: a thin plate with a 50 mm grid.
-SceneBody bedBody(const std::array<double, 3>& bed) {
+// [SLC-14] Bed `index` (0 = the first) of several, at `offset` from the first.
+SceneBody bedBody(const std::array<double, 3>& bed, int index = 0, std::array<double, 2> offset = {0, 0}) {
     SceneBody b;
-    b.id = "bed";
-    b.label = "bed " + std::to_string(int(bed[0])) + " x " + std::to_string(int(bed[1])) + " mm";
+    b.id = index == 0 ? "bed" : "bed:" + std::to_string(index + 1);
+    b.label = (index == 0 ? std::string("bed ") : "bed " + std::to_string(index + 1) + ": ") + std::to_string(int(bed[0])) + " x " +
+              std::to_string(int(bed[1])) + " mm";
     b.colour = QColor("#D8D8D8");
-    const float W = float(bed[0]), D = float(bed[1]), z = -0.2f;
-    b.mesh.positions = {0, 0, z, W, 0, z, W, D, z, 0, D, z};
+    const float W = float(bed[0]), D = float(bed[1]), z = -0.2f, X = float(offset[0]), Y = float(offset[1]);
+    b.mesh.positions = {X, Y, z, X + W, Y, z, X + W, Y + D, z, X, Y + D, z};
     b.mesh.normals = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
     b.mesh.indices = {0, 1, 2, 0, 2, 3};
-    b.mesh.edges.push_back({0, 0, 0, W, 0, 0, W, D, 0, 0, D, 0, 0, 0, 0});
-    for (float x = 50; x < W; x += 50) b.mesh.edges.push_back({x, 0, 0, x, D, 0});
-    for (float y = 50; y < D; y += 50) b.mesh.edges.push_back({0, y, 0, W, y, 0});
+    b.mesh.edges.push_back({X, Y, 0, X + W, Y, 0, X + W, Y + D, 0, X, Y + D, 0, X, Y, 0});
+    for (float x = 50; x < W; x += 50) b.mesh.edges.push_back({X + x, Y, 0, X + x, Y + D, 0});
+    for (float y = 50; y < D; y += 50) b.mesh.edges.push_back({X, Y + y, 0, X + W, Y + y, 0});
     return b;
 }
+
+bool isBedBody(const std::string& id) { return id == "bed" || id.rfind("bed:", 0) == 0; }
 
 } // namespace
 
@@ -679,7 +683,8 @@ void PrintPlanPanel::fillDetails() {
         const bool exists = st && st->project != bom::FileState::NotExported;
         if (process_ && slicingGroup_ == g->name) {   // only the percentage: the step's name is in the tooltip
             const std::string pct = slicingProgress_.substr(0, slicingProgress_.find(' '));
-            state_->setText(state_->text() + " &nbsp; <b>slicing " + q(pct).toHtmlEscaped() + "</b>");
+            const std::string beds = slicingBeds_ > 1 ? " bed " + std::to_string(slicingBed_ + 1) + "/" + std::to_string(slicingBeds_) : "";
+            state_->setText(state_->text() + " &nbsp; <b>slicing" + q(beds) + " " + q(pct).toHtmlEscaped() + "</b>");
             state_->setToolTip(q(slicingProgress_));
         }
         slice_->setEnabled(exists && (!process_ || slicingGroup_ == g->name));
@@ -726,8 +731,11 @@ void PrintPlanPanel::showBed() {
     const bool hasOutput = st && QFileInfo::exists(q(st->outputFile));
     viewer_->setVisible(hasOutput);
     std::string figures;
-    if (hasOutput)
-        if (auto sum = slicer::current().readSummary(st->outputFile)) figures = sum->text();
+    for (int b = 0; hasOutput && b < 64; ++b) {   // [SLC-14] every bed's G-code
+        const std::string out = slicer::bedOutputFile(st->outputFile, b);
+        if (!QFileInfo::exists(q(out))) break;
+        if (auto sum = slicer::current().readSummary(out)) figures += (figures.empty() ? "" : "; ") + (b ? "bed " + std::to_string(b + 1) + ": " : std::string()) + sum->text();
+    }
     std::string file;
     bool preview = false;
     if (st && QFileInfo::exists(q(st->projectFile))) file = st->projectFile;
@@ -742,6 +750,8 @@ void PrintPlanPanel::showBed() {
     shownBedTime_ = time;
     Scene scene;
     std::array<double, 3> bed = data_ ? data_->plan.bed : std::array<double, 3>{250, 210, 220};
+    std::vector<std::array<double, 2>> plates{{0, 0}};   // [SLC-14] where each bed is
+    std::map<std::string, int> bedOfBody;
     if (!file.empty() || preview) {
         std::string why;
         auto c = preview ? std::optional<slicer::ProjectContents>(*st->preview) : slicer::current().readProject(file, why);
@@ -750,6 +760,7 @@ void PrintPlanPanel::showBed() {
         } else {
             if (c->bed) bed = *c->bed;
             std::map<std::string, int> copy;
+            plates = c->bedOffsets;
             auto project = session_->revisions().current().project;
             for (auto& item : c->items) {
                 const auto& o = c->objects[item.object];
@@ -761,6 +772,7 @@ void PrintPlanPanel::showBed() {
                             if (const Material* m = project->material(p.material)) colour = QColor(q(m->colour));
                         }
                 scene.bodies.push_back(itemBody(o, item.transform, "part:" + o.name + "#" + std::to_string(copy[o.name]++), colour));
+                bedOfBody[scene.bodies.back().id] = item.bed;
             }
             bedNote_->setText(preview ? "Not exported yet: the layout an export would write (export it, then arrange it in the slicer)."
                                       : QFileInfo(q(file)).fileName() + " as saved " +
@@ -772,14 +784,28 @@ void PrintPlanPanel::showBed() {
                           : st && st->project == bom::FileState::NotExported ? QString("Not exported yet: preparing the layout...")
                                                                             : QString());
     }
-    scene.bodies.insert(scene.bodies.begin(), bedBody(bed));
-    // [PLAN-12] As printed: the G-code's toolpaths on the bed (the parts themselves, no supports, skirt or wipe tower).
+    for (int i = int(plates.size()) - 1; i >= 0; --i) scene.bodies.insert(scene.bodies.begin(), bedBody(bed, i, plates[size_t(i)]));
+    // [PLAN-12] As printed: the G-code's toolpaths on the bed (the parts themselves, no supports, skirt or wipe tower);
+    // [SLC-14] each bed's own G-code, moved to where that bed is. Only the items of a bed that has one are replaced.
     std::set<std::string> replaced;
     if (asPrinted_ && hasOutput) {
-        std::string why;
-        if (auto tp = slicer::current().readToolpaths(st->outputFile, why)) {
+        std::set<int> sliced;
+        for (int pb = 0; pb < int(plates.size()); ++pb) {
+            const std::string out = slicer::bedOutputFile(st->outputFile, pb);
+            const std::string bedTag = plates.size() > 1 ? "bed " + std::to_string(pb + 1) + " " : "";
+            if (!QFileInfo::exists(q(out))) {
+                bedNote_->setText(bedNote_->text() + q("  (" + bedTag + "not sliced)"));
+                continue;
+            }
+            std::string why;
+            auto tp = slicer::current().readToolpaths(out, why);
+            if (!tp) {
+                bedNote_->setText(bedNote_->text() + q("  (" + bedTag + "G-code: " + why + ")"));
+                continue;
+            }
+            const float ox = float(plates[size_t(pb)][0]), oy = float(plates[size_t(pb)][1]);
             SceneToolpaths sp;
-            sp.id = "toolpaths:bed";
+            sp.id = "toolpaths:bed" + std::to_string(pb + 1);
             for (auto& sg : tp->segments) {
                 if (sg.feature == slicer::Feature::Support || sg.feature == slicer::Feature::SupportInterface ||
                     sg.feature == slicer::Feature::Skirt || sg.feature == slicer::Feature::WipeTower)
@@ -787,14 +813,16 @@ void PrintPlanPanel::showBed() {
                 // Outside every object: the purge line and the like (when the G-code labels its objects).
                 if (sg.object < 0 && (!tp->objects.empty() || sg.feature == slicer::Feature::Other)) continue;
                 const auto c = slicer::featureColour(sg.feature);
-                sp.xyz.insert(sp.xyz.end(), {sg.a[0], sg.a[1], sg.a[2], sg.b[0], sg.b[1], sg.b[2]});
+                sp.xyz.insert(sp.xyz.end(), {sg.a[0] + ox, sg.a[1] + oy, sg.a[2], sg.b[0] + ox, sg.b[1] + oy, sg.b[2]});
                 sp.rgb.insert(sp.rgb.end(), {c[0], c[1], c[2], c[0], c[1], c[2]});
             }
             scene.toolpaths.push_back(std::move(sp));
-            for (auto& b : scene.bodies)
-                if (b.id != "bed") replaced.insert(b.id);
-        } else {
-            bedNote_->setText(bedNote_->text() + q("  (G-code: " + why + ")"));
+            sliced.insert(pb);
+        }
+        for (auto& b : scene.bodies) {
+            if (isBedBody(b.id)) continue;
+            auto ib = bedOfBody.find(b.id);
+            if (sliced.count(ib == bedOfBody.end() ? 0 : ib->second)) replaced.insert(b.id);
         }
     }
     const bool noPaths = scene.toolpaths.empty();
@@ -1039,71 +1067,116 @@ void PrintPlanPanel::slice(const std::string& group) {
     const bom::GroupStatus* st = statusOf(group);
     if (process_ || !st || !QFileInfo::exists(q(st->projectFile))) return;
     const slicer::Slicer& sl = slicer::current();
-    const slicer::Command c = slicer::command(sl.id());
-    if (c.empty()) {
+    if (slicer::command(sl.id()).empty()) {
         QMessageBox::warning(this, "Slice", q(sl.name() + " was not found: set where it is in Edit > Preferences."));
         return;
     }
+    // [SLC-14] One G-code per bed: the slicer's command line slices the first bed only, so each other bed is sliced
+    // from a copy of the project where only its items are printed, moved onto the first bed.
+    std::string why;
+    auto pc = sl.readProject(st->projectFile, why);
+    slicingBeds_ = pc ? std::max(1, pc->beds) : 1;
+    sliceMessages_[group].clear();
+    sliceBed(group, 0);
+}
+
+void PrintPlanPanel::sliceBed(const std::string& group, int bed) {
+    const bom::GroupStatus* st = statusOf(group);
+    if (!st) return;
+    const slicer::Slicer& sl = slicer::current();
+    const slicer::Command c = slicer::command(sl.id());
+    auto& msgs = sliceMessages_[group];
+    const std::string bedName = slicingBeds_ > 1 ? "bed " + std::to_string(bed + 1) + ": " : "";
+    std::string project = st->projectFile;
+    if (bed > 0) {
+        if (!bedDir_ || !bedDir_->isValid()) bedDir_ = std::make_unique<QTemporaryDir>();
+        project = bedDir_->filePath(q("bed" + std::to_string(bed + 1) + "." + sl.projectExtension())).toStdString();
+        std::string why;
+        if (!sl.bedProject(st->projectFile, bed, project, why)) {
+            msgs.push_back({true, bedName + "cannot make its project to slice: " + why});
+            sliceFinished(group, bed);
+            return;
+        }
+    }
     // Written under a temporary name in the same folder, renamed when the slicer succeeded: the G-code is
     // always a whole, genuine file of the slicer.
-    const QString output = q(st->outputFile);
+    const QString output = q(slicer::bedOutputFile(st->outputFile, bed));
     const QString temp = QFileInfo(output).dir().filePath(QFileInfo(output).completeBaseName() + ".slicing." + q(sl.outputExtension()));
     QStringList args;
     for (auto& a : c.args) args << q(a);
-    for (auto& a : sl.sliceArguments(st->projectFile, temp.toStdString())) args << q(a);
+    for (auto& a : sl.sliceArguments(project, temp.toStdString())) args << q(a);
     process_ = new QProcess(this);
     slicingGroup_ = group;
+    slicingBed_ = bed;
     slicingProgress_ = "0%";
-    sliceMessages_[group].clear();
-    auto read = [this](bool err) {
+    auto read = [this, bedName](bool err) {
         const QByteArray data = err ? process_->readAllStandardError() : process_->readAllStandardOutput();
         for (const QByteArray& raw : data.split('\n')) {
             const std::string line = QString::fromUtf8(raw).trimmed().toStdString();
             if (line.empty()) continue;
             const slicer::OutputLine o = slicer::current().parseOutputLine(line, err);
             if (o.kind == slicer::OutputLine::Progress) slicingProgress_ = std::to_string(o.percent) + "% " + o.text;
-            else if (o.kind == slicer::OutputLine::Message) sliceMessages_[slicingGroup_].push_back({o.error, o.text});
+            else if (o.kind == slicer::OutputLine::Message) sliceMessages_[slicingGroup_].push_back({o.error, bedName + o.text});
         }
         if (selectedGroup() == slicingGroup_) fillDetails();
     };
     connect(process_, &QProcess::readyReadStandardOutput, this, [read] { read(false); });
     connect(process_, &QProcess::readyReadStandardError, this, [read] { read(true); });
-    connect(process_, &QProcess::finished, this, [this, output, temp](int code, QProcess::ExitStatus status) {
+    connect(process_, &QProcess::finished, this, [this, output, temp, bedName](int code, QProcess::ExitStatus status) {
         const std::string group = slicingGroup_;
+        const int bed = slicingBed_;
         process_->deleteLater();
         process_ = nullptr;
-        slicingGroup_.clear();
         auto& msgs = sliceMessages_[group];
         const bool ok = status == QProcess::NormalExit && code == 0 && QFileInfo::exists(temp);
         if (ok) {
             QFile::remove(output);
-            if (!QFile::rename(temp, output)) msgs.push_back({true, "could not rename " + temp.toStdString() + " to " + output.toStdString()});
+            if (!QFile::rename(temp, output)) msgs.push_back({true, bedName + "could not rename " + temp.toStdString() + " to " + output.toStdString()});
         } else {
             QFile::remove(temp);
-            msgs.push_back({true, status == QProcess::CrashExit ? std::string("stopped (cancelled, or it crashed)")
-                                                                : "failed (exit code " + std::to_string(code) + ")"});
+            msgs.push_back({true, bedName + (status == QProcess::CrashExit ? std::string("stopped (cancelled, or it crashed)")
+                                                                           : "failed (exit code " + std::to_string(code) + ")")});
         }
-        recheck();
-        bool errors = false;
-        QString text;
-        for (auto& [error, line] : msgs) {
-            errors |= error;
-            text += q((error ? "error: " : "warning: ") + line) + "\n";
-        }
-        if (!msgs.empty())
-            QMessageBox::warning(this, "Slice", q("Slicing `" + group + "`" + (ok ? " finished with messages" : " failed")) + ":\n\n" + text);
+        if (!ok && status == QProcess::CrashExit) slicingBeds_ = bed + 1;   // cancelled: not the other beds
+        sliceFinished(group, bed);
     });
     connect(process_, &QProcess::errorOccurred, this, [this, c](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart && process_) {
             sliceMessages_[slicingGroup_].push_back({true, "could not start " + c.text()});
             process_->deleteLater();
             process_ = nullptr;
-            slicingGroup_.clear();
-            recheck();
+            const std::string group = slicingGroup_;
+            slicingBeds_ = slicingBed_ + 1;
+            sliceFinished(group, slicingBed_);
         }
     });
     process_->start(q(c.program), args);
     fillDetails();
+}
+
+void PrintPlanPanel::sliceFinished(const std::string& group, int bed) {
+    if (bed + 1 < slicingBeds_) {
+        sliceBed(group, bed + 1);
+        return;
+    }
+    slicingGroup_.clear();
+    bedDir_.reset();
+    // The G-codes of beds the group no longer has go to the trash (they would be shown as printed otherwise).
+    if (const bom::GroupStatus* st = statusOf(group))
+        for (int b = slicingBeds_; b < 64; ++b) {
+            const QString old = q(slicer::bedOutputFile(st->outputFile, b));
+            if (QFileInfo::exists(old)) QFile::moveToTrash(old);
+        }
+    recheck();
+    auto& msgs = sliceMessages_[group];
+    bool errors = false;
+    QString text;
+    for (auto& [error, line] : msgs) {
+        errors |= error;
+        text += q((error ? "error: " : "warning: ") + line) + "\n";
+    }
+    if (!msgs.empty())
+        QMessageBox::warning(this, "Slice", q("Slicing `" + group + "`" + (errors ? " failed" : " finished with messages")) + ":\n\n" + text);
 }
 
 void PrintPlanPanel::exportFinished(const std::string& group, bool ok, const std::string& reply) {

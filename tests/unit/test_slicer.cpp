@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -99,6 +100,70 @@ private slots:
         f.write("hello");
         f.close();
         QVERIFY(!s->templateInfo(f.fileName().toStdString(), why));
+    }
+
+    // [SLC-14] PrusaSlicer 2.9's beds: an item is on the bed whose area holds it (beds a bed and a fifth apart); a
+    // bed's own project prints only its items, moved onto the first bed; each bed's G-code has its own name.
+    void multipleBeds() {
+        std::string model = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n"
+                            "<resources><object id=\"1\" type=\"model\"><mesh><vertices>";
+        for (int i = 0; i < 8; ++i)
+            model += "<vertex x=\"" + std::to_string((i & 1) ? 5 : -5) + "\" y=\"" + std::to_string((i & 2) ? 5 : -5) + "\" z=\"" + std::to_string((i & 4) ? 10 : 0) + "\"/>";
+        model += "</vertices><triangles>";
+        const int tris[12][3] = {{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4}, {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}};
+        for (auto& t : tris) model += "<triangle v1=\"" + std::to_string(t[0]) + "\" v2=\"" + std::to_string(t[1]) + "\" v3=\"" + std::to_string(t[2]) + "\"/>";
+        model += "</triangles></mesh></object></resources><build>"
+                 "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 100 100 0\" printable=\"1\"/>"
+                 "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 400 100 0\" printable=\"1\"/>"
+                 "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 430 60 0\"/>"
+                 "</build></model>";
+        const QString file = tmp_.filePath("beds.3mf");
+        const std::string types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                                  "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+                                  "<Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
+        const std::string rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                                 "<Relationship Target=\"/3D/3dmodel.model\" Id=\"rel-1\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
+        QVERIFY(writeZip(file, {{"Metadata/Slic3r_PE.config", kConfig}, {"3D/3dmodel.model", model}, {"[Content_Types].xml", types}, {"_rels/.rels", rels}}));
+        const slicer::Slicer& sl = slicer::current();
+        std::string why;
+        auto pc = sl.readProject(file.toStdString(), why);
+        QVERIFY2(pc, why.c_str());
+        QCOMPARE(pc->beds, 2);
+        QCOMPARE(pc->items.size(), size_t(3));
+        QCOMPARE(pc->items[0].bed, 0);
+        QCOMPARE(pc->items[1].bed, 1);
+        QCOMPARE(pc->items[2].bed, 1);
+        QCOMPARE(pc->items[1].bedOffset[0], 300.0);   // 250 + 250 / 5
+        QCOMPARE(pc->bedOffsets.size(), size_t(2));
+        const QString bed2 = tmp_.filePath("bed2.3mf");
+        QVERIFY2(sl.bedProject(file.toStdString(), 1, bed2.toStdString(), why), why.c_str());
+        auto b2 = sl.readProject(bed2.toStdString(), why);
+        QVERIFY2(b2, why.c_str());
+        QCOMPARE(b2->beds, 1);
+        QVERIFY(!b2->items[0].printable && b2->items[1].printable && b2->items[2].printable);
+        QCOMPARE(b2->items[1].transform[9], 100.0);
+        QCOMPARE(b2->items[2].transform[9], 130.0);
+        QVERIFY(!sl.bedProject(file.toStdString(), 2, tmp_.filePath("bed3.3mf").toStdString(), why));
+        QCOMPARE(slicer::bedOutputFile("/a/b/Legs.gcode", 0), std::string("/a/b/Legs.gcode"));
+        QCOMPARE(slicer::bedOutputFile("/a/b/Legs.gcode", 1), std::string("/a/b/Legs.bed2.gcode"));
+        // Sliced, when PrusaSlicer is there: bed 2's project gives a G-code with its two cubes only.
+        const slicer::Command cmd = slicer::command("prusa-slicer");
+        if (cmd.empty()) return;
+        QProcess pr;
+        QStringList args;
+        for (auto& a : cmd.args) args << QString::fromStdString(a);
+        const QString out = tmp_.filePath("bed2.gcode");
+        for (auto& a : sl.sliceArguments(bed2.toStdString(), out.toStdString())) args << QString::fromStdString(a);
+        pr.start(QString::fromStdString(cmd.program), args);
+        QVERIFY(pr.waitForFinished(120000));
+        QVERIFY2(pr.exitCode() == 0, pr.readAllStandardError().constData());
+        auto tp = sl.readToolpaths(out.toStdString(), why);
+        QVERIFY2(tp, why.c_str());
+        double lo = 1e9, hi = -1e9;
+        for (auto& sg : tp->segments)
+            if (sg.feature != slicer::Feature::Skirt && sg.feature != slicer::Feature::Other && sg.feature != slicer::Feature::WipeTower)
+                lo = std::min(lo, double(sg.a[0])), hi = std::max(hi, double(sg.a[0]));
+        QVERIFY2(lo > 90 && hi < 140, qPrintable(QString("x from %1 to %2").arg(lo).arg(hi)));   // the cubes at 100 and 130
     }
 
     void fileNames() {

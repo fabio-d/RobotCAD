@@ -294,4 +294,13 @@ bool setDefaultTemplate(const std::string& slicerId, const std::string& name, st
     return true;
 }
 
+std::string bedOutputFile(const std::string& output, int bed) {
+    if (bed <= 0) return output;
+    const auto dot = output.rfind('.');
+    const auto slash = output.find_last_of("/\\");
+    const bool hasExt = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+    const std::string tag = ".bed" + std::to_string(bed + 1);
+    return hasExt ? output.substr(0, dot) + tag + output.substr(dot) : output + tag;
+}
+
 } // namespace rc::slicer

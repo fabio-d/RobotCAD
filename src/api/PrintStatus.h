@@ -35,6 +35,7 @@ std::vector<GroupStatus> quickStatus(const Project& project, const RootData& dat
 std::vector<GroupStatus> checkStatus(const Project& project, const RootData& data, const std::string& root,
                                      std::vector<GroupStatus> quick);
 // The output's state by file times.
-FileState outputState(const std::string& projectFile, FileState project, const std::string& outputFile);
+// [SLC-14] `beds`: how many the project has (-1: not known, then only the beds' G-codes that are there count).
+FileState outputState(const std::string& projectFile, FileState project, const std::string& outputFile, int beds = -1);
 
 } // namespace rc::bom

@@ -132,7 +132,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         // [PLAN-12] Drawn as something else (as printed), placed with the body's instance.
         if (req.replace && !b.construction && !b.reference && !vb.style.hidden) {
             const eval::ComponentSystem* owner = b.instance.empty() ? &cs : cs.systemAt(b.instance);
-            const ViewRequest::Replacement* rp = owner ? req.replace(owner->component().qualifiedName, b.layer, b.name, b.instance) : nullptr;
+            const ViewRequest::Replacement* rp = owner ? req.replace(owner->component().qualifiedName, b.layer, b.name, b.instance, b.mesh) : nullptr;
             if (rp) {
                 Eigen::Matrix3d R;
                 Eigen::Vector3d t;

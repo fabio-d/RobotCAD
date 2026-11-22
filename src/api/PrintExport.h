@@ -9,6 +9,7 @@
 #include "api/Bom.h"
 #include "core/Model.h"
 #include "io/Zip.h"
+#include "geom/Congruence.h"
 #include "slicer/Slicer.h"
 
 #include <array>
@@ -73,6 +74,7 @@ struct PrintMesh : slicer::Mesh {
 // through the 3MF item, the object's box, and how the export turned it; the first group and copy that print it.
 struct PrintedPart {
     std::string part, group;
+    int bed = 0, beds = 1;                   // [SLC-14] which bed of its group it was sliced on (0 = the first), of how many
     std::vector<slicer::Segment> segments;   // in the part's own frame; object = -1
     std::vector<float> bedZ;                 // per segment: its height above the bed (for "printed up to")
     std::array<double, 3> up{0, 0, 1};       // the bed's +Z (build direction) in the part's frame
@@ -82,7 +84,15 @@ struct PrintedPart {
     double supportMm = 0;                    // fed for its supports
     std::array<double, 3> centre{};          // [MASS-2] centre of mass (filament-weighted), in its own frame
     bool stale = false;                      // its G-code is out of date
+    // [BOM-10] The copies that are the sliced shape now (product paths); the others (a stale bill of materials) are
+    // noted. The shape itself, for slicedShape(): views and the mass use the toolpaths only on a body of that shape.
+    std::vector<std::string> copies;
+    std::shared_ptr<const geom::SolidMesh> slicedMesh;
+    geom::ShapeFrame slicedFrame;
 };
+// [BOM-10] Whether a body is the shape that was sliced for this part (up to a rotation and a move): false for its
+// mirror image, or for a copy that has changed since. Only then may its toolpaths, mass or centre stand for the body.
+bool slicedShape(const PrintedPart& pp, const geom::Mesh& body);
 struct AsPrinted {
     std::map<std::string, PrintedPart> parts;                     // by part id
     std::map<std::string, slicer::Toolpaths> beds;                // by group: the toolpaths as on the bed

@@ -104,7 +104,8 @@ struct RootData {
 
 // [PLAN-9] Parts that were renamed between two snapshots (a Component, folder, layer or instance renamed):
 // old id -> new id, for ids gone from `before` and new in `after`, paired one to one when they have the same copies
-// and share their Component or layer, or (an instance renamed) the same Component, layer, body and shape.
+// and share their Component or layer, or (an instance renamed) the same Component, layer, body and shape. [BOM-10] A
+// part split into several follows the one with its first copy (the shape it was exported with).
 std::map<std::string, std::string> renamedParts(const Snapshot& before, const Snapshot& after);
 // Applies renames to the plan entries, the notes and the aliases. Returns "a -> b, ..." ("" when none).
 std::string followRenames(RootData& d, const std::map<std::string, std::string>& renames);

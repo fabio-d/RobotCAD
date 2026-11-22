@@ -70,6 +70,10 @@ What is a part [BOM-5]:
 - Identical copies are one part with a quantity. A copy that a containing Component cuts differently (a modifier on
   that one instance) is a **variant**: `cut by <modifier>`, `plain`, or `variant 2` when that is the same. A mirrored
   copy is the other-hand part: `mirrored`. `part_variants` (info) lists them, in case it was not meant.
+- Copies are the same part when one can be turned and moved onto the other [BOM-10], compared as shapes, not by
+  their parameters: a copy bound to other values that comes out the same is the same part; a parameter that puts a
+  feature on the other side makes the mirror image, another part (a `variant`). For a shape with no defined axes
+  (round, or with two equal moments of inertia, like a pin), only a mirrored instance makes it another part.
 - Part ids: `Component.layer` (`Component.layer#2` for a layer's second body), plus `@<first instance>` for a
   variant, e.g. `legs::Femur.shell@front_right.femur`; a purchased item's id is its Component.
 - `parts_look_identical` (info): two different Components make parts with the same volume, area and moments (a
@@ -138,10 +142,21 @@ just `group`), `print_plan/<Product>/<group>.3mf`.
   template's settings. Without a template, PrusaSlicer may ask whether the objects are one multi-part object
   ("positioned at multiple heights"): the answer is **No**.
 
+Several beds [SLC-14]: PrusaSlicer 2.9 can put a group's parts on more than one bed (side by side in its project).
+Slicing gives each bed its own G-code: `<group>.gcode` for the first, `<group>.bed2.gcode` and so on for the others
+(the slicer's command line slices the first bed only, so each other bed is sliced from a copy of the project with
+only its items, moved onto the first bed). They are renamed and deleted with their group, and the G-code is out of
+date until every bed has one newer than the 3MF.
+
 ## As printed
 View > As printed (the user's) shows each sliced part as its toolpaths from its group's G-code, in the Component views
 (mapped back onto every copy, following poses) and on the Print Plan's bed; the "3D print preview" dock chooses features
-and "printed up to %" [PLAN-12]. For agents:
+and "printed up to %" [PLAN-12]. Toolpaths (and their mass) stand only for a body of the shape that was sliced
+[BOM-10]: a part whose 3MF holds another shape (the design changed since the export), or a copy that is no longer that
+shape (the bill of materials is out of date, e.g. a parameter made it the mirror image), is drawn as modelled, counts
+as unknown mass, and `print_notes` says why: `update_bom`, then export and slice again. A part renamed by `update_bom`
+(or split: it follows the new part with its first copy) is still found in the files under its old name until the
+next export.
 
 - `render_view(C, {as_printed: true})` draws the sliced printed parts as their toolpaths (no supports), coloured by
   feature; the reply's `as_printed` lists them with their group, print height, filament (mm) and grams, `stale` when

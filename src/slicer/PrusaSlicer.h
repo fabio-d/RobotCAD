@@ -23,6 +23,7 @@ public:
     std::vector<std::string> openArguments(const std::string& project) const override { return {project}; }
     std::vector<std::string> viewerArguments(const std::string& output) const override { return {"--gcodeviewer", output}; }
     std::optional<ProjectContents> readProject(const std::string& file, std::string& why) const override;
+    bool bedProject(const std::string& project, int bed, const std::string& file, std::string& why) const override;
     bool projectRenamed(const std::string& file, const std::string& oldName, const std::string& newName,
                         std::string& why) const override;
 };

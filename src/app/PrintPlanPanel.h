@@ -20,6 +20,7 @@
 #include <QListWidget>
 #include <QProcess>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
 #include <QWidget>
@@ -84,6 +85,8 @@ private:
     void requestExport(const std::string& group, bool reset);
     void groupMenu(const QPoint& p);
     void partMenu(const QPoint& p);
+    void sliceBed(const std::string& group, int bed);
+    void sliceFinished(const std::string& group, int bed);
     void movePart(const std::string& part, const std::string& from, const std::string& to, int count);
     QIcon groupIcon(const bom::PlanGroup* g, const bom::GroupStatus* st) const;
     QIcon partIcon(const std::string& part, int count) const;
@@ -107,6 +110,8 @@ private:
     QPushButton* viewer_ = nullptr;
     QProcess* process_ = nullptr;
     std::string slicingGroup_;
+    int slicingBed_ = 0, slicingBeds_ = 1;          // [SLC-14] the bed being sliced, of how many
+    std::unique_ptr<QTemporaryDir> bedDir_;        // the other beds' projects while slicing
     std::string slicingProgress_;
     std::map<std::string, std::vector<std::pair<bool, std::string>>> sliceMessages_;   // per group: error?, line
     std::optional<bom::RootData> data_;

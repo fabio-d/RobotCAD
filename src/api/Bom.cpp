@@ -2,6 +2,7 @@
 
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
+#include "geom/Congruence.h"
 #include "io/ProjectIO.h"
 #include "render/ViewImage.h"
 #include "slicer/Slicer.h"
@@ -89,6 +90,11 @@ Fingerprint fingerprintOf(const TopoDS_Shape& s) {
     }
     return f;
 }
+
+// [BOM-10] Volume, area and principal moments do not change under reflection: a part and its mirror image (from a
+// mirrored instance, or from a parameter that moves a feature to the other side) have the same fingerprint. Copies
+// whose fingerprints match are compared as shapes (geom::congruent). When that cannot tell (axes not defined: a
+// round part, or two equal moments), the mirrored flag decides, as before.
 
 // The box of a body in its Component's own frame (children are placed by location).
 std::array<double, 3> localSize(const TopoDS_Shape& s) {
@@ -266,6 +272,7 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
         const geom::Body* body;
         Fingerprint fp;
         std::vector<std::string> extra;   // modifiers from outside the Component
+        mutable std::optional<std::pair<geom::SolidMesh, geom::ShapeFrame>> shape;   // [BOM-10] made when first compared
     };
     std::map<std::tuple<std::string, std::string, std::string>, std::vector<Copy>> groups;
     std::map<std::tuple<std::string, std::string, std::string>, const Component*> owners;
@@ -278,7 +285,7 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
             std::set<std::string> own;
             for (auto& f : oc.features) own.insert(f.name);
             for (auto& m : oc.modifiers) own.insert(m.name);
-            Copy c{&b, fingerprintOf(*b.shape), {}};
+            Copy c{&b, fingerprintOf(*b.shape), {}, {}};
             for (auto& f : b.features)
                 if (!own.count(f) && std::find(c.extra.begin(), c.extra.end(), f) == c.extra.end()) c.extra.push_back(f);
             auto key = std::make_tuple(oc.qualifiedName, b.layer, b.name);
@@ -290,12 +297,27 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
         const auto& [comp, layer, body] = key;
         const Component& oc = *owners[key];
         // Copies with the same shape are one part; different shapes are variants.
+        auto shapeOf = [](const Copy& c) -> const std::pair<geom::SolidMesh, geom::ShapeFrame>& {
+            if (!c.shape) {
+                geom::SolidMesh m = geom::solidMesh(c.body->mesh);
+                geom::ShapeFrame f = geom::shapeFrame(m);
+                c.shape.emplace(std::move(m), f);
+            }
+            return *c.shape;
+        };
+        auto sameShape = [&](const Copy& x, const Copy& y) {
+            const auto& [mx, fx] = shapeOf(x);
+            const auto& [my, fy] = shapeOf(y);
+            auto r = geom::congruent(mx, fx, my, fy);
+            if (r) return *r;
+            return x.body->mirrored == y.body->mirrored;   // [MIR-1] axes not defined: the instance's mirror decides
+        };
         std::vector<std::vector<const Copy*>> clusters;
         for (auto& c : copies) {
             bool placed = false;
             for (auto& cl : clusters)
                 // [MIR-1] A mirror image has the same volume, area and moments but is another part to make.
-                if (cl.front()->fp.same(c.fp) && cl.front()->body->mirrored == c.body->mirrored) {
+                if (cl.front()->fp.same(c.fp) && sameShape(*cl.front(), c)) {
                     cl.push_back(&c);
                     placed = true;
                     break;
@@ -703,6 +725,23 @@ std::map<std::string, std::string> renamedParts(const Snapshot& before, const Sn
         int back = 0;   // one to one: no other gone part pairs with it
         for (const Part* o2 : gone) back += pairs(*o2, *match);
         if (back == 1) out[o->id] = match->id;
+    }
+    // [BOM-10] A part split into several (copies found to differ, e.g. mirror images): it follows the new part that
+    // has its first copy, whose shape it was (the one exported for printing); the others are new parts.
+    for (const Part* o : gone) {
+        if (out.count(o->id) || o->purchased || o->copies.empty()) continue;
+        const Part* match = nullptr;
+        bool split = true;
+        for (const Part* n : fresh) {
+            if (n->purchased || n->component != o->component || n->layer != o->layer || n->body != o->body) continue;
+            bool inside = !n->copies.empty();
+            for (auto& c : n->copies) inside = inside && std::find(o->copies.begin(), o->copies.end(), c) != o->copies.end();
+            if (!inside) continue;
+            if (std::find(n->copies.begin(), n->copies.end(), o->copies.front()) != n->copies.end()) match = n;
+        }
+        if (!match) continue;
+        for (auto& [from, to] : out) split = split && to != match->id;
+        if (split) out[o->id] = match->id;
     }
     return out;
 }
