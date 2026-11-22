@@ -668,6 +668,36 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
     }
 
+    // [GM-*, JX-3] A joint a child declares itself (path "h.shaft", no slash) is seen from the parent by the child's
+    // exposed name, with the exposure's narrowed range: get_mechanism (the window's sliders) and list_poses alike.
+    void childOwnJointSeenByExposedName() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = run(ses, "edit",
+                     "create_component(\"Leaf\", \"A plate. Origin at its pivot.\", {supply_method: \"none\"});\n"
+                     "declare_anchor(\"Leaf\", \"pivot_frame\", \"frame\", \"origin\", \"The pivot, Z along the axis\");\n"
+                     "expose_anchor(\"Leaf\", \"pivot_frame\");\n"
+                     "create_component(\"Hinge\", \"Two leaves on one joint of its own.\", {supply_method: \"none\"});\n"
+                     "add_instance(\"Hinge\", \"a\", \"Leaf\", {doc: \"Fixed leaf\"});\n"
+                     "add_instance(\"Hinge\", \"b\", \"Leaf\", {doc: \"Moving leaf\"});\n"
+                     "add_constraint(\"Hinge\", mate_fixed(\"a.pivot_frame\", \"origin\"));\n"
+                     "add_joint(\"Hinge\", \"shaft\", \"revolute\", \"a.pivot_frame\", \"b.pivot_frame\", {range: [-90, 90], doc: \"The hinge\"});\n"
+                     "expose_joint(\"Hinge\", \"shaft\", {as: \"swing\", remap: \"swing = -shaft\", range: [-20, 30]});\n"
+                     "expose_anchor(\"Hinge\", \"a.pivot_frame\", {as: \"base_frame\"});\n"
+                     "define_pose(\"Hinge\", \"home\", {swing: 0}, \"Closed\");\n"
+                     "create_component(\"Rig\", \"A hinge on the origin.\", {supply_method: \"none\"});\n"
+                     "add_instance(\"Rig\", \"h\", \"Hinge\", {doc: \"The hinge\"});\n"
+                     "add_constraint(\"Rig\", mate_fixed(\"h.base_frame\", \"origin\"));\n"
+                     "define_pose(\"Rig\", \"home\", {h: {swing: 0}}, \"Closed\");\n"
+                     "define_pose(\"Rig\", \"open\", {h: {swing: 25}}, \"Open\");\n"
+                     "return 1;");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "query", "var v = get_mechanism(\"Rig\").joints[0].variables[0];\n"
+                              "return JSON.stringify([v.name, v.path, v.range]);");
+        QCOMPARE(txt(r), QString("[\"h.swing\",\"h.shaft\",[-20,30]]"));
+        r = run(ses, "query", "return JSON.stringify(list_poses(\"Rig\").filter(p => p.name == \"open\").map(p => p.values));");
+        QCOMPARE(txt(r), QString("[{\"h.swing\":25}]"));
+    }
+
     // Milestone 5 reference model: DESIGN_DOC 16.4.
     void panTiltHead() {
         script::Session ses(Project::newProject(""), {});

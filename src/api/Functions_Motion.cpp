@@ -702,12 +702,20 @@ void registerMotionFunctions(Registry& r) {
                for (auto& mj : mech.joints) {
                    QVariantList vars;
                    for (size_t i = 0; i < mj.variables.size(); ++i) {
-                       auto& ref = refs[mj.variables[i]];
+                       // In the exposed terms where the joint is exposed (remap and narrowed range) [JX-3], as
+                       // poses and check_motion take it; otherwise the joint's own.
+                       eval::JointRef ref = refs[mj.variables[i]];
+                       double value = mj.values[i];
+                       if (auto o = eval::outerJointName(ctx.project, cs->component(), mj.variables[i])) {
+                           ref = o->second;
+                           value = (value - ref.offset) / ref.scale;
+                       }
                        QVariantMap v{{"name", QString::fromStdString(seenAs(mj.variables[i]))},
                                      {"path", QString::fromStdString(mj.variables[i])},
-                                     {"value", std::round(shown(ref, mj.values[i]) * 1e6) / 1e6},
+                                     {"value", std::round(shown(ref, value) * 1e6) / 1e6},
                                      {"unit", ref.angle ? "deg" : "mm"}};
-                       if (ref.bounded) v["range"] = QVariantList{shown(ref, ref.lo), shown(ref, ref.hi)};
+                       if (ref.bounded)
+                           v["range"] = QVariantList{std::round(shown(ref, ref.lo) * 1e6) / 1e6, std::round(shown(ref, ref.hi) * 1e6) / 1e6};
                        else v["range"] = "unbounded";
                        vars.push_back(v);
                    }

@@ -151,12 +151,14 @@ std::optional<std::pair<std::string, JointRef>> outerJointName(const Project& pr
         if (e.kind != "joint") continue;
         if (auto r = resolveJoint(project, comp, e.as, false, nullptr); r && r->path() == path) return std::make_pair(e.as, *r);
     }
-    // A child instance's exposed name: the first level of the instance path.
+    // A child instance's exposed name: the first level of the instance path. The joint is either deeper in the child
+    // ("leg/servo.shaft": cut at the slash) or the child's own ("leg.hip_shaft": cut at the first dot; a variable may
+    // itself hold a dot, "leg.base.x", which stays in `inner`).
     const auto dot = path.find('.');
     const auto slash = path.find('/');
-    const auto cut = std::min(slash, dot);
-    if (cut == std::string::npos || dot == std::string::npos || slash == std::string::npos || slash > dot) return std::nullopt;
-    const std::string inst = path.substr(0, slash), inner = path.substr(slash + 1);
+    if (dot == std::string::npos) return std::nullopt;
+    const auto cut = (slash != std::string::npos && slash < dot) ? slash : dot;
+    const std::string inst = path.substr(0, cut), inner = path.substr(cut + 1);
     const Instance* in = nullptr;
     for (auto& x : comp.instances)
         if (x.name == inst) in = &x;
