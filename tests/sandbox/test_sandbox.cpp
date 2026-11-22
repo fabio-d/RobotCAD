@@ -16,6 +16,12 @@
 #include <QTemporaryDir>
 
 #include "api/PrintExport.h"
+#include "api/Export.h"
+#include "api/Motion.h"
+#include "eval/Poses.h"
+#include "geom/Cables.h"
+#include <QJSEngine>
+#include <QJsonDocument>
 #include "slicer/Slicer.h"
 #include <lib3mf_implicit.hpp>
 #include <zip.h>
@@ -35,6 +41,118 @@ QJsonObject s(const std::string& text) { return s(text.c_str()); }
 std::map<std::string, std::string> files(Session& ses) { return io::projectFiles(*ses.revisions().current().project); }
 
 QString txt(const ToolReply& r) { return QString::fromStdString(r.text); }
+
+// [EXM-7] The HTML page's scripts (kinematics.js, cables.js, run in QJSEngine) against the C++ at `target`: every body's
+// placement, and every route's samples. "ok ..." with the largest differences, else what differs.
+QString compareHtmlWithSolver(const Project& project, const std::string& name, const std::map<std::string, double>& target, int* meshCount) {
+    const Component& comp = *project.component(name);
+    std::vector<Problem> problems;
+    auto cs0 = api::systemAtTarget(project, name, eval::poseValues(project, comp, "home", problems));
+    auto cs1 = api::systemAtTarget(project, name, target);
+    if (!cs0 || !cs1) return "the solver could not reach a pose";
+    auto built = geom::build(project, *cs0);
+    int meshes = 0, cables = 0;
+    QJsonObject model = api::detail::htmlModel(project, comp, *cs0, built, "home", meshes, cables);
+    if (meshCount) *meshCount = meshes;
+    auto mat = [](const eval::ComponentSystem* s) {
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        s->worldTransform(R, t);
+        QJsonArray m;
+        for (int c = 0; c < 3; ++c) {
+            for (int r = 0; r < 3; ++r) m.append(R(r, c));
+            m.append(0);
+        }
+        for (int r = 0; r < 3; ++r) m.append(t[r]);
+        m.append(1);
+        return m;
+    };
+    QJsonObject expected, values;
+    for (auto& b : built.bodies)
+        if (!b.instance.empty()) expected[QString::fromStdString(b.instance)] = mat(cs1->systemAt(b.instance));
+    for (auto& [p, v] : target) values[QString::fromStdString(p)] = v;
+    // The routes as the C++ lays them at the pose, in the world, in the order the model lists them.
+    QJsonArray paths;
+    std::set<std::pair<std::string, std::string>> done;
+    for (auto& b : built.bodies) {
+        if (b.route.empty() || !done.insert({b.instance, b.route}).second) continue;
+        auto* owner = const_cast<eval::ComponentSystem*>(b.instance.empty() ? cs1.get() : cs1->systemAt(b.instance));
+        const Route* route = nullptr;
+        for (auto& r : owner->component().routes)
+            if (r.name == b.route) route = &r;
+        std::vector<Problem> ignored;
+        auto path = geom::routePath(*owner, *route, nullptr, ignored);
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        owner->worldTransform(R, t);
+        QJsonArray cp, cy;
+        if (path)
+            for (size_t i = 0; i < path->p.size(); ++i) {
+                Eigen::Vector3d p = R * path->p[i] + t, y = R * path->y[i];
+                cp.append(QJsonArray{p.x(), p.y(), p.z()});
+                cy.append(QJsonArray{y.x(), y.y(), y.z()});
+            }
+        paths.append(QJsonObject{{"p", cp}, {"y", cy}});
+    }
+    QJSEngine js;
+    std::string err;
+    for (const char* f : {"kinematics.js", "cables.js"}) {
+        auto v = js.evaluate(api::detail::htmlScript(f, err), f);
+        if (v.isError()) return v.toString();
+    }
+    auto json = [](const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); };
+    js.globalObject().setProperty("model", js.evaluate("(" + json(model) + ")"));
+    js.globalObject().setProperty("values", js.evaluate("(" + json(values) + ")"));
+    js.globalObject().setProperty("expected", js.evaluate("(" + json(expected) + ")"));
+    js.globalObject().setProperty("cpaths", js.evaluate("(" + json(QJsonObject{{"a", paths}}) + ").a"));
+    auto v = js.evaluate(R"(
+        var D = linkMotions(model, values), links = 0, worst = "", moved = false;
+        for (var i = 0; i < model.bodies.length; ++i) {
+            var b = model.bodies[i], cut = b.name.lastIndexOf("/");
+            if (cut < 0) continue;
+            var M = m4mul(D[b.link], b.m), e = expected[b.name.substring(0, cut)], d = 0;
+            for (var k = 0; k < 16; ++k) d = Math.max(d, Math.abs(M[k] - e[k]) / (k >= 12 ? 100 : 1));
+            if (d > links) { links = d; worst = b.name; }
+        }
+        for (i = 0; i < D.length; ++i) moved = moved || Math.abs(D[i][0] - 1) > 1e-6 || Math.abs(D[i][5] - 1) > 1e-6;
+        var far = 0, turn = 0, wires = 0, resampled = 0;
+        for (var r = 0; r < model.routes.length; ++r) {
+            var path, c = cpaths[r];
+            try { path = routeAtPose(model.routes[r], D); } catch (e) { throw "route " + model.routes[r].name + ": " + e; }
+            if (!path || !c.p.length) { if (!path !== !c.p.length) throw "route " + model.routes[r].name + ": laid by only one side"; continue; }
+            if (path.p.length === c.p.length)
+                for (i = 0; i < path.p.length; ++i) {
+                    far = Math.max(far, v3norm(v3sub(m4point(path.owner, path.p[i]), c.p[i])));
+                    turn = Math.max(turn, v3norm(v3sub(m4vector(path.owner, path.y[i]), c.y[i])));
+                }
+            else {   // a run's sample count is ceil(length / step): a length on a boundary may round either way
+                resampled += 1;
+                for (i = 0; i < path.p.length; ++i) {
+                    var p = m4point(path.owner, path.p[i]), y = m4vector(path.owner, path.y[i]), best = Infinity, by = null;
+                    for (var k = 0; k + 1 < c.p.length; ++k) {
+                        var a = c.p[k], ab = v3sub(c.p[k + 1], a), L2 = v3dot(ab, ab);
+                        var u = L2 > 0 ? clamp(v3dot(v3sub(p, a), ab) / L2, 0, 1) : 0;
+                        var dd = v3norm(v3sub(p, v3add(a, v3scale(ab, u))));
+                        if (dd < best) { best = dd; by = u < 0.5 ? c.y[k] : c.y[k + 1]; }
+                    }
+                    far = Math.max(far, best / 1e4);    // within 0.01 mm of the C++ polyline (samples elsewhere on an arc)
+                    turn = Math.max(turn, v3norm(v3sub(y, by)) / 5e4);   // ribbon direction at the nearest C++ sample
+                }
+            }
+            wires += wireMesh(path, model.routes[r].wires[0]).indices.length > 0 ? 1 : 0;
+        }
+        [links, worst, far, turn, moved, wires, model.routes.length, resampled].join(",");
+    )");
+    if (v.isError()) return "differs: " + v.toString();
+    const auto parts = v.toString().split(",");
+    if (v.isError() || parts.size() != 8) return "differs: " + v.toString();
+    const bool ok = parts[0].toDouble() < 1e-6 && parts[2].toDouble() < 1e-6 && parts[3].toDouble() < 1e-6 && parts[4] == "true" &&
+                    parts[5] == parts[6];
+    return QString(ok ? "ok" : "differs") + ": links " + parts[0] + " (" + parts[1] + "), cable samples " + parts[2] + " mm, ribbon " +
+           parts[3] + ", moved " + parts[4] + ", routes laid " + parts[5] + " of " + parts[6] + ", meshes " + QString::number(meshes) +
+           " for " + QString::number(model["bodies"].toArray().size()) + " bodies" +
+           (parts[7] == "0" ? "" : ", " + parts[7] + " route(s) sampled differently (compared as curves)");
+}
 } // namespace
 
 class TestSandbox : public QObject {
@@ -281,6 +399,81 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("keeps the type"), qPrintable(txt(r)));
         r = ses.call("query", s("declare_anchor(\"Main\", \"nope\", \"frame\", analytic(\"translate(origin, 1mm, 0mm, 0mm)\"), \"x\", {replace: true});"));
         QVERIFY2(r.isError && txt(r).contains("to replace"), qPrintable(txt(r)));
+    }
+
+    // [EXM-7] The HTML export: one page, placeholders filled, copies sharing a mesh; its scripts (run here in QJSEngine)
+    // move the links as the solver does and lay the cable as routePath does, at another pose.
+    void htmlExportMatchesTheSolver() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#8090A0\", \"PLA\");\n"
+            "create_material(\"materials::wire_red\", \"#C02020\", \"red\");\n"
+            "create_component(\"Lead\", \"A two-wire ribbon. Runs along X; ribbon across Y.\", {supply_method: \"none\"});\n"
+            "create_sketch(\"Lead\", \"section\", \"origin.yz\");\n"
+            "add_sketch_entity(\"Lead\", \"section\", circle(\"a\", {centre: [-0.6, 0], radius: 0.5}));\n"
+            "add_sketch_entity(\"Lead\", \"section\", circle(\"b\", {centre: [0.6, 0], radius: 0.5}));\n"
+            "define_cable(\"Lead\", \"section\", [{entity: \"a\", material: \"materials::wire_red\"}, {entity: \"b\", material: \"materials::wire_red\"}]);\n"
+            "create_component(\"Arm\", \"A bar along X. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"Arm\", \"bar\", \"material\", \"materials::PLA\", \"Bar\");\n"
+            "create_sketch(\"Arm\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Arm\", \"base\", rectangle(\"r\", {width: 30, height: 4, centre: [15, 0]}));\n"
+            "add_feature(\"Arm\", extrude(\"bar\", {sketch: \"base\", distance: 3, layer: \"bar\"}));\n"
+            "expose_layer(\"Arm\", \"bar\");\n"
+            "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot\");\n"
+            "declare_anchor(\"Arm\", \"tip_frame\", \"frame\", analytic(\"rotate(translate(origin, 30mm, 0mm, 0mm), y, 20deg)\"), \"Tip\");\n"
+            "declare_anchor(\"Arm\", \"lead_frame\", \"frame\", analytic(\"translate(origin, 15mm, 0mm, 6mm)\"), \"Lead passes here\");\n"
+            "for (const a of [\"pivot_frame\", \"tip_frame\", \"lead_frame\"]) expose_anchor(\"Arm\", a);\n"
+            "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"First arm\"});\n"
+            "add_instance(\"Main\", \"tip\", \"Arm\", {doc: \"Second arm\"});\n"
+            "declare_anchor(\"Main\", \"hinge_frame\", \"frame\", analytic(\"rotate(translate(origin, 10mm, 5mm, 0mm), x, 30deg)\"), \"Hinge\");\n"
+            "declare_anchor(\"Main\", \"start_frame\", \"frame\", analytic(\"translate(origin, -10mm, 5mm, 6mm)\"), \"Lead start\");\n"
+            "add_joint(\"Main\", \"hinge\", \"revolute\", \"hinge_frame\", \"arm.pivot_frame\", {range: [-90, 90], doc: \"Swing\"});\n"
+            "add_joint(\"Main\", \"wrist\", \"universal\", \"arm.tip_frame\", \"tip.pivot_frame\", {range: {angle_x: [-60, 60], angle_y: [-60, 60]}, doc: \"Wrist\"});\n"
+            "define_pose(\"Main\", \"up\", {hinge: 40}, \"Up\");\n"
+            "add_route(\"Main\", \"lead\", {cable: \"Lead\", from: \"start_frame\", via: [{anchor: \"arm.lead_frame\", through: true}], "
+            "to: \"tip.lead_frame\"}, \"Across both joints\");"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        auto project = ses.revisions().current().project;
+
+        QTemporaryDir dir;
+        api::MeshExportRequest req;
+        req.component = "Main";
+        req.path = dir.filePath("main.html").toStdString();
+        auto res = api::exportMesh(*project, req);
+        QVERIFY2(res.ok, res.text.c_str());
+        QFile f(dir.filePath("main.html"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString page = QString::fromUtf8(f.readAll());
+        QVERIFY(!page.contains("$title$") && !page.contains("/*$model$*/") && !page.contains("/*$icons$*/") && !page.contains("<script src="));
+        QVERIFY(page.contains("<title>Main</title>") && page.contains("<svg") && page.contains("function layPath"));
+        QVERIFY2(QString::fromStdString(res.text).contains("1 cable route"), res.text.c_str());
+
+        // The model at home; the page's scripts against the solver at another pose (copies share one mesh).
+        const Component& comp = *project->component("Main");
+        std::vector<Problem> problems;
+        auto target = eval::poseValues(*project, comp, "home", problems);
+        double k = 0.3;
+        for (auto& j : eval::allJoints(*project, comp)) target[j.path()] = (k += 0.2);
+        int meshes = 0;
+        const QString cmp = compareHtmlWithSolver(*project, "Main", target, &meshes);
+        QCOMPARE(meshes, 1);
+        QVERIFY2(cmp.startsWith("ok"), qPrintable(cmp));
+    }
+
+    // ROBOTCAD_HTML_CHECK=<project dir>:<Component>: the same comparison on a real project, every joint at 0.15 of its range.
+    void htmlExportOnAProject() {
+        const QString spec = qEnvironmentVariable("ROBOTCAD_HTML_CHECK");
+        if (spec.isEmpty()) QSKIP("set ROBOTCAD_HTML_CHECK=<project dir>:<Component>");
+        std::vector<Problem> problems;
+        Project project = io::loadProject(spec.section(':', 0, 0).toStdString(), problems);
+        const std::string name = spec.section(':', 1).toStdString();
+        const Component& comp = *project.component(name);
+        auto target = eval::poseValues(project, comp, "home", problems);
+        int i = 0;
+        for (auto& j : eval::allJoints(project, comp)) target[j.path()] = (j.bounded ? 0.15 * (++i % 2 ? j.hi : j.lo) : 0.1);
+        const QString cmp = compareHtmlWithSolver(project, name, target, nullptr);
+        QVERIFY2(cmp.startsWith("ok"), qPrintable(cmp));
+        qInfo("%s", qPrintable(cmp));
     }
 
     // [SCR-11] A query may change its own copy to try a what-if; nothing is kept, and the reply says so.

@@ -1,4 +1,6 @@
 #include "app/Icons.h"
+
+#include "core/Resources.h"
 #include <cmath>
 
 #include <QPainter>
@@ -183,40 +185,18 @@ QIcon draw24(const std::function<void(QPainter&)>& paint) {
     return icon;
 }
 
-// A cube seen from a corner (iso) with one face filled: the side a standard view looks at.
-void viewCube(QPainter& p, const std::string& face) {
-    const QPointF c(12, 12.5);
-    const double s = 8.5, h = s / 2;
-    const QPointF top(c.x(), c.y() - s), l(c.x() - s, c.y() - h), r(c.x() + s, c.y() - h), bl(c.x() - s, c.y() + h),
-        br(c.x() + s, c.y() + h), bottom(c.x(), c.y() + s);
-    QPolygonF up({top, r, c, l}), left({l, c, bottom, bl}), right({c, r, br, bottom});
-    const QColor ink("#2A3440"), hi("#3A7BD0"), plain("#DDE3EA");
-    p.setPen(pen(ink, 1.1));
-    auto faceBrush = [&](bool on) { p.setBrush(on ? hi : plain); };
-    // front = the left face as drawn, right = the right face, top = the top face; the opposite sides are
-    // the hidden ones: drawn dashed through the cube.
-    const bool hidden = face == "back" || face == "left" || face == "bottom";
-    faceBrush(face == "top" || face == "iso");
-    p.drawPolygon(up);
-    faceBrush(face == "front" || face == "iso");
-    p.drawPolygon(left);
-    faceBrush(face == "right" || face == "iso");
-    p.drawPolygon(right);
-    if (hidden) {   // the far corner projects onto the near one (c): the hidden face is drawn through
-        QPen d = pen(hi, 1.6);
-        d.setDashPattern({1.5, 1.2});
-        p.setPen(d);
-        p.setBrush(QColor(58, 123, 208, 90));
-        if (face == "back") p.drawPolygon(QPolygonF({top, r, br, c}));
-        if (face == "left") p.drawPolygon(QPolygonF({l, top, c, bl}));
-        if (face == "bottom") p.drawPolygon(QPolygonF({c, br, bottom, bl}));
-    }
-}
 } // namespace
 
 QIcon tool(const std::string& name) {
     static std::map<std::string, QIcon> cache;
     if (auto it = cache.find(name); it != cache.end()) return it->second;
+    // [UI-V9] The View tool bar's projection, fit and standard views are SVG files (src/icons), shared with the HTML
+    // export's page [EXM-7].
+    const std::string file = name == "ortho" || name == "fit" ? name : name.rfind("view:", 0) == 0 ? "view-" + name.substr(5) : "";
+    if (!file.empty()) {
+        initIconResources();
+        return cache[name] = QIcon(QString::fromStdString(":/icons/" + file + ".svg"));
+    }
     const QColor ink("#2A3440"), blue("#3A7BD0"), red("#D04040");
     QIcon icon = draw24([&](QPainter& p) {
         if (name == "new") {   // a blank page with a folded corner
@@ -295,25 +275,6 @@ QIcon tool(const std::string& name) {
             p.drawLine(far, top);
             p.drawLine(far, bl);
             p.drawLine(far, br);
-        } else if (name == "ortho") {   // parallel rays onto a plane
-            p.setPen(pen(ink, 1.3));
-            p.setBrush(QColor("#DDE3EA"));
-            p.drawRect(QRectF(15, 4, 5, 16));
-            p.setPen(pen(blue, 1.4));
-            for (double y : {7.0, 12.0, 17.0}) {
-                p.drawLine(QPointF(3.5, y), QPointF(14, y));
-                p.drawPolyline(QPolygonF({QPointF(11.8, y - 2), QPointF(14, y), QPointF(11.8, y + 2)}));
-            }
-        } else if (name == "fit") {   // four frame corners around a block
-            p.setPen(pen(ink, 1.6));
-            p.setBrush(Qt::NoBrush);
-            for (auto [x, y, dx, dy] : {std::array<double, 4>{3, 3, 1, 1}, {21, 3, -1, 1}, {3, 21, 1, -1}, {21, 21, -1, -1}})
-                p.drawPolyline(QPolygonF({QPointF(x, y + 5 * dy), QPointF(x, y), QPointF(x + 5 * dx, y)}));
-            p.setPen(pen(ink, 0.9));
-            p.setBrush(blue);
-            p.drawRect(QRectF(8, 8, 8, 8));
-        } else if (name.rfind("view:", 0) == 0) {
-            viewCube(p, name.substr(5));
         }
     });
     cache[name] = icon;

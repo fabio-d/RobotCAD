@@ -1115,6 +1115,8 @@ void ComponentSystem::addJoint(const Joint& j) {
     for (int i = 0; i < 3; ++i) {
         bj.axisO[i] = a.o[i];
         bj.axisZ[i] = a.z[i];
+        bj.axisX[i] = a.x[i];
+        bj.axisY[i] = a.y[i];
     }
     std::vector<Var> q;
     for (auto& v : *vars) {
@@ -1133,6 +1135,7 @@ void ComponentSystem::addJoint(const Joint& j) {
         q.push_back(sys_.var(idx));
     }
     // Compose: translations along a's axes, then rotations about the turned axes.
+    // Keep in sync with jointMotion() in src/export/webgl/kinematics.js: the HTML export moves links with a JS copy of this.
     V3 o = a.o, x = a.x, y = a.y, z = a.z;
     auto rotZ = [&](Var t) { Var c = ad::cos(t), s = ad::sin(t); V3 nx = x * c + y * s, ny = y * c - x * s; x = nx; y = ny; };
     auto rotY = [&](Var t) { Var c = ad::cos(t), s = ad::sin(t); V3 nz = z * c + x * s, nx = x * c - z * s; z = nz; x = nx; };

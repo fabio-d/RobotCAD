@@ -447,7 +447,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         req.component = args.value("component").toString().toStdString();
         req.path = args.value("file").toString().toStdString();
         if (req.component.empty() || req.path.empty())
-            return {"export_mesh needs `component` and `file` (ending in .stl or .obj).", {}, true};
+            return {"export_mesh needs `component` and `file` (ending in .stl, .obj or .html).", {}, true};
         if (args.contains("tolerance")) req.tolerance = args.value("tolerance").toDouble();
         const Component* c = cur.project->component(req.component);
         if (!c) {
@@ -520,7 +520,7 @@ std::vector<Session::ToolInfo> Session::tools() {
          false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},
-                 {"file", "string", "path ending in .stl or .obj; relative paths are in the project directory", true},
+                 {"file", "string", "path ending in .stl, .obj or .html (a standalone WebGL page with joint sliders, poses and cables); relative paths are in the project directory", true},
                  {"pose", "string", "optional: a pose name; default home", false},
                  {"tolerance", "number", "optional: tessellation tolerance in mm for every part; default: each part's own mesh tolerance (set_mesh_tolerance; 0.05 mm unless set)", false}}),
          false},

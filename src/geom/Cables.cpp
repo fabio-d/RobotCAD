@@ -249,6 +249,8 @@ std::optional<CableSection> cableSection(const Project& project, const std::stri
     }
 }
 
+// Keep in sync with layPath() in src/export/webgl/cables.js: the HTML export [EXM-7] lays cables with a JS copy of this
+// function's geometry (not its checks); the WebGL test in tests/sandbox compares the two.
 std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route, const CableSection* section,
                                    std::vector<Problem>& problems) {
     const std::string what = "route " + q(route.name);
@@ -679,6 +681,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
         if (!path) continue;
         if (!quick) routeLimitProblems(cs, route, *section, *path, problems);   // [CAB-6]
         if (quick) {   // [CAB-5] rings of each wire's circle at the path's samples, joined by quads
+            // Keep in sync with wireMesh() in src/export/webgl/cables.js (the HTML export's copy of these rings).
             constexpr int kSides = 12;
             const bool flip = A.determinant() < 0;   // a reflection turns the triangles inside out
             for (auto& w : section->wires) {

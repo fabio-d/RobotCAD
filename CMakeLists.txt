@@ -59,7 +59,9 @@ add_library(robotcad_engine STATIC
   ${ENGINE_SOURCES}
   ${BISON_ExprParser_OUTPUTS}
   ${FLEX_ExprLexer_OUTPUTS}
-  src/docs/docs.qrc)
+  src/docs/docs.qrc
+  src/export/webgl/webgl.qrc
+  src/icons/icons.qrc)
 target_include_directories(robotcad_engine PUBLIC src ${GEN_DIR})
 target_include_directories(robotcad_engine SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(robotcad_engine PUBLIC

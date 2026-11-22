@@ -139,7 +139,7 @@ private:
     void showSpecial(QWidget* page, const QString& title);   // [UI-T1] open or focus a special tab
     void applyDockMode();                                     // [UI-T2] docks per mode (design / special tab)
     void lookAtBlueprint(const std::string& name);
-    void exportMesh(const QString& format);   // "stl" | "obj"
+    void exportMesh(const QString& format);   // "stl" | "obj" | "html"
     void setMode(View3D::Mode m);
     void enterInstance(const QString& id);
     void goBack();

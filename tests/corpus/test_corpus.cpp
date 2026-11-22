@@ -826,7 +826,7 @@ private slots:
         QVERIFY(n > 0 && d.size() == 84 + 50 * qsizetype(n));
         // Errors: a wrong extension, an unknown pose; nothing written.
         r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir.filePath("x.step")}});
-        QVERIFY2(r.isError && txt(r).contains(".stl or .obj"), r.text.c_str());
+        QVERIFY2(r.isError && txt(r).contains(".stl, .obj or .html"), r.text.c_str());
         r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", obj}, {"pose", "nope"}});
         QVERIFY2(r.isError && txt(r).contains("no pose"), r.text.c_str());
         // [EXM-2] Not fully constrained: written, with a warning naming the free DOF.

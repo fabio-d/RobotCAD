@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- RobotCAD HTML export: the page. api/ExportHtml.cpp fills in the placeholders: the title, the model after
+     "var MODEL =", the tool bar's icons (src/icons/*.svg) after "var ICONS =", and each script element with its file. Opened as it is, it shows a sample. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title$</title>
+<style>
+html, body { margin: 0; height: 100%; font: 13px sans-serif; }
+body { display: flex; flex-direction: column; }
+#main { flex: 1; display: flex; min-height: 0; }
+#view { flex: 1; min-width: 0; }
+#side { width: 260px; overflow: auto; padding: 4px; }
+#bar { display: flex; align-items: center; }
+#tools { white-space: nowrap; }
+#status { flex: 1; max-height: 30px; overflow: auto; padding-left: 8px; }
+button { padding: 1px; line-height: 0; }
+button.on { background: #bcd; }
+input[type=range] { width: 170px; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="tools"></span><div id="status"></div></div>
+<div id="main"><canvas id="view"></canvas><div id="side"></div></div>
+<script src="kinematics.js"></script>
+<script src="cables.js"></script>
+<script>var MODEL = /*$model$*/null;
+var ICONS = /*$icons$*/null;</script>
+<script src="viewer.js"></script>
+</body>
+</html>

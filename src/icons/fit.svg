@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- RobotCAD tool bar: fit all (four frame corners around a block) -->
+  <polyline points="3,8 3,3 8,3" stroke="#2A3440" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <polyline points="21,8 21,3 16,3" stroke="#2A3440" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <polyline points="3,16 3,21 8,21" stroke="#2A3440" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <polyline points="21,16 21,21 16,21" stroke="#2A3440" stroke-width="1.6" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="8,8 16,8 16,16 8,16" stroke="#2A3440" stroke-width="0.9" fill="#3A7BD0" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

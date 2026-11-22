@@ -97,8 +97,8 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     }
     QString path = QString::fromStdString(req.path);
     QString suffix = QFileInfo(path).suffix().toLower();
-    if (suffix != "stl" && suffix != "obj") {
-        res.text = "The file must end in .stl or .obj (the format follows the extension).";
+    if (suffix != "stl" && suffix != "obj" && suffix != "html") {
+        res.text = "The file must end in .stl, .obj or .html (the format follows the extension).";
         return res;
     }
     if (QFileInfo(path).isRelative()) {
@@ -170,7 +170,17 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     int triangles = 0;
     for (auto& p : parts) triangles += int(p.mesh->indices.size() / 3);
     std::string error;
-    if (suffix == "stl") {
+    int meshes = 0, cables = 0;
+    if (suffix == "html") {
+        // [EXM-7] One page: the parts, the joints, the poses and the cables.
+        QByteArray page;
+        auto model = detail::htmlModel(project, *comp, *cs, built, req.poseLabel, meshes, cables);
+        if (!detail::htmlPage(model, page, error) || !writeFile(path, page, error)) {
+            res.text = error;
+            return res;
+        }
+        res.files.push_back(path.toStdString());
+    } else if (suffix == "stl") {
         // [EXM-4] No names, no materials: one file per part.
         QFileInfo fi(path);
         for (auto& p : parts) {
@@ -239,9 +249,13 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
                             : std::string("each part at its own mesh tolerance (default ") + fmt(geom::kDefaultMeshTolerance) + " mm)")
       << ", units mm) to:";
     for (auto& f : res.files) o << "\n  " << f;
+    if (suffix == "html")
+        o << "\nA standalone page (WebGL): " << meshes << " distinct mesh" << (meshes == 1 ? "" : "es") << ", a slider per joint, the named "
+          << "poses" << (cables ? ", and " + std::to_string(cables) + " cable route" + (cables == 1 ? "" : "s") + " laid again at every pose" : "")
+          << ". It moves the parts only: no checks.";
     o << "\nParts:";
     for (auto& p : parts) o << "\n  " << p.name << (p.mirrored ? " (mirrored)" : "") << (p.material.empty() ? "" : " - " + p.material);
-    if (skipped) o << "\nLeft out: " << skipped << " construction, reference or cable bod" << (skipped == 1 ? "y" : "ies") << ".";
+    if (skipped && suffix != "html") o << "\nLeft out: " << skipped << " construction, reference or cable bod" << (skipped == 1 ? "y" : "ies") << ".";
     for (auto& w : res.warnings) o << "\nwarning: " << w;
     res.text = o.str();
     return res;

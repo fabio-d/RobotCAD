@@ -1,4 +1,4 @@
-// [EXM-1..6] Mesh export (STL, OBJ): a direct tool and a UI action, never a script function
+// [EXM-1..7] Mesh export (STL, OBJ, HTML): a direct tool and a UI action, never a script function
 // [TOOL-2]. Files are written outside the design: nothing here changes the project.
 #pragma once
 
@@ -12,7 +12,7 @@ namespace rc::api {
 
 struct MeshExportRequest {
     std::string component;
-    std::string path;                        // .stl or .obj; relative to the project directory
+    std::string path;                        // .stl, .obj or .html; relative to the project directory
     double tolerance = 0;                    // mm, chordal deviation for every part [EXM-3]; 0 = each part's own [MESH-1]
     std::map<std::string, double> pose;      // canonical path -> internal value; empty = home [EXM-6]
     std::string poseLabel = "home";          // for the reply
@@ -30,6 +30,25 @@ struct MeshExportResult {
 // file with a named object per part, each using its material (name and colour, in a .mtl beside it).
 // Construction layers and reference instances are left out [EXM-5]. Free design DOF give a
 // warning, and the current values are used [EXM-2].
+// [EXM-7] HTML: one standalone page (WebGL, no libraries) with the parts, a slider per joint, the named poses,
+// and the cables laid again at every pose (api/ExportHtml.cpp, template in src/export/webgl).
 MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req);
+
+} // namespace rc::api
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QString>
+
+namespace rc::eval { class ComponentSystem; }
+namespace rc::geom { struct BuildResult; }
+
+namespace rc::api::detail {
+// [EXM-7] The page's model (JSON) of a Component built at `cs`'s pose, and the page made from it. htmlScript: one
+// of the page's scripts as shipped (the WebGL test runs them).
+QJsonObject htmlModel(const Project& project, const Component& comp, eval::ComponentSystem& cs, const geom::BuildResult& built,
+                      const std::string& poseLabel, int& meshCount, int& cableCount);
+bool htmlPage(const QJsonObject& model, QByteArray& out, std::string& error);
+QString htmlScript(const QString& name, std::string& error);
 
 } // namespace rc::api

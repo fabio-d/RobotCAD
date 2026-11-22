@@ -352,6 +352,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     exportMenu_ = file->addMenu("&Export Component");
     exportMenu_->addAction("Export as &STL...", QKeySequence("Ctrl+E"), this, [this] { exportMesh("stl"); });
     exportMenu_->addAction("Export as &OBJ...", this, [this] { exportMesh("obj"); });
+    exportMenu_->addAction("Export as &HTML (WebGL)...", this, [this] { exportMesh("html"); });
     exportMenu_->setEnabled(false);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
@@ -1882,7 +1883,9 @@ void MainWindow::exportMesh(const QString& format) {
     auto project = projectFor(*t);
     QString dir = project->root.empty() ? QDir::homePath() : q(project->root);
     QString suggested = dir + "/" + q(leafOf(t->component)) + "." + format;
-    QString filter = format == "stl" ? "STL, one file per part (*.stl)" : "OBJ with materials (*.obj)";
+    QString filter = format == "stl"   ? "STL, one file per part (*.stl)"
+                     : format == "obj" ? "OBJ with materials (*.obj)"
+                                       : "HTML page with WebGL: parts, joint sliders, poses, cables (*.html)";
     QString file = QFileDialog::getSaveFileName(this, "Export " + q(t->component), suggested, filter);
     if (file.isEmpty()) return;
     if (QFileInfo(file).suffix().isEmpty()) file += "." + format;

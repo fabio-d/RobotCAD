@@ -6,7 +6,7 @@ What this version does not do, so you can tell the user.
   through extent, keep-outs, analytic anchors, face and edge labels, query anchors, checks, instances, exposure,
   mates, joints and poses (open chains), get_mechanism, solve_pose, check_motion, 3D views (with query highlights
   and poses), measurements, interference checks, branch retry, revisions, save, and mesh export (the export_mesh
-  tool: STL, one file per part, or OBJ with material names and colours), mirrored instances and mirror() anchors
+  tool: STL, one file per part, OBJ with material names and colours, or a standalone HTML page with joint sliders, poses and cables), mirrored instances and mirror() anchors
   (guide "mirroring").
   Not yet: envelopes, snapshots and at_pose checks (6), libraries, import and the free joint (7), closed
   loops, goal-defined poses, couplings and motion tables (8), STEP and URDF export and drawings (9).

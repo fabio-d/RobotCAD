@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/webgl">
+    <file>viewer.html</file>
+    <file>viewer.js</file>
+    <file>kinematics.js</file>
+    <file>cables.js</file>
+  </qresource>
+</RCC>

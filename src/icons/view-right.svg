@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- RobotCAD tool bar: right view (a cube seen from a corner, the side it looks at filled; a hidden side dashed through it) -->
+  <polygon points="12,4 20.5,8.25 12,12.5 3.5,8.25" stroke="#2A3440" stroke-width="1.1" fill="#DDE3EA" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="3.5,8.25 12,12.5 12,21 3.5,16.75" stroke="#2A3440" stroke-width="1.1" fill="#DDE3EA" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon points="12,12.5 20.5,8.25 20.5,16.75 12,21" stroke="#2A3440" stroke-width="1.1" fill="#3A7BD0" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

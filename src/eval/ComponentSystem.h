@@ -76,6 +76,7 @@ struct BuiltJoint {
     std::string rider[2];               // nodes of anchors a and b
     bool pinnedByParent = false;        // [JX-4]
     ad::Var axisO[3], axisZ[3];         // a's origin and Z axis, in the declaring level's frame
+    ad::Var axisX[3], axisY[3];         // a's X and Y axes (the whole frame: what the HTML export composes joints in)
     bool mirroredFrames = false;        // [MIR-3] the joint relates two mirrored (left-handed) frames
     std::string path(size_t var) const; // canonical path of a variable
 };
