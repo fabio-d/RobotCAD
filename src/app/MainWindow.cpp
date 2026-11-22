@@ -1507,11 +1507,28 @@ void MainWindow::applyVisibility() {
     t->view->setHiddenKinds(kinds);
 }
 
+// The notes of the last As printed reading (View > As printed or Centre of mass): parts not shown as printed, and why.
+std::vector<Problem> MainWindow::asPrintedProblems() const {
+    std::vector<Problem> out;
+    for (auto& [root, ap] : asPrinted_)
+        for (auto& n : ap->notes) {
+            Problem p;
+            p.severity = Severity::Warning;
+            p.code = "as_printed";
+            p.message = n;
+            p.members = {root};
+            out.push_back(std::move(p));
+        }
+    return out;
+}
+
 void MainWindow::refreshProblems() {
     // [PLAN-*] The Print Plan tab's problems: its plan, its files, its exports' warnings.
     if (planPage_ && tabs_->currentWidget() == planPage_) {
         problems_->clear();
-        for (auto& p : planPage_->problems()) {
+        std::vector<Problem> planProblems = planPage_->problems();
+        for (auto& p : asPrintedProblems()) planProblems.push_back(p);
+        for (auto& p : planProblems) {
             auto* it = new QTreeWidgetItem({severityName(p.severity), q(p.text()), q([&] {
                                                 std::string m;
                                                 for (auto& x : p.members) m += (m.empty() ? "" : ", ") + x;
@@ -1597,6 +1614,7 @@ void MainWindow::applyPanes(const PanesResult& r) {
         problems_->addTopLevelItem(it);
     };
     for (auto& p : session_->loadProblems()) add(p);
+    for (auto& p : asPrintedProblems()) add(p);   // [SLC-14, BOM-10] what As printed could not show, and why
     Tab* t = currentTab();
     // A result for another tab (switched meanwhile) is not shown; that tab's own request follows.
     if (!t || t->component != r.component) {
@@ -1965,9 +1983,11 @@ void MainWindow::refreshAsPrinted() {
         if (!d || !d->snapshot || d->plan.groups.empty() || !project->component(root) || project->root.empty()) continue;
         roots.push_back(root);
         for (auto& g : d->plan.groups)
-            for (auto& ext : {sl.projectExtension(), sl.outputExtension()}) {
-                const QFileInfo fi(q(bom::groupFile(*project, root, g.name, ext)));
+            for (int f = -1; f < 64; ++f) {   // the 3MF, then each bed's G-code [SLC-14]
+                const std::string out = bom::groupFile(*project, root, g.name, sl.outputExtension());
+                const QFileInfo fi(q(f < 0 ? bom::groupFile(*project, root, g.name, sl.projectExtension()) : slicer::bedOutputFile(out, f)));
                 key += "|" + fi.filePath().toStdString() + "@" + std::to_string(fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0);
+                if (f > 0 && !fi.exists()) break;
             }
     }
     if (key == asPrintedKey_ || asPrintedRunning_) return;
@@ -1986,6 +2006,7 @@ void MainWindow::refreshAsPrinted() {
             applyAsPrinted(*t);
             applyCentreOfMass(*t);
         }
+        refreshProblems();    // the notes go to the Problems dock too
         refreshAsPrinted();   // changed again meanwhile?
     });
     setBusy(true);

@@ -16,6 +16,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileSystemWatcher>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QProcess>
@@ -85,6 +86,7 @@ private:
     void requestExport(const std::string& group, bool reset);
     void groupMenu(const QPoint& p);
     void partMenu(const QPoint& p);
+    void launchSlicer(bool viewer, int bed);
     void sliceBed(const std::string& group, int bed);
     void sliceFinished(const std::string& group, int bed);
     void movePart(const std::string& part, const std::string& from, const std::string& to, int count);
@@ -108,6 +110,8 @@ private:
     QPushButton* slice_ = nullptr;
     QPushButton* open_ = nullptr;
     QPushButton* viewer_ = nullptr;
+    std::vector<QPushButton*> bedViewers_;   // [SLC-14] beds 2, 3, ...
+    QHBoxLayout* viewerRow_ = nullptr;
     QProcess* process_ = nullptr;
     std::string slicingGroup_;
     int slicingBed_ = 0, slicingBeds_ = 1;          // [SLC-14] the bed being sliced, of how many

@@ -202,6 +202,7 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     viewer_->setObjectName("viewer");
     viewer_->setToolTip("Open the group's G-code in the slicer's own viewer, to check it");
     noteRow->addWidget(viewer_);
+    viewerRow_ = noteRow;   // [SLC-14] one more button per other bed, added by showBed
     bv->addLayout(noteRow);
     vsplit->addWidget(bedBox);
 
@@ -339,23 +340,8 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
         }
         slice(selectedGroup());
     });
-    auto launch = [this](bool viewer) {
-        const bom::GroupStatus* st = statusOf(selectedGroup());
-        if (!st) return;
-        const slicer::Slicer& sl = slicer::current();
-        const slicer::Command c = slicer::command(sl.id());
-        if (c.empty()) {
-            QMessageBox::warning(this, q(sl.name()), q(sl.name() + " was not found: set where it is in Edit > Preferences."));
-            return;
-        }
-        QStringList args;
-        for (auto& a : c.args) args << q(a);
-        for (auto& a : viewer ? sl.viewerArguments(st->outputFile) : sl.openArguments(st->projectFile)) args << q(a);
-        if (!QProcess::startDetached(q(c.program), args))
-            QMessageBox::warning(this, q(sl.name()), q("Could not start " + c.text() + "."));
-    };
-    connect(open_, &QPushButton::clicked, this, [launch] { launch(false); });
-    connect(viewer_, &QPushButton::clicked, this, [launch] { launch(true); });
+    connect(open_, &QPushButton::clicked, this, [this] { launchSlicer(false, 0); });
+    connect(viewer_, &QPushButton::clicked, this, [this] { launchSlicer(true, 0); });
     connect(resetAct, &QAction::triggered, this, [this] { requestExport(selectedGroup(), true); });
     connect(done_, &QCheckBox::clicked, this, [this](bool on) {
         apply({QVariantMap{{"op", "set_group"}, {"group", q(selectedGroup())}, {"done", on}}});
@@ -725,11 +711,42 @@ void PrintPlanPanel::fillDetails() {
     }
 }
 
+// Opens the group's project in the slicer, or bed `bed`'s G-code in its viewer.
+void PrintPlanPanel::launchSlicer(bool viewer, int bed) {
+    const bom::GroupStatus* st = statusOf(selectedGroup());
+    if (!st) return;
+    const slicer::Slicer& sl = slicer::current();
+    const slicer::Command c = slicer::command(sl.id());
+    if (c.empty()) {
+        QMessageBox::warning(this, q(sl.name()), q(sl.name() + " was not found: set where it is in Edit > Preferences."));
+        return;
+    }
+    QStringList args;
+    for (auto& a : c.args) args << q(a);
+    for (auto& a : viewer ? sl.viewerArguments(slicer::bedOutputFile(st->outputFile, bed)) : sl.openArguments(st->projectFile)) args << q(a);
+    if (!QProcess::startDetached(q(c.program), args))
+        QMessageBox::warning(this, q(sl.name()), q("Could not start " + c.text() + "."));
+}
+
 void PrintPlanPanel::showBed() {
     const bom::GroupStatus* st = statusOf(selectedGroup());
     // [SLC-11] The G-code's figures, and the viewer, when there is one.
     const bool hasOutput = st && QFileInfo::exists(q(st->outputFile));
     viewer_->setVisible(hasOutput);
+    // [SLC-14] One viewer button per bed that has a G-code, when there are several.
+    int sliced = 0;
+    while (hasOutput && sliced < 64 && QFileInfo::exists(q(slicer::bedOutputFile(st->outputFile, sliced)))) ++sliced;
+    viewer_->setText(sliced > 1 ? "Bed 1 in G-code viewer" : "Show in G-code viewer");
+    while (int(bedViewers_.size()) < sliced - 1) {
+        const int bed = int(bedViewers_.size()) + 1;
+        auto* b = new QPushButton(QString("Bed %1 in G-code viewer").arg(bed + 1));
+        b->setObjectName(QString("viewer_bed%1").arg(bed + 1));
+        b->setToolTip(QString("Open bed %1's G-code in the slicer's own viewer, to check it").arg(bed + 1));
+        connect(b, &QPushButton::clicked, this, [this, bed] { launchSlicer(true, bed); });
+        viewerRow_->addWidget(b);
+        bedViewers_.push_back(b);
+    }
+    for (size_t i = 0; i < bedViewers_.size(); ++i) bedViewers_[i]->setVisible(int(i) + 1 < sliced);
     std::string figures;
     for (int b = 0; hasOutput && b < 64; ++b) {   // [SLC-14] every bed's G-code
         const std::string out = slicer::bedOutputFile(st->outputFile, b);

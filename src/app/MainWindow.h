@@ -114,6 +114,7 @@ private:
     void refreshTab(Tab& t, bool keepCamera, bool preview = false);
     void refreshOutline();
     void refreshProblems();
+    std::vector<Problem> asPrintedProblems() const;
     void refreshInspector();
     void refreshMotion();
     void publishViewerState();
