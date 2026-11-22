@@ -5,6 +5,8 @@
 #include "app/MainWindow.h"
 #include "app/BomPanel.h"
 #include "app/PrintPlanPanel.h"
+#include "app/ProjectHost.h"
+#include <QPointer>
 #include "app/PreferencesDialog.h"
 #include "slicer/Slicer.h"
 #include <QLineEdit>
@@ -416,6 +418,64 @@ private slots:
         Scene after = buildScene(*ses.revisions().current().project, qn, problems);
         QCOMPARE(after.bodies.size(), before.bodies.size());
         QVERIFY2(geom::meshCacheHits() > hits, "no mesh was reused");
+    }
+
+    // [PRJ-11] File > New Project and Open Project: which folders each takes, and a switch in the running program
+    // (a new session and window: nothing of the old project carries over; the MCP server answers for the new one).
+    void projectSwitch() {
+        QTemporaryDir root;
+        const QString a = root.filePath("a"), b = root.filePath("b"), other = root.filePath("other");
+        {   // project A, saved, with one Component of its own
+            QDir().mkpath(a);
+            script::Session ses(Project::newProject(a.toStdString()), {});
+            auto r = ses.call("edit", {{"script", "create_component(\"a::Only\", \"Only in A. Origin at its centre.\", {supply_method: \"none\"});"}});
+            QVERIFY2(!r.isError, r.text.c_str());
+            r = ses.call("save", {});
+            QVERIFY2(!r.isError, r.text.c_str());
+        }
+        QDir().mkpath(b);
+        QDir().mkpath(other);
+        QFile f(other + "/notes.txt");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("not a project");
+        f.close();
+
+        // New: an empty folder or a missing one, nothing else. Open: a folder with project.xml only (an empty one too).
+        QVERIFY(ProjectHost::newProjectRefusal(b).isEmpty());
+        QVERIFY(ProjectHost::newProjectRefusal(root.filePath("missing")).isEmpty());
+        QVERIFY(!ProjectHost::newProjectRefusal(a).isEmpty());
+        QVERIFY(!ProjectHost::newProjectRefusal(other).isEmpty());
+        QVERIFY(ProjectHost::openProjectRefusal(a).isEmpty());
+        QVERIFY(!ProjectHost::openProjectRefusal(b).isEmpty());
+        QVERIFY(!ProjectHost::openProjectRefusal(other).isEmpty());
+        QVERIFY(!ProjectHost::openProjectRefusal(root.filePath("missing")).isEmpty());
+
+        mcp::McpServer server(nullptr);   // not listening: requests are handed to it directly
+        auto elements = [&] {
+            QJsonObject call{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+                             {"params", QJsonObject{{"name", "query"}, {"arguments", QJsonObject{{"script",
+                                 "return list_elements().map(e => e.name).join(',');"}}}}}};
+            auto fut = server.handle(call);
+            fut.waitForFinished();
+            return QJsonDocument(fut.result()).toJson(QJsonDocument::Compact);
+        };
+        ProjectHost host(&server, true);
+        QVERIFY(host.open(a).isEmpty());
+        QVERIFY(host.window()->windowTitle().contains(a));
+        QVERIFY(elements().contains("a::Only"));
+        QPointer<MainWindow> oldWindow = host.window();
+        QPointer<script::Session> oldSession = host.session();
+        QVERIFY(oldWindow->findChild<QAction*>() != nullptr);
+
+        QVERIFY(host.open(b).isEmpty());
+        QVERIFY(host.window() != oldWindow.data());
+        QVERIFY(host.window()->windowTitle().contains(b));
+        QVERIFY(!elements().contains("a::Only"));
+        QTRY_VERIFY(oldWindow.isNull());
+        QTRY_VERIFY(oldSession.isNull());
+        // Back to A: it is read from disk again.
+        QVERIFY(host.open(a).isEmpty());
+        QVERIFY(elements().contains("a::Only"));
     }
 
     // [UI-T1, UI-T2] View > Bill of Materials / Print Plan open special tabs that hide every dock; a design

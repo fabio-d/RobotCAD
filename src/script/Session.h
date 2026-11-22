@@ -73,6 +73,8 @@ public:
     // skipped; an edit that was already applied stays applied (calls are atomic),
     // and the next reply says so, with the revision to undo.
     void noteCancelled(const std::string& requestKey);
+    // [PRJ-11] A call (MCP or the window's) is running or waiting: the project cannot be switched now.
+    bool busy() const { return pendingMcp_.load() > 0 || pool_.activeThreadCount() > 0; }
 
     RevisionStack& revisions() { return revisions_; }
     const RevisionStack& revisions() const { return revisions_; }

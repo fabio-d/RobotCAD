@@ -26,6 +26,7 @@
 #include <QTreeWidget>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -37,6 +38,12 @@ public:
     // [SAVE-7] Keep the files of removed elements on disk without asking (--no-delete-stale-files).
     void setKeepStaleFiles(bool keep) { keepStaleFiles_ = keep; }
     MainWindow(script::Session* session, mcp::McpServer* server, QWidget* parent = nullptr);
+    // [PRJ-11] File > New Project and Open Project: `switcher` opens a folder's project (ProjectHost::open), empty
+    // when done, else why not. Without one, the two actions are disabled.
+    void setProjectSwitcher(std::function<QString(const QString&)> switcher);
+    // [PRJ-11] Where `old` was, with its docks' layouts (a window opened for another project).
+    void takeLayoutFrom(MainWindow& old);
+    bool slicing() const;   // a print group is being sliced
 
 public slots:
     void openComponent(const QString& qn);
@@ -62,6 +69,7 @@ private slots:
     void onOutlineMenu(const QPoint& pos);
     void onProblemClicked(QTreeWidgetItem* item);
     void save();
+    void switchProject(bool isNew);   // [PRJ-11] File > New Project (true), Open Project (false)
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -107,6 +115,11 @@ private:
         std::vector<std::array<std::string, 3>> rows;   // path, value, unit
     };
     static QIcon kindIcon(const std::string& kind);
+    // Unsaved changes: asks Save, Discard or Cancel before `doing` (closing, opening another project); false to stay.
+    bool confirmLeave(const QString& doing);
+    std::function<QString(const QString&)> switcher_;
+    QAction* newProjectAction_ = nullptr;
+    QAction* openProjectAction_ = nullptr;
     bool eventFilter(QObject* obj, QEvent* e) override;
     Tab* currentTab();
     std::shared_ptr<const Project> projectFor(const Tab& t) const;

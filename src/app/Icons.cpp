@@ -219,7 +219,18 @@ QIcon tool(const std::string& name) {
     if (auto it = cache.find(name); it != cache.end()) return it->second;
     const QColor ink("#2A3440"), blue("#3A7BD0"), red("#D04040");
     QIcon icon = draw24([&](QPainter& p) {
-        if (name == "save") {   // a floppy disk
+        if (name == "new") {   // a blank page with a folded corner
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(Qt::white);
+            p.drawPolygon(QPolygonF({QPointF(5, 2.5), QPointF(14, 2.5), QPointF(19, 7.5), QPointF(19, 21.5), QPointF(5, 21.5)}));
+            p.drawPolyline(QPolygonF({QPointF(14, 2.5), QPointF(14, 7.5), QPointF(19, 7.5)}));
+        } else if (name == "open") {   // an open folder
+            p.setPen(pen(ink, 1.3));
+            p.setBrush(QColor("#E8C060"));
+            p.drawPolygon(QPolygonF({QPointF(2.5, 5), QPointF(9, 5), QPointF(11, 7.5), QPointF(19.5, 7.5), QPointF(19.5, 19.5), QPointF(2.5, 19.5)}));
+            p.setBrush(QColor("#F6D880"));
+            p.drawPolygon(QPolygonF({QPointF(5.5, 11), QPointF(22, 11), QPointF(19.5, 19.5), QPointF(2.5, 19.5)}));
+        } else if (name == "save") {   // a floppy disk
             p.setPen(pen(ink, 1.3));
             p.setBrush(blue);
             p.drawPolygon(QPolygonF({QPointF(4, 3.5), QPointF(17, 3.5), QPointF(20.5, 7), QPointF(20.5, 20.5), QPointF(3.5, 20.5), QPointF(3.5, 3.5)}));

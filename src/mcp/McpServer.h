@@ -21,6 +21,8 @@ class McpServer : public QObject {
     Q_OBJECT
 public:
     explicit McpServer(script::Session* session, QObject* parent = nullptr);
+    // [PRJ-11] The project the user opened (File > New Project, Open Project): later calls go to its session.
+    void setSession(script::Session* session) { session_ = session; }
 
     // anyAddress (--insecure-bind-any): listen on every interface and accept any Origin. No authentication: anyone
     // who can reach the port can edit and save the project.

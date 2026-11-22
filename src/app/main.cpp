@@ -2,8 +2,9 @@
 // The MCP server exists while this GUI application runs [MCP-1]; there is no
 // headless mode.
 //
-// Usage: robotcad [project-directory] [--port N] [--no-delete-stale-files] (see --help)
+// Usage: robotcad [project-directory: else asked, as File > New Project] [--port N] [--no-delete-stale-files] (see --help)
 #include "app/MainWindow.h"
+#include "app/ProjectHost.h"
 #include "app/View3D.h"
 #include "io/ProjectIO.h"
 #include "mcp/McpServer.h"
@@ -41,7 +42,7 @@ int main(int argc, char** argv) {
     parser.setApplicationDescription("RobotCAD: parametric CAD driven by an AI model over MCP.");
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument("project", "Project directory (created as a new project if empty).");
+    parser.addPositionalArgument("project", "Project directory (created as a new project if empty or missing). Without it, RobotCAD asks whether to create a new project or open one.");
     QCommandLineOption portOpt("port", "MCP port on 127.0.0.1 (default 8765).", "port", QString::number(rc::mcp::kDefaultPort));
     parser.addOption(portOpt);
     QCommandLineOption anyOpt("insecure-bind-any", "Listen for MCP on every network interface instead of 127.0.0.1 only, "
@@ -71,29 +72,29 @@ int main(int argc, char** argv) {
                                                          "Implied with -platform offscreen.");
     parser.addOption(staleOpt);
     parser.process(app);
-    QString dir = parser.positionalArguments().value(0, QDir::currentPath());
-    QDir().mkpath(dir);
-    std::vector<rc::Problem> problems;
-    rc::Project project = rc::io::loadProject(QDir(dir).absolutePath().toStdString(), problems);
-    // [PRJ-10] A file that did not load as it is: the project does not open, so nothing can save over it.
-    if (std::string why = rc::io::openRefusal(problems); !why.empty()) {
-        std::fprintf(stderr, "RobotCAD: %s\n", why.c_str());
-        QMessageBox box(QMessageBox::Critical, "RobotCAD", QString("The project %1 cannot be opened.").arg(QDir(dir).absolutePath()));
-        box.setInformativeText("Some of its files did not load as they are. Opening it anyway could lose or overwrite "
-                               "them on the next save. Fix them and open the project again.");
-        box.setDetailedText(QString::fromStdString(why));
-        if (QGuiApplication::platformName() != "offscreen") box.exec();
-        return 2;
+    // [PRJ-11] No folder given: the user chooses New Project or Open Project (as in the File menu); Quit exits.
+    QString dir = parser.positionalArguments().value(0);
+    if (dir.isEmpty()) {
+        dir = rc::app::ProjectHost::askAtStart();
+        if (dir.isEmpty()) return 0;
     }
 
-    rc::script::Session session(std::move(project), problems);
-    rc::mcp::McpServer server(&session);
+    rc::mcp::McpServer server(nullptr);
     quint16 port = quint16(parser.value(portOpt).toUInt());
     bool anyAddress = parser.isSet(anyOpt);
     if (!server.listen(port, anyAddress)) {
         QMessageBox::critical(nullptr, "RobotCAD", QString("Cannot listen for MCP on %1:%2. Is another RobotCAD "
                                                            "running? Use --port.").arg(anyAddress ? "0.0.0.0" : "127.0.0.1").arg(port));
         return 1;
+    }
+    // Listening first: the window shows the server's address (no request is served before the project is open).
+    rc::app::ProjectHost host(&server, parser.isSet(staleOpt) || QGuiApplication::platformName() == "offscreen");
+    if (QString why = host.open(dir); !why.isEmpty()) {
+        std::fprintf(stderr, "RobotCAD: %s\n", qPrintable(why));
+        QMessageBox box(QMessageBox::Critical, "RobotCAD", QString("The project %1 cannot be opened.").arg(QDir(dir).absolutePath()));
+        box.setInformativeText(why);
+        if (QGuiApplication::platformName() != "offscreen") box.exec();
+        return 2;
     }
     std::printf("RobotCAD: project %s\nRobotCAD: MCP server at %s\n", qPrintable(QDir(dir).absolutePath()),
                 qPrintable(server.url()));
@@ -103,9 +104,7 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     rc::solver::timing::mark("loaded");
-    rc::app::MainWindow window(&session, &server);
-    window.setKeepStaleFiles(parser.isSet(staleOpt) || QGuiApplication::platformName() == "offscreen");
-    window.show();
+    rc::app::MainWindow& window = *host.window();   // the first project's (File > New/Open Project replace it)
     if (parser.isSet(openOpt)) window.openComponent(parser.value(openOpt));
     if (parser.isSet(xrayOpt)) window.setXRay(true);
     if (parser.isSet(hlOpt)) window.highlightInView(parser.value(hlOpt).toStdString());

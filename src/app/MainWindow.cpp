@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "app/ProjectHost.h"
 #include "app/BomPanel.h"
 #include "app/PrintPlanPanel.h"
 #include "app/PreferencesDialog.h"
@@ -299,16 +300,16 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         publishViewerState();
     });
 
-    monitor_ = new MonitorWindow(session_);
+    monitor_ = new MonitorWindow(session_, this);   // children: they go with the window, before its session [PRJ-11]
     monitor_->setWindowFlags(Qt::Widget);
     monitor_->hide();
-    bomPage_ = new BomPanel(session_);
+    bomPage_ = new BomPanel(session_, this);
     bomPage_->hide();
     connect(bomPage_, &BomPanel::findInView, this, [this](QString comp, QString id, bool instance) {
         openComponent(comp);
         findInView(id.toStdString(), instance);
     });
-    planPage_ = new PrintPlanPanel(session_);
+    planPage_ = new PrintPlanPanel(session_, this);
     planPage_->hide();
     // [PLAN-5, PLAN-8] Export a group into the print plan folder: the window's own job (not an MCP call). Every
     // warning of the export stays among the Problems until that group is exported again (never dropped).
@@ -339,8 +340,15 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
 
     // Menus and tool bar.
     auto* file = menuBar()->addMenu("&File");
-    auto* saveAct = file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
-    saveAct->setToolTip("Write the current revision to disk");
+    newProjectAction_ = file->addAction("&New Project...", QKeySequence::New, this, [this] { switchProject(true); });
+    newProjectAction_->setToolTip("Start a new project in an empty folder (in this window)");
+    openProjectAction_ = file->addAction("&Open Project...", QKeySequence::Open, this, [this] { switchProject(false); });
+    openProjectAction_->setToolTip("Open the project in a folder (in this window)");
+    newProjectAction_->setEnabled(false);
+    openProjectAction_->setEnabled(false);
+    file->addSeparator();
+    auto* saveAct = file->addAction("&Save Project", QKeySequence::Save, this, &MainWindow::save);
+    saveAct->setToolTip("Write the project (its current revision and its print plans) to disk");
     file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
@@ -493,11 +501,11 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     backAction_->setIconText("Back");
     homeAction_->setIconText("Home");
     // [UI-V9] Pictures for the tool bars (the names are the tooltips and the menus' text).
-    for (auto [a, n] : {std::pair{saveAct, "save"}, {selectAction_, "select"}, {measureAction_, "measure"},
+    for (auto [a, n] : {std::pair{newProjectAction_, "new"}, {openProjectAction_, "open"}, {saveAct, "save"}, {selectAction_, "select"}, {measureAction_, "measure"},
                         {screenshotAction_, "screenshot"}, {backAction_, "back"}, {homeAction_, "home"},
                         {xrayAction_, "xray"}, {orthoAction_, "ortho"}, {fitAction_, "fit"}})
         a->setIcon(icons::tool(n));
-    saveAct->setToolTip("Save: write the current revision to disk (Ctrl+S)");
+    saveAct->setToolTip("Save Project: write the current revision and the print plans to disk (Ctrl+S)");
     fitAction_->setToolTip("Fit all: frame the whole Component (F); a row's context menu has Find in 3D view for one item");
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("&Documentation", QKeySequence::HelpContents, this, [this] {
@@ -517,6 +525,9 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     help->addAction("About &Qt", qApp, &QApplication::aboutQt);
     auto* tb = addToolBar("Main");
     tb->setObjectName("main_toolbar");
+    tb->addAction(newProjectAction_);   // as in the File menu
+    tb->addAction(openProjectAction_);
+    tb->addSeparator();
     tb->addAction(saveAct);
     // [UI-V9] The view's state as buttons: mode, X-ray, projection, standard views.
     auto* vb = addToolBar("View");
@@ -1680,35 +1691,68 @@ void MainWindow::refreshStatus() {
 
 // Closing with unsaved changes asks first; a call the model is running is waited for.
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (!session_->unsaved() && !favouritesDirty_) {
-        e->accept();
-        return;
-    }
+    if (confirmLeave("closing")) e->accept();
+    else e->ignore();
+}
+
+bool MainWindow::confirmLeave(const QString& doing) {
+    if (!session_->unsaved() && !favouritesDirty_) return true;
     // [PLAN-6] Two sources: the design (a revision not saved) and the plans (BOM, notes, print plans).
     const bool design = !session_->revisions().isSaved(), plans = session_->planUnsaved();
     const QString what = design && plans ? "The design and the print plans have changes"
                          : plans           ? "The bills of materials or print plans have changes"
                          : design          ? "The design has changes"
                                            : "The favourites have changes";
-    auto choice = QMessageBox::question(this, "Unsaved changes", what + " that are not saved. Save them before closing?",
+    auto choice = QMessageBox::question(this, "Unsaved changes", what + " that are not saved. Save them before " + doing + "?",
                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
-    if (choice == QMessageBox::Cancel) {
-        e->ignore();
-        return;
-    }
+    if (choice == QMessageBox::Cancel) return false;
     if (choice == QMessageBox::Save) {
         auto future = session_->submitInternal("save", {});
         future.waitForFinished();   // after any running call: one worker thread
         auto r = future.result();
         if (r.isError) {
-            QMessageBox::warning(this, "Save", q(r.text) + "\n\nThe window stays open.");
-            e->ignore();
-            return;
+            QMessageBox::warning(this, "Save Project", q(r.text) + "\n\nNothing else is done.");
+            return false;
         }
         saveFavourites();
         askAboutStaleFiles();
     }
-    e->accept();
+    return true;
+}
+
+void MainWindow::setProjectSwitcher(std::function<QString(const QString&)> switcher) {
+    switcher_ = std::move(switcher);
+    newProjectAction_->setEnabled(bool(switcher_));
+    openProjectAction_->setEnabled(bool(switcher_));
+}
+
+bool MainWindow::slicing() const { return planPage_ && planPage_->slicing(); }
+
+// [PRJ-11] The user's only: the model cannot switch projects. Refused while a call runs or a group is slicing
+// (asked before the dialogs and again after them: a call may have started meanwhile).
+void MainWindow::switchProject(bool isNew) {
+    if (!switcher_) return;
+    const QString title = isNew ? "New Project" : "Open Project";
+    auto busy = [&] {
+        QString why = session_->busy() ? "A call is running (from the model or the window). Try again when it has finished."
+                      : slicing()      ? "A print group is being sliced. Cancel the slicing or wait for it to finish."
+                                       : QString();
+        if (!why.isEmpty()) QMessageBox::information(this, title, why);
+        return !why.isEmpty();
+    };
+    if (busy()) return;
+    if (!confirmLeave(isNew ? "starting a new project" : "opening another project")) return;
+    const QString dir = isNew ? ProjectHost::askNewProject(this) : ProjectHost::askOpenProject(this);
+    if (dir.isEmpty() || busy()) return;
+    if (QString why = switcher_(dir); !why.isEmpty()) QMessageBox::warning(this, title, why);
+}
+
+void MainWindow::takeLayoutFrom(MainWindow& old) {
+    old.layouts_[size_t(old.dockMode_)] = old.saveState();
+    layouts_ = old.layouts_;
+    restoreGeometry(old.saveGeometry());
+    if (!layouts_[0].isEmpty()) restoreState(layouts_[0]);
+    if (printDock_) printDock_->setVisible(asPrintedAction_ && asPrintedAction_->isChecked());
 }
 
 // [SAVE-7] A save never deletes files by itself: the files of elements that no longer exist are listed, and the
@@ -1754,7 +1798,7 @@ void MainWindow::save() {
         auto r = watcher->result();
         watcher->deleteLater();
         if (r.isError) {
-            QMessageBox::warning(this, "Save", q(r.text));
+            QMessageBox::warning(this, "Save Project", q(r.text));
         } else {
             statusBar()->showMessage(q(r.text), 5000);
             saveFavourites();

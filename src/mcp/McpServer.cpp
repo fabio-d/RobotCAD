@@ -136,6 +136,7 @@ QFuture<QJsonObject> McpServer::handle(const QJsonObject& msg) {
     auto ready = [](QJsonObject o) { return QtFuture::makeReadyValueFuture(o); };
 
     if (msg.value("jsonrpc").toString() != "2.0") return ready(rpcError(id, -32600, "jsonrpc must be \"2.0\""));
+    if (!session_) return ready(notification ? QJsonObject{} : rpcError(id, -32603, "no project is open yet"));
     if (notification) {
         if (method == "notifications/cancelled") {
             QJsonValue rid = params.value("requestId");

@@ -115,7 +115,7 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
     note_->setPlaceholderText("Notes on this part (where to buy it, how to print it, ...)");
     sl->addWidget(note_);
     saveNote_ = new QPushButton("Keep note");
-    saveNote_->setToolTip("Keep the note with the product's plans (written to disk with File > Save)");
+    saveNote_->setToolTip("Keep the note with the product's plans (written to disk with File > Save Project)");
     sl->addWidget(saveNote_, 0, Qt::AlignRight);
     sl->addStretch();
     scroll->setWidget(body);
