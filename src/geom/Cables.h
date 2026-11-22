@@ -29,16 +29,23 @@ struct CableSection {
         double y = 0, z = 0, r = 0;  // centre offsets and radius, mm
     };
     std::vector<Wire> wires;
+    // [CAB-6] Limits (negative: not given, not checked): bend radii of the innermost wire's centre line (mm),
+    // twist rate (deg per mm).
+    double minBendFlat = -1, minBendEdgewise = -1, maxTwist = -1;
+    // The smallest bend radius allowed for a bend at this angle between its axis and the ribbon's Y (0 flat,
+    // pi/2 edgewise): blended between the two limits; negative when not checked.
+    double minBendAt(double axisToRibbon) const;
     double halfWidth() const;        // largest |y| + r
     double halfThickness() const;    // largest |z| + r
 };
 // The section of the cable a Component defines; nullopt with `why` if it has none or it is unusable.
 std::optional<CableSection> cableSection(const Project& project, const std::string& cable, std::string& why);
 
-// [CAB-3] One rounded corner of a route.
+// [CAB-3] One rounded corner of a route, or [CAB-7] a curved span between two frames (its tightest point).
 struct RouteBend {
-    std::string via;                 // the via frame it rounds
-    double radius = 0;               // mm, of the cable's centre line
+    std::string via;                 // the via frame it rounds; for a curve, the frame it starts at
+    std::string to;                  // a curve: the frame it ends at (empty for a corner)
+    double radius = 0;               // mm, of the cable's centre line (a curve: the smallest along it)
     double angle = 0;                // rad, how much the direction turns
     double axisToRibbon = 0;         // rad between the bend's axis and the ribbon's Y: 0 flat, pi/2 edgewise
     double innermost = 0;            // mm, the smallest radius any wire's centre line takes in this bend
@@ -58,7 +65,18 @@ struct RoutePath {
     std::vector<RouteTwist> twists;
     double startAngle = 0;           // rad between the `from` frame's X and the first run
     double endAngle = 0;             // rad between the `to` frame's X and the last run
+    // [CAB-7] A through frame next to a straight run that does not follow its X: the angle of the kink.
+    std::vector<std::pair<std::string, double>> kinks;
 };
+
+// [CAB-6] Touching is allowed: each wire is tested for interference thinner by this share of its diameter (a lead
+// lying in a groove of its own size is not an overlap; insulation gives in proportion to its thickness).
+inline constexpr double kCableTouch = 0.01;   // tested at 99 % of its diameter
+
+// [CAB-6] The route's limits at this pose: bends tighter than the cable's limits, twist faster than its limit,
+// a path longer than the route's length, and kinks at through frames. Warnings (not refused).
+void routeLimitProblems(eval::ComponentSystem& cs, const Route& route, const CableSection& section, const RoutePath& path,
+                        std::vector<Problem>& problems);
 
 // The path of a route in `cs`'s frame. `section` (optional) checks that every wire fits each bend.
 // nullopt with a problem appended (code route_invalid) when it cannot be laid.

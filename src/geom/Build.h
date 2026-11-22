@@ -55,12 +55,13 @@ struct Body {
     bool mirrored = false;                   // [MIR-1] from a mirrored instance: a different manufactured part
     std::string role;                        // construction: operand | keep_out
     std::vector<std::string> features;       // features that contributed
-    std::string route;                       // [CAB-2] a wire of this route: not product, not checked, recomputed per pose
+    std::string route;                       // [CAB-2] a wire of this route: not product, recomputed per pose; checked in check_design (CAB-6)
     uint64_t routeKey = 0;                   // [CAB-2] its path in the owner's frame: unchanged at a pose = moves rigidly
     Mesh mesh;
     double bboxMin[3] = {0, 0, 0}, bboxMax[3] = {0, 0, 0};
     double meshTolerance = 0;                // [MESH-1] mm, from its layer or Component; 0 = the default
     std::shared_ptr<TopoDS_Shape> shape;
+    std::shared_ptr<TopoDS_Shape> checkShape;   // [CAB-6] a wire's solid, thinner by kCableTouch of its diameter: what interference tests
     FaceLabelsPtr labels;                    // provenance of every face of `shape` [LBL-*]
     uint64_t seq = 0;                        // [PERF-20] when it was put in the build's list: (step + 1) << 32 | n
 };
@@ -171,7 +172,8 @@ std::uint64_t interferenceCacheHits();
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
                                       const std::function<bool(const Body&, const Body&)>& includePair = {},
                                       int threads = 0,       // 0: all cores (ROBOTCAD_THREADS); 1: this thread
-                                      bool useCache = true); // [PERF-12] pair results cached by shapes and relative placement
+                                      bool useCache = true,  // [PERF-12] pair results cached by shapes and relative placement
+                                      bool routes = false);  // [CAB-6] cables' wires too (check_design; not check_motion yet)
 
 // ---------------------------------------------------------------------------
 // Query anchors on built geometry [ANC-4, QRY-*, REF-*]

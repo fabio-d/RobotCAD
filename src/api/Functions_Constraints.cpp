@@ -551,12 +551,12 @@ void registerConstraintFunctions(Registry& r) {
                    m["bodies"] = int(built.bodies.size());
                    m["parts"] = parts;
                    for (auto& p : geom::checkKeepOuts(comp, built)) problems.push_back(toVariant(p));
-                   for (auto& p : geom::checkInterference(comp, built)) problems.push_back(toVariant(p));
+                   for (auto& p : geom::checkInterference(comp, built, {}, 0, true, true)) problems.push_back(toVariant(p));
                } catch (const Rejection&) {
                }
                m["problems"] = problems;
                m["not_checked"] = "clearance, containment and floating bodies (later milestones); interference "
-                                  "only at the current position (poses arrive with joints)";
+                                  "only at the current position (poses arrive with joints); cables at this pose only (not across motion)";
                return reply(ctx, m);
            }});
 }

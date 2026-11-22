@@ -19,6 +19,7 @@ layer are fused into one part, so parts that are meant to be one piece belong in
 with declare_layer {merge}). A part meant to sit in a pocket of another makes its own pocket: cut it out with its
 layer as the operand (guide "layers", Parts that overlap); the hint writes the modifier out. Construction layers and reference instances never count. Run check_design after placing
 anything next to something else: a part sketched on the wrong plane shows up here first.
+Cables' wires are tested too (`cable_interference`, touching allowed), with their limits and lengths (guide "cables").
 Interference and keep-out problems are reported, not rejected: the edit is applied, and check_design (and the
 Problems panel) list them until you fix them. Only declared checks and errors (broken references, invalid bodies)
 reject an edit. To require that two values are equal within a tolerance, write one check:

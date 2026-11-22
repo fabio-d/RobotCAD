@@ -1534,6 +1534,7 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFram
                     // that kept their relative placement [PERF-12]. Shared shapes are only read (the booleans
                     // run non-destructive).
                     b.shape = std::make_shared<TopoDS_Shape>(hb.shape->Moved(TopLoc_Location(m->tr)));
+                    if (hb.checkShape) b.checkShape = std::make_shared<TopoDS_Shape>(hb.checkShape->Moved(TopLoc_Location(m->tr)));
                     // Face labels map faces of the home shape; their order (what the view reads) is the
                     // same on the located shape, a lookup by face is not: kept only for the view.
                     if (!opt.meshes) b.labels.reset();
@@ -1742,7 +1743,8 @@ void sweepOverlapCache() {
 std::uint64_t interferenceCacheHits() { return overlapHits.load(); }
 
 std::vector<Problem> checkInterference(const std::string& component, const BuildResult& built,
-                                      const std::function<bool(const Body&, const Body&)>& includePair, int threads, bool useCache) {
+                                      const std::function<bool(const Body&, const Body&)>& includePair, int threads, bool useCache,
+                                      bool routes) {
     solver::profile::Scope ps(solver::profile::InterferenceChecks);
     sweepOverlapCache();
     // [CD-1] Two different material bodies must not share volume. Touching is
@@ -1755,7 +1757,8 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
     };
     std::vector<Item> items;
     for (auto& b : built.bodies) {
-        if (b.construction || b.reference || !b.shape || b.through || !b.route.empty()) continue;   // [CAB-2] not checked yet
+        if (b.construction || b.reference || !b.shape || b.through) continue;
+        if (!b.route.empty() && (!routes || !b.checkShape)) continue;   // [CAB-6] wires: in check_design only
         Item it{&b, {}};
         BRepBndLib::Add(*b.shape, it.box, false);
         items.push_back(it);
@@ -1772,6 +1775,10 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
         for (size_t j = i + 1; j < items.size(); ++j) {
             if (items[i].box.IsOut(items[j].box)) continue;
             if (includePair && !includePair(*items[i].body, *items[j].body)) continue;
+            // [CAB-6] The wires of one route lie side by side: not tested against each other.
+            if (!items[i].body->route.empty() && items[i].body->route == items[j].body->route &&
+                items[i].body->instance == items[j].body->instance)
+                continue;
             pairs.emplace_back(i, j);
         }
     std::vector<std::optional<Problem>> found(pairs.size());
@@ -1789,21 +1796,24 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                     if (s >= 0.2) std::fprintf(stderr, "[profile] interference pair %.2f s: %s / %s\n", s, bodyKey(a).c_str(), bodyKey(b).c_str());
                 }
             } slow{a, b};
-            std::optional<PairOverlap> o = useCache ? cachedOverlap(*a.shape, *b.shape) : std::nullopt;
+            // [CAB-6] A wire is tested thinner (touching tolerance).
+            const TopoDS_Shape& sa = a.checkShape ? *a.checkShape : *a.shape;
+            const TopoDS_Shape& sb = b.checkShape ? *b.checkShape : *b.shape;
+            std::optional<PairOverlap> o = useCache ? cachedOverlap(sa, sb) : std::nullopt;
             if (o) {
                 solver::profile::add(solver::profile::InterferenceCacheHits);
                 overlapHits.fetch_add(1, std::memory_order_relaxed);
             }
             if (!o || verifyMode()) {
                 TopoDS_Shape common;
-                std::optional<PairOverlap> fresh = commonOf(*a.shape, *b.shape, &common);
+                std::optional<PairOverlap> fresh = commonOf(sa, sb, &common);
                 if (o && fresh && (std::abs(o->vol - fresh->vol) > 1e-9 * std::max(1.0, fresh->vol) ||
                                    (fresh->vol > std::pow(kMinFeatureSize, 3) && o->centre.Distance(fresh->centre) > 1e-5))) {
                     std::fprintf(stderr, "interference cache mismatch for %s / %s: %.12g cached, %.12g fresh\n",
                                  bodyKey(a).c_str(), bodyKey(b).c_str(), o->vol, fresh->vol);
                     std::abort();
                 }
-                if (fresh && !o && useCache) storeOverlap(*a.shape, *b.shape, *fresh, common);
+                if (fresh && !o && useCache) storeOverlap(sa, sb, *fresh, common);
                 o = fresh;
             }
             if (!o || o->vol <= std::pow(kMinFeatureSize, 3)) return;
@@ -1823,6 +1833,14 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                      "sitting in a pocket of another), cut it out with its own layer as the operand: " +
                      roomForHint(component, a, b);
             p.guide = "layers";
+            if (!a.route.empty() || !b.route.empty()) {   // [CAB-6]
+                p.code = "cable_interference";
+                p.message = std::string(!a.route.empty() && !b.route.empty() ? "cables" : "a cable and a part") + ": " +
+                            p.message.substr(std::string("parts ").size());
+                p.hint = "move the route's frames (a via, a through frame) so the cable passes clear, or make room for it "
+                         "(widen its groove); touching is allowed, as long as each wire at 99 % of its diameter stays clear";
+                p.guide = "cables";
+            }
             p.members = {bodyKey(a), bodyKey(b)};
             found[k] = std::move(p);
     };
@@ -1972,6 +1990,9 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     // instance is copied (a location cannot reflect).
                     b.shape = std::make_shared<TopoDS_Shape>(mirrored ? BRepBuilderAPI_Transform(*b.shape, tr, true).Shape()
                                                                       : b.shape->Moved(TopLoc_Location(tr)));
+                    if (b.checkShape)   // [CAB-6]
+                        b.checkShape = std::make_shared<TopoDS_Shape>(mirrored ? BRepBuilderAPI_Transform(*b.checkShape, tr, true).Shape()
+                                                                                : b.checkShape->Moved(TopLoc_Location(tr)));
                     if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
                     // The child's box, transformed: exact for axis-aligned placements, a little loose
                     // otherwise; recomputing a tight box over curved faces is slow.

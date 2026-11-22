@@ -313,6 +313,9 @@ std::string componentToXml(const Component& c) {
     if (c.cable) {   // [CAB-1]
         x.w.writeStartElement("cable");
         x.attr("section", c.cable->section, true);
+        x.attr("min_bend_flat", c.cable->minBendFlat);
+        x.attr("min_bend_edgewise", c.cable->minBendEdgewise);
+        x.attr("max_twist", c.cable->maxTwist);
         for (auto& w : c.cable->wires) {
             x.w.writeEmptyElement("wire");
             x.attr("entity", w.entity, true);
@@ -326,11 +329,13 @@ std::string componentToXml(const Component& c) {
         x.attr("cable", r.cable, true);
         x.attr("from", r.from, true);
         x.attr("to", r.to, true);
+        x.attr("length", r.length);
         x.common(r);
         for (auto& v : r.via) {
             x.w.writeEmptyElement("via");
             x.attr("anchor", v.anchor, true);
-            x.attr("bend_radius", v.bendRadius, true);
+            if (v.through) x.attr("through", "true");
+            else x.attr("bend_radius", v.bendRadius, true);
         }
         x.notes(r.notes);
         x.w.writeEndElement();
@@ -846,8 +851,11 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         } else if (el == "cable") {   // [CAB-1]
             if (c.cable) x.problem("a Component defines at most one cable");
             CableDef d;
-            x.attrs({"section"}, {});
+            x.attrs({"section"}, {"min_bend_flat", "min_bend_edgewise", "max_twist"});
             d.section = x.get("section");
+            d.minBendFlat = x.get("min_bend_flat");
+            d.minBendEdgewise = x.get("min_bend_edgewise");
+            d.maxTwist = x.get("max_twist");
             while (x.nextChild()) {
                 if (x.r.name() == QLatin1String("wire")) {
                     x.attrs({"entity", "material"}, {});
@@ -858,15 +866,20 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.cable = d;
         } else if (el == "route") {   // [CAB-2]
             Route r;
-            x.attrs({"name", "cable", "from", "to"}, {"requires", "doc"});
+            x.attrs({"name", "cable", "from", "to"}, {"requires", "doc", "length"});
             x.readMemberCommon(r);
             r.cable = x.get("cable");
             r.from = x.get("from");
             r.to = x.get("to");
+            r.length = x.get("length");
             while (x.nextChild()) {
                 if (x.r.name() == QLatin1String("via")) {
-                    x.attrs({"anchor", "bend_radius"}, {});
-                    r.via.push_back(RouteVia{x.get("anchor"), x.get("bend_radius")});
+                    x.attrs({"anchor"}, {"bend_radius", "through"});
+                    RouteVia v{x.get("anchor"), x.get("bend_radius"), isTrue(x.get("through"))};
+                    // [CAB-7] A via is a corner (bend_radius) or a through frame, never both.
+                    if (v.through == !v.bendRadius.empty())
+                        x.problem("a route's via has either a bend_radius (a corner) or through=\"true\"");
+                    r.via.push_back(v);
                     x.r.skipCurrentElement();
                 } else if (x.r.name() == QLatin1String("note")) r.notes.push_back(x.text());
                 else x.unknownElement("route");

@@ -256,23 +256,29 @@ struct CableWire {
 struct CableDef {
     std::string section;             // the section sketch
     std::vector<CableWire> wires;    // in declaration order
+    // [CAB-6] Limits, from the datasheet; empty = not checked. Bend radii are length expressions (the innermost
+    // wire's centre line); max twist in deg per mm.
+    std::string minBendFlat, minBendEdgewise, maxTwist;
     bool operator==(const CableDef&) const = default;
 };
 
 // [CAB-2] A route: a cable laid through frames of this Component (own anchors or anchors its instances
-// expose). The path is straight between the frames' origins and turns at each `via` on an arc of the given
-// bend radius (the frame is the corner the arc rounds, not a point on the cable). The frames' Y axes give the
-// ribbon's direction across; the cable twists evenly between them. A route is not part of the product (no BOM)
-// and is not checked for interference yet.
+// expose). The path is straight between the frames' origins and turns at each corner `via` on an arc of the given
+// bend radius (the frame is the corner the arc rounds, not a point on the cable); [CAB-7] it passes through a
+// through `via` along its X, as a curve to a neighbouring through frame or end. The frames' Y axes give the
+// ribbon's direction across; the cable twists evenly between them. A route is not part of the product (no BOM);
+// check_design tests its wires and limits [CAB-6].
 struct RouteVia {
     std::string anchor;              // a frame anchor
-    std::string bendRadius;          // expression (length)
+    std::string bendRadius;          // expression (length): a corner the cable turns at (empty for a through frame)
+    bool through = false;            // [CAB-7] the cable passes through the origin along +X (no bend radius)
     bool operator==(const RouteVia&) const = default;
 };
 struct Route : MemberBase {
     std::string cable;               // qualified name of a Component with a cable definition
     std::string from, to;            // frame anchors: the cable's two ends
     std::vector<RouteVia> via;       // in order from `from`
+    std::string length;              // [CAB-6] expression: the physical cable's length (empty: made to measure, not checked)
 };
 
 // [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.

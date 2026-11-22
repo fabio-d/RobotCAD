@@ -159,6 +159,79 @@ private slots:
         QCOMPARE(txt(r), QString("0"));
     }
 
+    // [CAB-6, CAB-7] Cable checks: limits, length, kinks and interference (touching allowed); through frames and curves.
+    void cableChecks() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::wire_black\", \"#202020\", \"black\");\n"
+            "create_material(\"materials::wire_red\", \"#C02020\", \"red\");\n"
+            "create_material(\"materials::PLA\", \"#8090A0\", \"PLA\");\n"
+            "create_component(\"Lead\", \"A two-wire ribbon. Runs along X; ribbon across Y.\", {supply_method: \"none\"});\n"
+            "create_sketch(\"Lead\", \"section\", \"origin.yz\");\n"
+            "add_sketch_entity(\"Lead\", \"section\", circle(\"black\", {centre: [-0.635, 0], radius: 0.55}));\n"
+            "add_sketch_entity(\"Lead\", \"section\", circle(\"red\", {centre: [0.635, 0], radius: 0.55}));\n"
+            "define_cable(\"Lead\", \"section\", [{entity: \"black\", material: \"materials::wire_black\"}, {entity: \"red\", material: \"materials::wire_red\"}],\n"
+            "             {min_bend_radius: {flat: 2, edgewise: 6}, max_twist: 2});\n"
+            "set_supply_method(\"Main\", \"manufactured\", \"fdm\");\n"
+            "declare_layer(\"Main\", \"block\", \"material\", \"materials::PLA\", \"The block with a groove\");\n"
+            "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"floor\", {width: 40, height: 20, centre: [20, 0]}));\n"
+            "add_feature(\"Main\", extrude(\"floor\", {sketch: \"base\", profile: [\"floor\"], distance: 3.9, layer: \"block\"}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"wall_a\", {width: 40, height: 8.815, centre: [20, 5.5925]}));\n"
+            "add_sketch_entity(\"Main\", \"base\", rectangle(\"wall_b\", {width: 40, height: 8.815, centre: [20, -5.5925]}));\n"
+            "add_feature(\"Main\", extrude(\"walls\", {sketch: \"base\", profile: [\"wall_a\", \"wall_b\"], distance: 5, layer: \"block\"}));\n"
+            "declare_anchor(\"Main\", \"in_frame\", \"frame\", analytic(\"translate(origin, -5mm, 0mm, 4.45mm)\"), \"Lead start\");\n"
+            "declare_anchor(\"Main\", \"out_frame\", \"frame\", analytic(\"translate(origin, 45mm, 0mm, 4.45mm)\"), \"Lead end\");\n"
+            "add_route(\"Main\", \"lead\", {cable: \"Lead\", from: \"in_frame\", to: \"out_frame\"}, \"Lead lying in the groove\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        auto codes = [&](const char* extra) {
+            auto q = ses.call("query", s((QString(extra) + "\nreturn check_design(\"Main\").problems.map(p => p.code).join(\",\");").toStdString().c_str()));
+            return txt(q);
+        };
+        // A lead lying exactly in its groove touches it: no interference. Pushed 0.1 mm into a wall: interference.
+        QVERIFY2(!codes("").contains("cable_interference"), qPrintable(codes("")));
+        QString moved = codes("remove_member(\"Main\", \"route\", \"lead\");\n"
+                              "declare_anchor(\"Main\", \"a2\", \"frame\", analytic(\"translate(origin, -5mm, 0.1mm, 4.4mm)\"), \"off\");\n"
+                              "declare_anchor(\"Main\", \"b2\", \"frame\", analytic(\"translate(origin, 45mm, 0.1mm, 4.4mm)\"), \"off\");\n"
+                              "add_route(\"Main\", \"lead2\", {cable: \"Lead\", from: \"a2\", to: \"b2\"}, \"Pushed into a wall\");");
+        QVERIFY2(moved.contains("cable_interference"), qPrintable(moved));
+        // Limits and length, above the block: an edgewise corner too tight, a twist too fast, a cable too short, a kink.
+        QString lim = codes(
+            "declare_anchor(\"Main\", \"s\", \"frame\", analytic(\"translate(origin, 0mm, 0mm, 20mm)\"), \"start\");\n"
+            "declare_anchor(\"Main\", \"c\", \"frame\", analytic(\"translate(origin, 20mm, 0mm, 20mm)\"), \"corner, ribbon in the bend's plane\");\n"
+            "declare_anchor(\"Main\", \"t\", \"frame\", analytic(\"rotate(translate(origin, 20mm, 10mm, 20mm), x, 90deg)\"), \"twisted, kinked\");\n"
+            "declare_anchor(\"Main\", \"e\", \"frame\", analytic(\"rotate(translate(origin, 20mm, 30mm, 20mm), z, 90deg)\"), \"end\");\n"
+            "add_route(\"Main\", \"over\", {cable: \"Lead\", from: \"s\", via: [{anchor: \"c\", bend_radius: 3}, {anchor: \"t\", through: true}],\n"
+            "          to: \"e\", length: 20}, \"Over the block\");");
+        for (const char* c : {"cable_bend_too_tight", "cable_twist_too_fast", "cable_too_short", "cable_kink"})
+            QVERIFY2(lim.contains(c), qPrintable(c + (": " + lim)));
+        // Through frames: a curve between them leaves and arrives along their X; listed among the bends.
+        r = ses.call("query", s(
+            "declare_anchor(\"Main\", \"p\", \"frame\", analytic(\"translate(origin, 0mm, 0mm, 30mm)\"), \"start, X along +X\");\n"
+            "declare_anchor(\"Main\", \"q\", \"frame\", analytic(\"rotate(translate(origin, 30mm, 30mm, 40mm), z, 90deg)\"), \"X along +Y\");\n"
+            "declare_anchor(\"Main\", \"z\", \"frame\", analytic(\"rotate(translate(origin, 30mm, 50mm, 40mm), z, 90deg)\"), \"end\");\n"
+            "add_route(\"Main\", \"free\", {cable: \"Lead\", from: \"p\", via: [{anchor: \"q\", through: true}], to: \"z\"}, \"A free span\");\n"
+            "const g = get_route(\"Main\", \"free\", {points: true});\n"
+            "const curve = g.bends.filter(b => b.kind == \"curve\");\n"
+            "const a0 = g.along[0], n = g.points.length;\n"
+            "return [curve.length, curve[0].via, curve[0].to, Math.round(a0[0] * 1000), g.start_angle < 0.01, g.end_angle < 0.01, "
+            "        curve[0].limit !== undefined, (g.kinks || []).length].join(\",\");"));
+        QVERIFY2(!r.isError && txt(r).endsWith("1,p,q,1000,true,true,true,0"), qPrintable(txt(r)));
+        // A via is a corner or a through frame, not both; the file keeps both kinds and the limits.
+        r = ses.call("query", s("add_route(\"Main\", \"bad\", {cable: \"Lead\", from: \"in_frame\", via: [{anchor: \"out_frame\", bend_radius: 2, through: true}], "
+                                "to: \"in_frame\"}, \"bad\");"));
+        QVERIFY2(r.isError && txt(r).contains("not both"), qPrintable(txt(r)));
+        r = ses.call("edit", s("declare_anchor(\"Main\", \"mid\", \"frame\", analytic(\"translate(origin, 20mm, 0mm, 4.45mm)\"), \"Groove middle\");\n"
+                               "remove_member(\"Main\", \"route\", \"lead\");\n"
+                               "add_route(\"Main\", \"lead\", {cable: \"Lead\", from: \"in_frame\", via: [{anchor: \"mid\", through: true}], to: \"out_frame\", "
+                               "length: 80}, \"Lead lying in the groove\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("query", s("return get_component_text(\"Main\") + get_component_text(\"Lead\");"));
+        QVERIFY2(txt(r).contains("through=\"true\"") && txt(r).contains("length=\"80") && txt(r).contains("min_bend_edgewise=\"6") &&
+                     txt(r).contains("max_twist=\"2\""),
+                 qPrintable(txt(r)));
+    }
+
     // [SCR-11] A query may change its own copy to try a what-if; nothing is kept, and the reply says so.
     void queryChangesOnlyItsOwnCopy() {
         Session ses(Project::newProject(""), {});
