@@ -349,7 +349,10 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     file->addSeparator();
     auto* saveAct = file->addAction("&Save Project", QKeySequence::Save, this, &MainWindow::save);
     saveAct->setToolTip("Write the project (its current revision and its print plans) to disk");
-    file->addAction("&Export mesh (STL, OBJ)...", QKeySequence("Ctrl+E"), this, &MainWindow::exportMesh);
+    exportMenu_ = file->addMenu("&Export Component");
+    exportMenu_->addAction("Export as &STL...", QKeySequence("Ctrl+E"), this, [this] { exportMesh("stl"); });
+    exportMenu_->addAction("Export as &OBJ...", this, [this] { exportMesh("obj"); });
+    exportMenu_->setEnabled(false);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
     auto* edit = menuBar()->addMenu("&Edit");
@@ -958,6 +961,7 @@ void MainWindow::onRevisionChanged() {
 
 void MainWindow::onTabChanged() {
     applyDockMode();
+    exportMenu_->setEnabled(currentTab() != nullptr);   // not on a special tab (BOM, print plan, monitor)
     refreshScreenshotState();   // [UI-SH1] each tab keeps its own screenshot
     if (Tab* t = currentTab()) applyContext(*t);
     else {
@@ -1872,18 +1876,16 @@ void MainWindow::applyDockMode() {
 }
 
 // [UI-X4, EXM-*] The Component in the current tab, at the pose shown.
-void MainWindow::exportMesh() {
+void MainWindow::exportMesh(const QString& format) {
     Tab* t = currentTab();
-    if (!t) {
-        QMessageBox::information(this, "Export mesh", "Open a Component first: the export writes the one in the current tab.");
-        return;
-    }
+    if (!t) return;   // the menu is disabled without a Component tab
     auto project = projectFor(*t);
     QString dir = project->root.empty() ? QDir::homePath() : q(project->root);
-    QString suggested = dir + "/" + q(leafOf(t->component)) + ".stl";
-    QString file = QFileDialog::getSaveFileName(this, "Export " + q(t->component), suggested,
-                                                "STL, one file per part (*.stl);;OBJ with materials (*.obj)");
+    QString suggested = dir + "/" + q(leafOf(t->component)) + "." + format;
+    QString filter = format == "stl" ? "STL, one file per part (*.stl)" : "OBJ with materials (*.obj)";
+    QString file = QFileDialog::getSaveFileName(this, "Export " + q(t->component), suggested, filter);
     if (file.isEmpty()) return;
+    if (QFileInfo(file).suffix().isEmpty()) file += "." + format;
     api::MeshExportRequest req;
     req.component = t->component;
     req.path = file.toStdString();

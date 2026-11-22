@@ -120,6 +120,7 @@ private:
     std::function<QString(const QString&)> switcher_;
     QAction* newProjectAction_ = nullptr;
     QAction* openProjectAction_ = nullptr;
+    QMenu* exportMenu_ = nullptr;           // File > Export Component: only for a Component tab
     bool eventFilter(QObject* obj, QEvent* e) override;
     Tab* currentTab();
     std::shared_ptr<const Project> projectFor(const Tab& t) const;
@@ -138,7 +139,7 @@ private:
     void showSpecial(QWidget* page, const QString& title);   // [UI-T1] open or focus a special tab
     void applyDockMode();                                     // [UI-T2] docks per mode (design / special tab)
     void lookAtBlueprint(const std::string& name);
-    void exportMesh();
+    void exportMesh(const QString& format);   // "stl" | "obj"
     void setMode(View3D::Mode m);
     void enterInstance(const QString& id);
     void goBack();
