@@ -1119,6 +1119,10 @@ void registerMotionFunctions(Registry& r) {
                if (ctx.editMode)
                    throw reject("query_only", "show_pose works in query scripts only: it changes the user's view, not the design",
                                 "finish the edit, then call show_pose in a query", "joints");
+               if (ctx.queryChanged)   // [SCR-11] the window shows the design, not this query's what-if
+                   throw reject("query_changed", "show_pose cannot show a query's own changes: the window shows the design, "
+                                                 "and this query changed its copy of it",
+                                "call show_pose before changing anything, or make the change in an edit first", "joints");
                QJSValue pose = a.size() > 1 ? a[1] : QJSValue();
                if (pose.isUndefined()) throw badArgument(ctx, "show_pose needs a pose: a name or joint values");
                QJSValue opts = argObject(ctx, a, 2, "options");

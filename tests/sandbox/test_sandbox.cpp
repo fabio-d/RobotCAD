@@ -159,13 +159,41 @@ private slots:
         QCOMPARE(txt(r), QString("0"));
     }
 
-    void mutatingFunctionsDoNotExistInQuery() {
+    // [SCR-11] A query may change its own copy to try a what-if; nothing is kept, and the reply says so.
+    void queryChangesOnlyItsOwnCopy() {
         Session ses(Project::newProject(""), {});
-        auto r = ses.call("query", s("create_component(\"X\", \"doc\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});"));
-        QVERIFY(r.isError);
-        QVERIFY2(txt(r).contains("create_component is not defined") && txt(r).contains("only in `edit`"), qPrintable(txt(r)));
+        const int rev = ses.revisions().current().id;
+        auto r = ses.call("query", s("create_component(\"X\", \"doc\", {supply_method: \"none\"});\n"
+                                     "return list_elements().map(e => e.name).includes(\"X\");"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        QVERIFY2(txt(r).startsWith("Nothing was applied") && txt(r).contains("only for trying what-ifs") &&
+                     txt(r).contains("revision #" + QString::number(rev)) && txt(r).endsWith("true"),
+                 qPrintable(txt(r)));
+        QCOMPARE(ses.revisions().current().id, rev);
+        r = ses.call("query", s("return list_elements().map(e => e.name).includes(\"X\");"));
+        QCOMPARE(txt(r), QString("false"));   // a plain query: no notice
         r = ses.call("query", s("return typeof add_constraint + typeof get_outline;"));
-        QCOMPARE(txt(r), QString("undefinedfunction"));
+        QCOMPARE(txt(r), QString("functionfunction"));
+        // The window shows the design, not the query's what-if.
+        r = ses.call("query", s("create_component(\"Y\", \"doc\", {supply_method: \"none\"});\nshow_pose(\"Main\", {});"));
+        QVERIFY2(r.isError && txt(r).contains("cannot show a query's own changes"), qPrintable(txt(r)));
+    }
+
+    // [REP-6] A failed edit still returns what it attached: the state it reached, not applied.
+    void failedEditReturnsItsImages() {
+        Session ses(Project::newProject(""), {});
+        const int rev = ses.revisions().current().id;
+        auto r = ses.call("edit", s("create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+                                    "declare_layer(\"Main\", \"solid\", \"material\", \"materials::PLA\", \"The body\");\n"
+                                    "create_sketch(\"Main\", \"base\", \"origin.xy\");\n"
+                                    "add_sketch_entity(\"Main\", \"base\", circle(\"rim\", {radius: 20}));\n"
+                                    "add_feature(\"Main\", extrude(\"disc\", {sketch: \"base\", distance: 5, layer: \"solid\"}));\n"
+                                    "attach(render_view(\"Main\", {view: \"top\"}), \"the disc\");\n"
+                                    "throw new Error(\"the disc is too small\");"));
+        QVERIFY(r.isError);
+        QCOMPARE(int(r.images.size()), 1);
+        QVERIFY2(txt(r).contains("too small") && txt(r).contains("which was not applied"), qPrintable(txt(r)));
+        QCOMPARE(ses.revisions().current().id, rev);
     }
 
     void noClockRandomFilesNetworkModules() {

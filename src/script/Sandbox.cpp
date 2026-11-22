@@ -100,7 +100,7 @@ public:
 
     Q_INVOKABLE QJSValue call(const QString& name, const QJSValue& args) {
         const auto* def = api::Registry::instance().find(name.toStdString());
-        if (!def || (!ctx->editMode && !def->readOnly)) {
+        if (!def) {
             ctx->engine->throwError(QJSValue::ReferenceError, name + " is not defined");
             return {};
         }
@@ -131,6 +131,7 @@ public:
         if (!def->readOnly) before = ctx->project;
         try {
             QJSValue r = def->impl(*ctx, a);
+            if (!def->readOnly && !ctx->editMode) ctx->queryChanged = true;   // [SCR-11] its own copy only
             t.result = oneLine(r);
             t.resultFull = capped(jsonOf(r));
             ctx->trace.push_back(t);
@@ -441,12 +442,12 @@ std::string placementReport(const Project& before, const Project& after, const s
     return o.str();
 }
 
-ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
-                       const Limits& limits, const bom::Store* bomStore) {
+namespace {
+ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
+                   const Limits& limits, const bom::Store* bomStore) {
     ScriptResult res;
     const auto started = std::chrono::steady_clock::now();
     QJSEngine engine;   // no extensions installed [SBX-1]
-    CallContext ctx;
     ctx.engine = &engine;
     ctx.editMode = edit;
     ctx.project = start;
@@ -458,7 +459,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     QJSValue names = engine.newArray();
     quint32 k = 0;
     for (auto& f : api::Registry::instance().all())
-        if (edit || f.readOnly) names.setProperty(k++, QString::fromStdString(f.name));
+        names.setProperty(k++, QString::fromStdString(f.name));   // [SCR-11] queries too: on their own copy
     engine.globalObject().setProperty("__host", engine.newQObject(&host));
     engine.globalObject().setProperty("__names", names);
     QJSValue pre = engine.evaluate(QString::fromUtf8(kPrelude), "prelude", 1);
@@ -541,9 +542,7 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
         auto m = notDefined.match(QString::fromStdString(msg));
         if (m.hasMatch()) {
             std::string n = m.captured(1).toStdString();
-            if (auto def = api::Registry::instance().find(n); def && !def->readOnly && !edit)
-                o << "\nHint: `" << n << "` changes the design; it exists only in `edit` scripts.";
-            else if (n == "Date") o << "\nHint: scripts have no clock (guide \"scripts\").";
+            if (n == "Date") o << "\nHint: scripts have no clock (guide \"scripts\").";
             else {
                 std::vector<std::string> all;
                 for (auto& f : api::Registry::instance().all()) all.push_back(f.name);
@@ -754,6 +753,29 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
     res.kind = "ok";
     res.images = ctx.attached;
     res.show = ctx.show;
+    return res;
+}
+} // namespace
+
+ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
+                       const Limits& limits, const bom::Store* bomStore) {
+    CallContext ctx;
+    ScriptResult res = runIn(ctx, source, edit, start, revisions, limits, bomStore);
+    // [REP-6] A script that failed still returns what it attached: the views of the state it reached (not applied),
+    // which are the ones that show what went wrong.
+    if (!res.ok && !ctx.attached.empty()) {
+        res.images.insert(res.images.end(), ctx.attached.begin(), ctx.attached.end());
+        res.text += "\nThe attached image" + std::string(ctx.attached.size() > 1 ? "s show" : " shows") +
+                    " the script's state when it was attached, which was not applied.";
+    }
+    // [SCR-11] A query that changed its own copy: say that none of it was kept.
+    if (!edit && ctx.queryChanged) {
+        const std::string rev = revisions ? " The design is still revision #" + std::to_string(revisions->current().id) + "." : "";
+        const std::string notice =
+            "Nothing was applied: changes in a query are only for trying what-ifs (a probe anchor, a parameter value, "
+            "opened limits), and are discarded at the end." + rev + " To keep a change, make it in an edit.";
+        res.text = res.ok ? notice + "\n---\n" + res.text : res.text + "\n" + notice;
+    }
     return res;
 }
 

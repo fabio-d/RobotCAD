@@ -52,7 +52,7 @@ HOW TO WORK. At the start, read get_project_notes(), list_elements() and the out
 Component `Main`: use it, do not create it. Then: explore, plan, edit in small scripts, verify,
 render, report. Build up one feature at a time: start with the simplest body (the
 outer block), verify it, then add the next feature (the cavity, then the bosses, then
-the holes), verifying after each. Do not write the whole design in one script. Use `query` scripts to inspect and `edit` scripts to change. An
+the holes), verifying after each. Do not write the whole design in one script. Use `query` scripts to inspect (and to try what-ifs on a copy that is never kept) and `edit` scripts to change; verify in the edit script itself where you can. An
 edit script is one transaction: it applies completely or not at all, and becomes
 one revision. Prefer several small edits; a failure rolls back the whole script.
 Repeated items are the exception: build and check the first one in small steps

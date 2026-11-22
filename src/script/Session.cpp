@@ -484,7 +484,7 @@ std::vector<Session::ToolInfo> Session::tools() {
         return resourceText(QString(":/docs/tools/%1.md").arg(name)).toStdString();
     };
     return {
-        {"query", desc("query"), schema({{"script", "string", "JavaScript: read-only functions only; `return` a value", true},
+        {"query", desc("query"), schema({{"script", "string", "JavaScript: `return` a value; changes are only for what-ifs and are discarded", true},
                                          {"time_limit", "number", "optional: seconds the script may run (default 120, at most 900); the rebuild and checks after it are not counted", false}}), true},
         {"edit", desc("edit"), schema({{"script", "string", "JavaScript: one transaction; `return` a value", true},
                                        {"time_limit", "number", "optional: seconds the script may run (default 120, at most 900); the rebuild and checks after it are not counted", false}}), false},

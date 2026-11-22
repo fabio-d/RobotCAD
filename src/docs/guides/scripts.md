@@ -1,7 +1,16 @@
 # scripts
 Scripts: transactions, errors, proposals, determinism, and JavaScript limits.
 
-- `query` scripts read; `edit` scripts read and change. A mutating function does not exist in a query script.
+- `query` scripts read; `edit` scripts read and change.
+- A query may also call the functions that change the design, but only on its own copy, and only to try what-ifs:
+  add a probe anchor and measure to it, try a parameter value and render, open a joint's limits and run check_motion.
+  Nothing is kept: the reply starts with "Nothing was applied" and the design stays at its revision. There is no final
+  validation, and show_pose is refused after a change (the window shows the design). To keep a change, use an edit.
+- Verify an edit in the same script, after its changes: measure and `throw` when a requirement fails, so a wrong
+  edit is never applied (`if (gap < 1) throw new Error("the peg is 1 mm from the wall at least")`), and attach a view
+  when it helps. Read-only functions in an edit see its changes so far. Images attached before a failure still come
+  back, showing the state that was not applied. Keep such checks simple: a check that fails by mistake cancels the
+  edit too.
 - An edit script is one transaction: all or nothing, exactly one revision when it succeeds.
 - Cheap checks run as each function is called, so errors point at the right line. The full validation - solving,
   references, redundancy, geometry, checks - runs at the end. Intermediate states may be invalid, which lets you change

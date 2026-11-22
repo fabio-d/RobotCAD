@@ -4,7 +4,7 @@ All or nothing: if any function rejects, the script throws, or the final validat
 
 Reply: the returned value, then "---", "Applied.", one line per changed Component with its design DOF (and what is free when 3 or fewer), flags and warnings, and the new revision number with "(unsaved)" when work is not saved.
 
-Rules: required docs; finish a sketch before the feature that uses it; no patterns - add items individually in loops with specific names; redundant constraints are rejected, choose the one that removes exactly the missing DOF. Several small edits are better than one large one. After every edit, verify: DOF report, measurements, check_design, render.
+Rules: required docs; finish a sketch before the feature that uses it; no patterns - add items individually in loops with specific names; redundant constraints are rejected, choose the one that removes exactly the missing DOF. Several small edits are better than one large one. Verify each edit, preferably in the same script, after the changes: measure, and `throw` when a requirement is not met (then nothing is applied), and attach a view when it helps (images attached before a failure still come back). Keep those checks simple: a check that fails by mistake (a misspelt anchor) cancels the edit too.
 
 Vocabulary: Component (definition) vs part (body in a material layer); expose vs export; mate vs joint. When the user's words are wrong, use the right term in names and tell them.
 

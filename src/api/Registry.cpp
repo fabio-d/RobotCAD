@@ -69,7 +69,8 @@ std::string Registry::describe(const FunctionDef& f) const {
     o << signature(f) << "\n\n";
     o << f.description << "\n";
     o << (f.readOnly ? "Read-only: available in `query` and `edit` scripts.\n"
-                     : "Edit only: available in `edit` scripts; in a `query` script it is not defined.\n");
+                     : "Changes the design: kept in `edit` scripts; in a `query` script it changes only the query's own copy, "
+                       "to try a what-if, and is discarded at the end.\n");
     if (!f.args.empty()) {
         o << "\nArguments:\n";
         for (auto& a : f.args) o << "  " << a.name << (a.optional ? " (optional)" : "") << ": " << a.doc << "\n";

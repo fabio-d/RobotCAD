@@ -47,7 +47,8 @@ inline constexpr int kMaxImageSide = 1600;
 struct CallContext {
     QJSEngine* engine = nullptr;
     bool editMode = false;
-    Project project;                        // working copy (edit) or the revision (query)
+    Project project;                        // working copy: an edit's, or a query's own (never kept) [SCR-11]
+    bool queryChanged = false;              // [SCR-11] a query called a function that changes the design
     std::set<std::string> touched;          // Components to validate at the end [SCR-4]
     std::vector<TraceEntry> trace;          // functions called, in order [UI-MON2]
     std::vector<Image> rendered;            // render handles
