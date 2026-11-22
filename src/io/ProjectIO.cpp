@@ -578,7 +578,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         x.problem("the root element must be <component>");
         return std::nullopt;
     }
-    x.attrs({"name", "format"}, {"mesh-tolerance", "supply", "process", "bom"});
+    x.attrs({"name", "format"}, {"mesh-tolerance", "supply", "process", "bom", "mass", "mass-centre"});
     c.qualifiedName = x.get("name");
     if (!x.get("mesh-tolerance").empty()) {
         auto t = x.numbers(x.get("mesh-tolerance"));

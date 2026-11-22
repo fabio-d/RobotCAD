@@ -196,6 +196,8 @@ private slots:
         c.supplyMethod = "manufactured";
         c.manufacturingProcess = "resin";
         c.willGenerateBom = true;
+        c.mass = 13.91;              // [MASS-1] read back too, not only written
+        c.massCentre = "centre";
         Layer l;
         l.name = "body";
         l.printFace = "base";
@@ -210,6 +212,8 @@ private slots:
         QCOMPARE(QString::fromStdString(back->supplyMethod), QString("manufactured"));
         QCOMPARE(QString::fromStdString(back->manufacturingProcess), QString("resin"));
         QVERIFY(back->willGenerateBom);
+        QCOMPARE(back->mass, 13.91);
+        QCOMPARE(QString::fromStdString(back->massCentre), QString("centre"));
         QCOMPARE(QString::fromStdString(back->layers.at(0).printFace), QString("base"));
         // Not part of the build cache keys: how a thing is obtained changes no geometry.
         const std::string geo = io::componentGeometryText(c);
