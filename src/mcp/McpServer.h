@@ -22,7 +22,9 @@ class McpServer : public QObject {
 public:
     explicit McpServer(script::Session* session, QObject* parent = nullptr);
 
-    bool listen(quint16 port);
+    // anyAddress (--insecure-bind-any): listen on every interface and accept any Origin. No authentication: anyone
+    // who can reach the port can edit and save the project.
+    bool listen(quint16 port, bool anyAddress = false);
     QString url() const;
     quint16 port() const;
 
@@ -38,6 +40,7 @@ private:
     script::Session* session_;
     QHttpServer http_;
     QTcpServer* tcp_ = nullptr;
+    bool insecure_ = false;
 };
 
 } // namespace rc::mcp

@@ -37,7 +37,7 @@ bool originAllowed(const QHttpServerRequest& req) {
 
 McpServer::McpServer(script::Session* session, QObject* parent) : QObject(parent), session_(session) {
     http_.route("/mcp", QHttpServerRequest::Method::Post, [this](const QHttpServerRequest& req) -> QFuture<QHttpServerResponse> {
-        if (!originAllowed(req))
+        if (!insecure_ && !originAllowed(req))
             return QtFuture::makeReadyValueFuture(QHttpServerResponse("text/plain", "forbidden origin",
                                                                       QHttpServerResponder::StatusCode::Forbidden));
         QJsonParseError err;
@@ -77,15 +77,18 @@ McpServer::McpServer(script::Session* session, QObject* parent) : QObject(parent
     });
 }
 
-bool McpServer::listen(quint16 port) {
+bool McpServer::listen(quint16 port, bool anyAddress) {
+    insecure_ = anyAddress;
     tcp_ = new QTcpServer(this);
-    if (!tcp_->listen(QHostAddress::LocalHost, port)) return false;
+    if (!tcp_->listen(anyAddress ? QHostAddress::Any : QHostAddress::LocalHost, port)) return false;
     return http_.bind(tcp_);
 }
 
 quint16 McpServer::port() const { return tcp_ ? tcp_->serverPort() : 0; }
 
-QString McpServer::url() const { return QString("http://127.0.0.1:%1/mcp").arg(port()); }
+QString McpServer::url() const {
+    return QString("http://%1:%2/mcp").arg(insecure_ ? "0.0.0.0" : "127.0.0.1").arg(port());
+}
 
 QJsonObject McpServer::initializeResult(const QJsonObject& params) const {
     QString requested = params.value("protocolVersion").toString();

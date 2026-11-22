@@ -44,6 +44,10 @@ int main(int argc, char** argv) {
     parser.addPositionalArgument("project", "Project directory (created as a new project if empty).");
     QCommandLineOption portOpt("port", "MCP port on 127.0.0.1 (default 8765).", "port", QString::number(rc::mcp::kDefaultPort));
     parser.addOption(portOpt);
+    QCommandLineOption anyOpt("insecure-bind-any", "Listen for MCP on every network interface instead of 127.0.0.1 only, "
+                                                   "and accept requests from any Origin. INSECURE: there is no "
+                                                   "authentication; anyone who can reach the port can edit the project.");
+    parser.addOption(anyOpt);
     QCommandLineOption shotOpt("screenshot", "Save a picture of the main window to <file> shortly after start, then quit "
                                              "(for checking the UI without a screenshot tool).", "file");
     parser.addOption(shotOpt);
@@ -85,13 +89,17 @@ int main(int argc, char** argv) {
     rc::script::Session session(std::move(project), problems);
     rc::mcp::McpServer server(&session);
     quint16 port = quint16(parser.value(portOpt).toUInt());
-    if (!server.listen(port)) {
-        QMessageBox::critical(nullptr, "RobotCAD", QString("Cannot listen for MCP on 127.0.0.1:%1. Is another RobotCAD "
-                                                           "running? Use --port.").arg(port));
+    bool anyAddress = parser.isSet(anyOpt);
+    if (!server.listen(port, anyAddress)) {
+        QMessageBox::critical(nullptr, "RobotCAD", QString("Cannot listen for MCP on %1:%2. Is another RobotCAD "
+                                                           "running? Use --port.").arg(anyAddress ? "0.0.0.0" : "127.0.0.1").arg(port));
         return 1;
     }
     std::printf("RobotCAD: project %s\nRobotCAD: MCP server at %s\n", qPrintable(QDir(dir).absolutePath()),
                 qPrintable(server.url()));
+    if (anyAddress)
+        std::fprintf(stderr, "RobotCAD: WARNING: --insecure-bind-any: the MCP server accepts unauthenticated requests "
+                             "from any address and Origin.\n");
     std::fflush(stdout);
 
     rc::solver::timing::mark("loaded");
