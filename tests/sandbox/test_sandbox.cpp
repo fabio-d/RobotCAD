@@ -232,6 +232,57 @@ private slots:
                  qPrintable(txt(r)));
     }
 
+    // [CAB-8] A wire may be any closed loop (a flat oval jacket); [ANC-8] an anchor replaced in place keeps its exposure.
+    void flatCableAndAnchorReplace() {
+        Session ses(Project::newProject(""), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::jacket\", \"#E0E0E0\", \"jacket\");\n"
+            "create_component(\"Cord\", \"A flat oval cord, 6 x 2 mm. Runs along X; flat across Y.\", {supply_method: \"none\"});\n"
+            "create_sketch(\"Cord\", \"section\", \"origin.yz\");\n"
+            "add_sketch_entity(\"Cord\", \"section\", line(\"top\", {from: [2, 1], to: [-2, 1]}));\n"
+            "add_sketch_entity(\"Cord\", \"section\", arc(\"left_end\", {centre: [-2, 0], radius: 1, start_angle: 90, end_angle: 270}));\n"
+            "add_sketch_entity(\"Cord\", \"section\", line(\"bottom\", {from: [-2, -1], to: [2, -1]}));\n"
+            "add_sketch_entity(\"Cord\", \"section\", arc(\"right_end\", {centre: [2, 0], radius: 1, start_angle: -90, end_angle: 90}));\n"
+            "return define_cable(\"Cord\", \"section\", [{entity: \"top\", material: \"materials::jacket\"}]);"));
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("edit", s(
+            "declare_anchor(\"Main\", \"s\", \"frame\", analytic(\"translate(origin, 0mm, 0mm, 10mm)\"), \"start\");\n"
+            "declare_anchor(\"Main\", \"e\", \"frame\", analytic(\"translate(origin, 40mm, 0mm, 10mm)\"), \"end\");\n"
+            "expose_anchor(\"Main\", \"e\");\n"
+            "add_route(\"Main\", \"cord\", {cable: \"Cord\", from: \"s\", to: \"e\"}, \"A straight cord\");\n"
+            "const b = get_bounding_box(\"Main\", {layer: \"cord\"});\n"
+            "return b.min.concat(b.max).map(v => Math.round(v * 100) / 100).join(\",\");"));
+        QVERIFY2(!r.isError && txt(r).startsWith("0,-3,9,40,3,11"), qPrintable(txt(r)));
+        // A flat corner tighter than half the thickness folds it; a wider one is fine and measured at the centroid.
+        auto corner = [&](const char* radius) {
+            return ses.call("query", s((QString(
+                "declare_anchor(\"Main\", \"c\", \"frame\", analytic(\"translate(origin, 40mm, 0mm, 10mm)\"), \"corner\");\n"
+                "declare_anchor(\"Main\", \"up\", \"frame\", analytic(\"rotate(translate(origin, 40mm, 0mm, 40mm), y, -90deg)\"), \"up\");\n"
+                "add_route(\"Main\", \"bent\", {cable: \"Cord\", from: \"s\", via: [{anchor: \"c\", bend_radius: %1}], to: \"up\"}, \"bent\");\n"
+                "return get_route(\"Main\", \"bent\").bends[0].innermost;").arg(radius)).toStdString().c_str()));
+        };
+        r = corner("0.8");
+        QVERIFY2(r.isError && txt(r).contains("would fold") && txt(r).contains("reach towards the centre"), qPrintable(txt(r)));
+        r = corner("3");
+        QVERIFY2(!r.isError && txt(r).endsWith("3"), qPrintable(txt(r)));
+        // Two wires in one loop, and a point, are refused.
+        r = ses.call("query", s("define_cable(\"Cord\", \"section\", [{entity: \"top\", material: \"materials::jacket\"}, "
+                                "{entity: \"left_end\", material: \"materials::jacket\"}]);"));
+        QVERIFY2(r.isError && txt(r).contains("same loop"), qPrintable(txt(r)));
+        // [ANC-8] Replace moves the exposed end; the route follows. Without replace: refused, pointing to it.
+        r = ses.call("edit", s("declare_anchor(\"Main\", \"e\", \"frame\", analytic(\"translate(origin, 60mm, 0mm, 10mm)\"), \"end, further\", {replace: true});\n"
+                               "return get_bounding_box(\"Main\", {layer: \"cord\"}).max[0];"));
+        QVERIFY2(!r.isError && txt(r).startsWith("60"), qPrintable(txt(r)));
+        r = ses.call("query", s("return get_component_text(\"Main\");"));
+        QVERIFY2(txt(r).contains("60mm") && txt(r).contains("expose"), qPrintable(txt(r)));
+        r = ses.call("query", s("declare_anchor(\"Main\", \"e\", \"frame\", analytic(\"translate(origin, 1mm, 0mm, 0mm)\"), \"again\");"));
+        QVERIFY2(r.isError && txt(r).contains("replace: true"), qPrintable(txt(r)));
+        r = ses.call("query", s("declare_anchor(\"Main\", \"e\", \"point\", analytic(\"translate(origin, 1mm, 0mm, 0mm)\"), \"a point\", {replace: true});"));
+        QVERIFY2(r.isError && txt(r).contains("keeps the type"), qPrintable(txt(r)));
+        r = ses.call("query", s("declare_anchor(\"Main\", \"nope\", \"frame\", analytic(\"translate(origin, 1mm, 0mm, 0mm)\"), \"x\", {replace: true});"));
+        QVERIFY2(r.isError && txt(r).contains("to replace"), qPrintable(txt(r)));
+    }
+
     // [SCR-11] A query may change its own copy to try a what-if; nothing is kept, and the reply says so.
     void queryChangesOnlyItsOwnCopy() {
         Session ses(Project::newProject(""), {});

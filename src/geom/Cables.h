@@ -24,9 +24,19 @@ struct Body;
 // [CAB-1] A cable's wires, in the cable frame: X along the cable, Y across the ribbon, Z = X x Y.
 struct CableSection {
     struct Wire {
-        std::string name;            // the circle's name in the section sketch
+        std::string name;            // the circle's name in the section sketch (a loop: the entity that names it)
         std::string material, colour;
-        double y = 0, z = 0, r = 0;  // centre offsets and radius, mm
+        double y = 0, z = 0, r = 0;  // centre offsets and radius, mm (a loop: its centroid, r = 0)
+        // [CAB-8] Any other closed loop of the section (a flat jacket, a rounded rectangle): its outline relative
+        // to the centre, counter-clockwise in (Y, Z), as pieces that each end where the next starts: a line from
+        // `a`, or an arc from `a` through `m`. `ring` samples it (for the fold check and the quick mesh).
+        struct Piece {
+            Eigen::Vector2d a = Eigen::Vector2d::Zero(), m = Eigen::Vector2d::Zero();
+            bool arc = false;
+        };
+        std::vector<Piece> outline;
+        std::vector<Eigen::Vector2d> ring;
+        bool round() const { return outline.empty(); }
     };
     std::vector<Wire> wires;
     // [CAB-6] Limits (negative: not given, not checked): bend radii of the innermost wire's centre line (mm),
@@ -35,8 +45,8 @@ struct CableSection {
     // The smallest bend radius allowed for a bend at this angle between its axis and the ribbon's Y (0 flat,
     // pi/2 edgewise): blended between the two limits; negative when not checked.
     double minBendAt(double axisToRibbon) const;
-    double halfWidth() const;        // largest |y| + r
-    double halfThickness() const;    // largest |z| + r
+    double halfWidth() const;        // largest |y| reached by a wire
+    double halfThickness() const;    // largest |z| reached by a wire
 };
 // The section of the cable a Component defines; nullopt with `why` if it has none or it is unusable.
 std::optional<CableSection> cableSection(const Project& project, const std::string& cable, std::string& why);

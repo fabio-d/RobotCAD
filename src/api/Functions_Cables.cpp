@@ -43,8 +43,8 @@ void registerCableFunctions(Registry& r) {
            .category = "cables",
            .readOnly = false,
            .args = {{"component", "string", "qualified name: the Component that is the cable's library entry", false},
-                    {"section", "string", "a sketch of the Component on a plane normal to its X axis (origin.yz): one circle per wire", false},
-                    {"wires", "{ entity: string, material: string }[]", "each wire: a circle of the section and its material (the colour)", false},
+                    {"section", "string", "a sketch of the Component on a plane normal to its X axis (origin.yz): one circle or closed loop per wire", false},
+                    {"wires", "{ entity: string, material: string }[]", "each wire: a circle of the section, or any entity of a closed loop of it (that loop), and its material (the colour)", false},
                     {"options", "{ min_bend_radius?: { flat?: number | string, edgewise?: number | string }, max_twist?: number }",
                      "limits from the datasheet, checked on every route (not given: not checked): the smallest bend radius of the "
                      "innermost wire's centre line, bent flat (through the ribbon's thickness) and edgewise (across its width), "
@@ -52,15 +52,18 @@ void registerCableFunctions(Registry& r) {
            .returns = "{ ok: true, wires: number }",
            .summary = "Make a Component a cable definition: its section and wires [CAB-1]",
            .description = "A cable is defined once, in a library Component, and laid many times by routes [CAB-2]. Its "
-                          "section is a sketch of circles (one per wire) on a plane normal to the Component's X axis: "
+                          "section is a sketch on a plane normal to the Component's X axis, with one circle per wire: "
                           "the cable runs along X and its ribbon lies across Y (draw the circles side by side along the "
                           "sketch's x, which is the Component's Y on origin.yz). Each wire names a circle and a material; "
+                          "[CAB-8] a wire may also be any other closed loop, named by any of its entities (as extrude's "
+                          "profile): a jacketed cable drawn as its jacket alone, e.g. a flat oval of two lines and two "
+                          "arcs, or a rounded rectangle for a flat flex cable, is one body instead of many circles. "
                           "the wires are drawn in the material's colour. Calling it again replaces the definition. A "
                           "cable is not part of the bill of materials. Limits [CAB-6]: min_bend_radius (flat and edgewise; a "
                           "bend between the two is held to a blend of both) and max_twist are checked on every route by "
                           "check_design and the Problems pane, as warnings (cable_bend_too_tight, cable_twist_too_fast).",
            .reply = "{ ok: true, wires: the number of wires }.",
-           .errors = {"unknown sketch", "a wire that is not a circle of the section", "unknown material"},
+           .errors = {"unknown sketch", "a wire that is neither a circle nor part of a closed loop of the section", "two wires in one loop", "unknown material"},
            .guides = {"cables"},
            .setup = "create_material(\"materials::wire_black\", \"#202020\", \"Wire insulation, black\");\n"
                     "create_component(\"Lead\", \"A one-wire lead. It runs along X.\", {supply_method: \"none\"});\n"
@@ -77,14 +80,16 @@ void registerCableFunctions(Registry& r) {
                if (!sk) throw reject("unknown_member", "define_cable: " + q(comp) + " has no sketch " + q(section), {}, "cables");
                CableDef d;
                d.section = section;
+               bool loops = false;
                const int n = list.property("length").toInt();
                for (int i = 0; i < n; ++i) {
                    QJSValue w = list.property(quint32(i));
                    CableWire cw{field(w, "entity").value_or(""), field(w, "material").value_or("")};
                    const SketchEntity* e = sk->entity(cw.entity);
-                   if (!e || e->kind != EntityKind::Circle)
-                       throw reject("invalid_argument", "define_cable: wire " + q(cw.entity) + " is not a circle of sketch " + q(section),
-                                    "one circle per wire", "cables");
+                   if (!e || e->kind == EntityKind::Point || e->construction)
+                       throw reject("invalid_argument", "define_cable: wire " + q(cw.entity) + " is not a curve of sketch " + q(section),
+                                    "one circle per wire, or any entity of a closed loop (that loop is the wire)", "cables");
+                   if (e->kind != EntityKind::Circle) loops = true;
                    if (!ctx.project.material(cw.material))
                        throw reject("unknown_material", "define_cable: there is no material " + q(cw.material),
                                     "create_material makes one (a name and a colour)", "layers");
@@ -108,6 +113,13 @@ void registerCableFunctions(Registry& r) {
                    }
                }
                c.cable = d;
+               // [CAB-8] A loop is found on the solved sketch: check now that each one closes.
+               if (loops) {
+                   std::string why;
+                   if (!geom::cableSection(ctx.project, comp, why))
+                       throw reject("invalid_argument", "define_cable: " + why,
+                                    "close the loop with coincident constraints on its end points, and name each loop once", "cables");
+               }
                return reply(ctx, {{"ok", true}, {"wires", int(d.wires.size())}});
            }});
 

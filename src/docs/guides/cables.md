@@ -8,6 +8,14 @@ one circle per wire, on a plane normal to its X axis (`origin.yz`): the cable ru
 Y. `define_cable(component, section, wires)` names the sketch and gives each wire (a circle) a material, whose colour
 the wire is drawn in. A ribbon of three wires at 1.27 mm pitch is three circles at sketch x = -1.27, 0 and 1.27 mm.
 
+A wire may also be any other **closed loop** of the section, named by any of its entities (as extrude's `profile`)
+[CAB-8]. Draw a jacketed cable as its jacket alone: one body, not a row of overlapping circles.
+- A flat oval mains cord or a flat telephone cord: two lines and two arcs (a stadium).
+- A flat flex cable (FFC/FPC): a thin rectangle or rounded rectangle.
+Lines and arcs are swept exactly; other curves as a polyline. The bend limits and the checks below work the same; a
+loop's "centre line" is its centroid, and a bend folds it when its outline reaches the bend's centre. Name each loop
+once; a wire inside another wire's loop (conductors inside a jacket) would overlap it, so draw one or the other.
+
 The cable's **limits** come from its datasheet, as options of define_cable; a limit not given is not checked:
 ```js
 define_cable("parts::servo::Lead", "section", wires, {min_bend_radius: {flat: 3, edgewise: 10}, max_twist: 4});
@@ -37,6 +45,9 @@ ribbon's flat side.
 | The frame's X | not used | the cable's direction there |
 | Next to it | straight runs, joined by an arc of the bend radius | a smooth curve to a through frame or an end |
 | Use it for | a cable held on one part: a groove, a channel, a turn around a post | where a cable leaves one part and enters another, especially across a joint |
+
+To move or turn a frame of a route, declare its anchor again with `{replace: true}`: it keeps its name and exposure,
+so the route follows (no unexpose, remove and expose).
 
 - **Corner**: between frames the cable runs straight; at a corner it follows an arc of the given bend radius (of the
   centre line), tangent to both runs. The corner's origin is where the two straight runs would meet; the arc cuts
@@ -79,7 +90,7 @@ check_design (and the Problems pane) checks every route at the pose, as **warnin
 - `cable_too_short`: the path needs more than the route's length;
 - `cable_kink`: a straight run meets a through frame more than 2 degrees off its X;
 - `cable_interference` (check_design only, like parts' interference): a wire overlaps a part or another route's wire.
-  Touching is allowed: each wire is tested at 99 % of its diameter, so a lead lying in a groove of exactly its size is
-  fine. The wires of one route are not tested against each other.
+  Touching is allowed: each wire is tested at 99 % of its diameter (a loop: scaled to 99 % about its centroid), so a
+  lead lying in a groove of exactly its size is fine. The wires of one route are not tested against each other.
 
 Not yet: these checks across motion (check_motion); a cable's shape from its length (a loop of spare cable).

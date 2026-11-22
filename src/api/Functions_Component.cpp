@@ -925,17 +925,21 @@ void registerComponentFunctions(Registry& r) {
                     {"type", "\"point\" | \"axis\" | \"plane\" | \"frame\" | \"surface\"", "the anchor's type (surface: cylinder(...) or sphere(...), for mate_tangent)", false},
                     {"definition", "string | { analytic: string }", "anchor expression (guide \"anchors\")", false},
                     {"doc", "string", "what it is for, which way it points", false},
-                    {"options", "{ requires?: string }", "optional `requires` condition", true}},
+                    {"options", "{ requires?: string, replace?: boolean }",
+                     "optional `requires` condition; replace: change the existing anchor of that name in place (same type), "
+                     "keeping its exposure and everything that refers to it", true}},
            .returns = "{ ok: true, origin: number[3], direction?: number[3] }",
            .summary = "Declare a named geometric reference (anchor)",
            .description = "An anchor is a named point, axis, plane or frame used for referencing [ANC-*]. It is NOT a "
                           "Bezier control point. Components that should be attachable expose frames. "
                           "A Component with rotational symmetry must expose a frame or reference direction, not only "
-                          "its axis [ANC-7].",
+                          "its axis [ANC-7]. To move or turn an anchor, declare it again with {replace: true}: "
+                          "it keeps its name, type and exposure, so mates, routes and exposures on it follow.",
            .reply = "{ ok: true, origin: [x, y, z] in mm, direction: the axis direction or plane normal (axes and "
-                    "planes only) } at the current values.",
+                    "planes only) } at the current values, with replaced: true when it replaced an anchor.",
            .errors = {"duplicate name", "unknown anchor in the definition (did you mean)", "definition gives a "
-                                                                                           "different type"},
+                                                                                           "different type",
+                       "replace: no anchor of that name, or a different type"},
            .guides = {"anchors"},
            .setup = "declare_dimension(\"Main\", \"height\", \"mm\", 20, \"Height of the body\");",
            .example = "return declare_anchor(\"Main\", \"top_frame\", \"frame\", analytic(\"translate(origin, 0mm, 0mm, height)\"),\n"
@@ -951,7 +955,21 @@ void registerComponentFunctions(Registry& r) {
                QJSValue opts = argObject(ctx, a, 5, "options");
                Component& c = ctx.editComponent(comp);
                requireIdentifier(ctx, name, "an anchor");
-               requireUnique(ctx, c.anchors, name, "anchor", comp);
+               const bool replace = boolField(opts, "replace");
+               Anchor* old = nullptr;
+               for (auto& an : c.anchors)
+                   if (an.name == name) old = &an;
+               if (replace) {
+                   if (!old)
+                       throw reject("unknown_member", "declare_anchor: " + q(comp) + " has no anchor " + q(name) + " to replace",
+                                    "without `replace` it is declared as a new anchor", "anchors");
+                   if (old->type != type)
+                       throw reject("invalid_argument", "declare_anchor: anchor " + q(name) + " is a " + old->type + "; replace keeps the type (" +
+                                        type + " given)",
+                                    "remove it (unexpose it first) and declare it anew to change its type", "anchors");
+               } else if (old)
+                   throw reject("duplicate_name", "declare_anchor: " + q(comp) + " already has an anchor " + q(name),
+                                "pass {replace: true} to change it in place (it keeps its exposure), or choose another name", "anchors");
                requireDoc(ctx, doc, "an anchor");
                if (type == "curve")
                    throw reject("not_implemented", "declare_anchor: curve anchors arrive with path sweeps (milestone 4)", {}, "anchors");
@@ -963,12 +981,14 @@ void registerComponentFunctions(Registry& r) {
                an.definition = def;
                an.doc = doc;
                an.requires_ = field(opts, "requires").value_or("");
-               insertSorted(c.anchors, an);
+               if (old) *old = an;   // [ANC-8] in place: its exposure and everything that names it stay
+               else insertSorted(c.anchors, an);
                eval::ComponentSystem cs(ctx.project, *ctx.project.component(comp), ctx.project.resolvedFor(comp));
                eval::AnchorEvaluator ae(cs);
                auto pl = ae.anchor(name);
                QVariantMap m{{"ok", true}, {"origin", QVariantList{pl.origin.x(), pl.origin.y(), pl.origin.z()}}};
                if (type == "axis" || type == "plane") m["direction"] = QVariantList{pl.z.x(), pl.z.y(), pl.z.z()};
+               if (old) m["replaced"] = true;
                return reply(ctx, m);
            }});
 

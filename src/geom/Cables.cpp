@@ -2,6 +2,7 @@
 
 #include "eval/Anchors.h"
 #include "eval/ComponentSystem.h"
+#include "eval/Loops.h"
 #include "expr/Units.h"
 #include "geom/Build.h"
 #include "solver/Profile.h"
@@ -10,7 +11,12 @@
 
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepGProp.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <Bnd_Box.hxx>
 #include <Standard_Failure.hxx>
@@ -57,15 +63,97 @@ Eigen::Vector3d normalPart(const Eigen::Vector3d& v, const Eigen::Vector3d& u) {
 
 double CableSection::halfWidth() const {
     double h = 0;
-    for (auto& w : wires) h = std::max(h, std::abs(w.y) + w.r);
+    for (auto& w : wires) {
+        h = std::max(h, std::abs(w.y) + w.r);
+        for (auto& p : w.ring) h = std::max(h, std::abs(w.y + p.x()));
+    }
     return h;
 }
 
 double CableSection::halfThickness() const {
     double h = 0;
-    for (auto& w : wires) h = std::max(h, std::abs(w.z) + w.r);
+    for (auto& w : wires) {
+        h = std::max(h, std::abs(w.z) + w.r);
+        for (auto& p : w.ring) h = std::max(h, std::abs(w.z + p.y()));
+    }
     return h;
 }
+
+namespace {
+
+// [CAB-8] A wire that is a closed loop of the section, not one circle: its pieces, ring and centroid, in the cable's
+// (Y, Z). Empty `why` when done.
+void loopWire(const eval::Loop& loop, const std::vector<eval::EntityGeometry>& entities, const eval::Placement& plane,
+              CableSection::Wire& w, std::string& why) {
+    struct Seg {
+        Eigen::Vector2d a, m, b;
+        bool arc = false;
+    };
+    auto yz = [&](double u, double v) {
+        const Eigen::Vector3d p = plane.toWorld(u, v);
+        return Eigen::Vector2d(p.y(), p.z());
+    };
+    std::vector<Seg> segs;
+    std::vector<Eigen::Vector2d> ring;
+    for (size_t i = 0; i < loop.entities.size(); ++i) {
+        const eval::EntityGeometry* g = nullptr;
+        for (auto& e : entities)
+            if (e.name == loop.entities[i]) g = &e;
+        if (!g) {
+            why = "entity " + q(loop.entities[i]) + " has no geometry";
+            return;
+        }
+        const bool rev = i < loop.reversed.size() && loop.reversed[i];
+        auto pts = eval::samplePolyline(*g, g->kind == EntityKind::Arc ? 8 : 16);
+        if (rev) std::reverse(pts.begin(), pts.end());
+        if (g->kind == EntityKind::Arc) {
+            segs.push_back({yz(pts.front().first, pts.front().second), yz(pts[4].first, pts[4].second),
+                            yz(pts.back().first, pts.back().second), true});
+        } else {   // lines (and a rectangle's sides) as they are; other curves as a polyline
+            for (size_t k = 0; k + 1 < pts.size(); ++k)
+                segs.push_back({yz(pts[k].first, pts[k].second), {}, yz(pts[k + 1].first, pts[k + 1].second), false});
+        }
+        for (size_t k = 0; k + 1 < pts.size(); ++k) {
+            ring.push_back(yz(pts[k].first, pts[k].second));
+            if (g->kind == EntityKind::Line || g->kind == EntityKind::Rectangle)   // a flat side may pass nearest the bend's centre
+                for (int j = 1; j < 4; ++j) {
+                    const double u = j / 4.0;
+                    ring.push_back(yz(pts[k].first + u * (pts[k + 1].first - pts[k].first),
+                                      pts[k].second + u * (pts[k + 1].second - pts[k].second)));
+                }
+        }
+    }
+    if (segs.size() < 2 || ring.size() < 3) {
+        why = "its loop is too small to sweep";
+        return;
+    }
+    // Area and centroid (shoelace), then counter-clockwise in (Y, Z).
+    double area = 0;
+    Eigen::Vector2d c = Eigen::Vector2d::Zero();
+    for (size_t k = 0; k < ring.size(); ++k) {
+        const Eigen::Vector2d &p = ring[k], &n = ring[(k + 1) % ring.size()];
+        const double cr = p.x() * n.y() - n.x() * p.y();
+        area += cr;
+        c += (p + n) * cr;
+    }
+    if (std::abs(area) < 1e-9) {
+        why = "its loop encloses no area";
+        return;
+    }
+    c /= 3 * area;
+    if (area < 0) {
+        std::reverse(segs.begin(), segs.end());
+        for (auto& sg : segs) std::swap(sg.a, sg.b);
+        std::reverse(ring.begin(), ring.end());
+    }
+    w.y = c.x();
+    w.z = c.y();
+    w.r = 0;
+    for (auto& sg : segs) w.outline.push_back({sg.a - c, sg.m - c, sg.arc});
+    for (auto& p : ring) w.ring.push_back(p - c);
+}
+
+} // namespace
 
 std::optional<CableSection> cableSection(const Project& project, const std::string& cable, std::string& why) {
     const Component* c = project.component(cable);
@@ -97,21 +185,57 @@ std::optional<CableSection> cableSection(const Project& project, const std::stri
         auto geometry = cs.sketchGeometry();
         const auto& entities = geometry[def.section];
         CableSection sec;
+        std::optional<eval::LoopResult> loops;
+        std::vector<const eval::Loop*> used;
         for (auto& w : def.wires) {
             const eval::EntityGeometry* g = nullptr;
             for (auto& e : entities)
                 if (e.name == w.entity) g = &e;
-            if (!g || g->kind != EntityKind::Circle || g->v.size() < 3) {
-                why = "cable " + q(cable) + ": wire " + q(w.entity) + " is not a circle of sketch " + q(def.section);
-                return std::nullopt;
-            }
             const Material* m = project.material(w.material);
             if (!m) {
                 why = "cable " + q(cable) + ": wire " + q(w.entity) + " names material " + q(w.material) + ", which does not exist";
                 return std::nullopt;
             }
-            Eigen::Vector3d p = plane.toWorld(g->v[0], g->v[1]);
-            sec.wires.push_back({w.entity, w.material, m->colour, p.y(), p.z(), g->v[2]});
+            if (g && g->kind == EntityKind::Circle && g->v.size() >= 3) {
+                Eigen::Vector3d p = plane.toWorld(g->v[0], g->v[1]);
+                CableSection::Wire cw;
+                cw.name = w.entity;
+                cw.material = w.material;
+                cw.colour = m->colour;
+                cw.y = p.y();
+                cw.z = p.z();
+                cw.r = g->v[2];
+                sec.wires.push_back(cw);
+                continue;
+            }
+            // [CAB-8] Any entity of another closed loop: that loop.
+            if (!loops) loops = eval::findLoops(entities);
+            const eval::Loop* loop = nullptr;
+            if (g)
+                for (auto& l : loops->loops)
+                    for (auto& e : l.entities)
+                        if (e == w.entity) loop = &l;
+            if (!loop) {
+                why = "cable " + q(cable) + ": wire " + q(w.entity) + " is neither a circle nor part of a closed loop of sketch " +
+                      q(def.section) + (g ? (loops->problems.empty() ? "" : " (" + loops->problems[0] + ")") : " (there is no such entity)");
+                return std::nullopt;
+            }
+            if (std::find(used.begin(), used.end(), loop) != used.end()) {
+                why = "cable " + q(cable) + ": wire " + q(w.entity) + " is in the same loop as another wire: name each loop once";
+                return std::nullopt;
+            }
+            used.push_back(loop);
+            CableSection::Wire cw;
+            cw.name = w.entity;
+            cw.material = w.material;
+            cw.colour = m->colour;
+            std::string bad;
+            loopWire(*loop, entities, plane, cw, bad);
+            if (!bad.empty()) {
+                why = "cable " + q(cable) + ": wire " + q(w.entity) + ": " + bad;
+                return std::nullopt;
+            }
+            sec.wires.push_back(cw);
         }
         // [CAB-6] The limits, in the cable's own Component (its dimensions).
         if (!def.minBendFlat.empty()) sec.minBendFlat = cs.evaluateScalar(def.minBendFlat, expr::kLength, "cable " + q(cable) + " min_bend_flat");
@@ -364,9 +488,10 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
             out.twists.push_back({st[targets[k].station].name, st[targets[k + 1].station].name, alpha[k + 1] - alpha[k],
                                   S[targets[k + 1].sample] - S[targets[k].sample]});
 
-    auto folds = [&](const RouteBend& bend, const std::string& wire, double radial, double wr) {
+    auto folds = [&](const RouteBend& bend, const CableSection::Wire& w, double radial, double wr) {
         return fail((bend.to.empty() ? "at " + q(bend.via) : "on the curve from " + q(bend.via) + " to " + q(bend.to)) + " wire " +
-                        q(wire) + " would fold: it comes " + mm(radial) + " from the centre of the bend, less than its radius " + mm(wr),
+                        q(w.name) + " would fold: it comes " + mm(radial) + " from the centre of the bend, less than its " +
+                        (w.round() ? "radius " : "reach towards the centre ") + mm(wr),
                     bend.to.empty() ? "use a larger bend radius there (this bend is " + deg(bend.axisToRibbon) +
                                           " from flat; an edgewise bend needs more than half the ribbon's width), or turn the via's Y "
                                           "along the bend's axis for a flat bend"
@@ -383,9 +508,13 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
             const Eigen::Vector3d y = out.y[i], z = out.x[i].cross(y);
             for (auto& w : section->wires) {
                 Eigen::Vector3d v = out.p[i] + w.y * y + w.z * z - arc.centre;
-                const double radial = (v - v.dot(arc.axis) * arc.axis).norm();
+                v -= v.dot(arc.axis) * arc.axis;
+                const double radial = v.norm();
                 bend.innermost = std::min(bend.innermost, radial);
-                if (radial - w.r <= 1e-3) return folds(bend, w.name, radial, w.r);
+                double reach = w.r;   // [CAB-8] a loop: how far its outline comes towards the centre (signed)
+                if (radial > 1e-12)
+                    for (auto& o : w.ring) reach = std::max(reach, -(o.x() * y + o.y() * z).dot(v / radial));
+                if (radial - reach <= 1e-3) return folds(bend, w, radial, reach);
             }
         }
     }
@@ -411,7 +540,9 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
             for (auto& w : section->wires) {
                 const double radial = cv.r[k] - (w.y * y + w.z * z).dot(cv.normal[k]);
                 bend.innermost = std::min(bend.innermost, radial);
-                if (radial - w.r <= 1e-3) return folds(bend, w.name, radial, w.r);
+                double reach = w.r;   // [CAB-8]
+                for (auto& o : w.ring) reach = std::max(reach, (o.x() * y + o.y() * z).dot(cv.normal[k]));
+                if (radial - reach <= 1e-3) return folds(bend, w, radial, reach);
             }
         }
     }
@@ -541,7 +672,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
         std::string why;
         auto section = cableSection(project, route.cable, why);
         if (!section) {
-            fail(why, "a route's cable is a Component with a <cable> element: a section sketch of circles and a material per wire");
+            fail(why, "a route's cable is a Component with a <cable> element: a section sketch of circles or closed loops and a material per wire");
             continue;
         }
         auto path = routePath(cs, route, &*section, problems);
@@ -573,21 +704,34 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     m.indices.insert(m.indices.end(), {a, b2, c});
                     m.triangleFace.push_back(1);
                 };
+                // The ring in (Y, Z) about the wire's centre, and its outward normals: a circle's, or [CAB-8] a loop's.
+                std::vector<Eigen::Vector2d> ring, normal;
+                if (w.round())
+                    for (int k = 0; k < kSides; ++k) {
+                        const double a = 2 * M_PI * k / kSides;
+                        normal.push_back({std::cos(a), std::sin(a)});
+                        ring.push_back(w.r * normal.back());
+                    }
+                else {
+                    ring = w.ring;
+                    for (size_t k = 0; k < ring.size(); ++k) {
+                        const Eigen::Vector2d d = ring[(k + 1) % ring.size()] - ring[(k + ring.size() - 1) % ring.size()];
+                        normal.push_back(Eigen::Vector2d(d.y(), -d.x()).normalized());
+                    }
+                }
+                const int sides = int(ring.size());
                 const size_t n = path->p.size();
                 for (size_t i = 0; i < n; ++i) {
                     const Eigen::Vector3d y = path->y[i], z = path->x[i].cross(y);
                     const Eigen::Vector3d c = path->p[i] + w.y * y + w.z * z;
-                    for (int k = 0; k < kSides; ++k) {
-                        const double a = 2 * M_PI * k / kSides;
-                        const Eigen::Vector3d radial = std::cos(a) * y + std::sin(a) * z;
-                        vertex(c + w.r * radial, radial);
-                    }
+                    for (int k = 0; k < sides; ++k)
+                        vertex(c + ring[k].x() * y + ring[k].y() * z, normal[k].x() * y + normal[k].y() * z);
                 }
                 for (size_t i = 0; i + 1 < n; ++i)
-                    for (int k = 0; k < kSides; ++k) {
-                        const unsigned a = unsigned(i * kSides + k), b2 = unsigned(i * kSides + (k + 1) % kSides);
-                        tri(a, b2, a + kSides);
-                        tri(b2, b2 + kSides, a + kSides);
+                    for (int k = 0; k < sides; ++k) {
+                        const unsigned a = unsigned(i * sides + k), b2 = unsigned(i * sides + (k + 1) % sides);
+                        tri(a, b2, a + sides);
+                        tri(b2, b2 + sides, a + sides);
                     }
                 for (int end = 0; end < 2; ++end) {   // flat caps
                     const size_t i = end ? n - 1 : 0;
@@ -595,12 +739,9 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     const Eigen::Vector3d c = path->p[i] + w.y * y + w.z * z;
                     const unsigned centre = unsigned(m.positions.size() / 3);
                     vertex(c, nrm);
-                    for (int k = 0; k < kSides; ++k) {
-                        const double a = 2 * M_PI * k / kSides;
-                        vertex(c + w.r * (std::cos(a) * y + std::sin(a) * z), nrm);
-                    }
-                    for (int k = 0; k < kSides; ++k) {
-                        const unsigned a = centre + 1 + unsigned(k), b2 = centre + 1 + unsigned((k + 1) % kSides);
+                    for (int k = 0; k < sides; ++k) vertex(c + ring[k].x() * y + ring[k].y() * z, nrm);
+                    for (int k = 0; k < sides; ++k) {
+                        const unsigned a = centre + 1 + unsigned(k), b2 = centre + 1 + unsigned((k + 1) % sides);
                         if (end) tri(centre, a, b2);
                         else tri(centre, b2, a);
                     }
@@ -617,15 +758,50 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
         // and along the centre line with a guide curve the section flipped in tight bends.)
         for (auto& w : section->wires) {
             try {
-                std::vector<Eigen::Vector3d> c, ys;
+                std::vector<Eigen::Vector3d> c, ys, zs;
                 for (size_t i = 0; i < path->p.size(); ++i) {
                     const Eigen::Vector3d y = path->y[i], z = path->x[i].cross(y);
                     const Eigen::Vector3d q = A * (path->p[i] + w.y * y + w.z * z) + t;
                     if (!c.empty() && (q - c.back()).norm() < 1e-4) continue;
                     c.push_back(q);
                     ys.push_back(A * y);
+                    zs.push_back(A * z);
                 }
                 if (c.size() < 2) throw Standard_Failure("the route is too short");
+                // [CAB-8] A loop: its outline at every sample (scaled about its centre by `scale`), the same pieces in
+                // the same order each time, so the loft's sections match edge for edge.
+                auto loopLoft = [&](double scale) {
+                    BRepOffsetAPI_ThruSections loft(true, true, 1e-6);
+                    loft.CheckCompatibility(false);
+                    const size_t np = w.outline.size();
+                    for (size_t i = 0; i < c.size(); ++i) {
+                        auto at = [&](const Eigen::Vector2d& o) {
+                            const Eigen::Vector3d p = c[i] + scale * (o.x() * ys[i] + o.y() * zs[i]);
+                            return gp_Pnt(p.x(), p.y(), p.z());
+                        };
+                        std::vector<TopoDS_Vertex> v;
+                        for (auto& pc : w.outline) v.push_back(BRepBuilderAPI_MakeVertex(at(pc.a)));
+                        BRepBuilderAPI_MakeWire mw;
+                        for (size_t k = 0; k < np; ++k) {
+                            const TopoDS_Vertex &v0 = v[k], &v1 = v[(k + 1) % np];
+                            if (w.outline[k].arc) {
+                                GC_MakeArcOfCircle arc(at(w.outline[k].a), at(w.outline[k].m), at(w.outline[(k + 1) % np].a));
+                                if (!arc.IsDone()) throw Standard_Failure("an arc of the outline could not be made");
+                                mw.Add(BRepBuilderAPI_MakeEdge(arc.Value(), v0, v1).Edge());
+                            } else
+                                mw.Add(BRepBuilderAPI_MakeEdge(v0, v1).Edge());
+                            if (!mw.IsDone()) throw Standard_Failure("the outline did not close");
+                        }
+                        loft.AddWire(mw.Wire());
+                    }
+                    loft.Build();
+                    if (!loft.IsDone()) throw Standard_Failure("the loft failed");
+                    TopoDS_Shape shape = loft.Shape();
+                    GProp_GProps g;
+                    BRepGProp::VolumeProperties(shape, g);
+                    if (g.Mass() < 0) shape.Reverse();   // a mirrored placement turns the outline round
+                    return shape;
+                };
                 auto lofted = [&](double radius) {
                     BRepOffsetAPI_ThruSections loft(true, true, 1e-6);
                     loft.CheckCompatibility(false);
@@ -641,7 +817,8 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     if (!loft.IsDone()) throw Standard_Failure("the loft failed");
                     return loft.Shape();
                 };
-                TopoDS_Shape swept = lofted(w.r);
+                // [CAB-8] A loop is lofted at scale 1, and its interference copy scaled by 1 - kCableTouch about its centre.
+                TopoDS_Shape swept = w.round() ? lofted(w.r) : loopLoft(1.0);
                 Body b;
                 b.layer = route.name;
                 b.name = route.name + "." + w.name;
@@ -651,7 +828,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                 b.colour = w.colour;
                 b.features = {route.name};
                 b.shape = std::make_shared<TopoDS_Shape>(swept);
-                b.checkShape = std::make_shared<TopoDS_Shape>(lofted(w.r * (1 - kCableTouch)));   // [CAB-6]
+                b.checkShape = std::make_shared<TopoDS_Shape>(w.round() ? lofted(w.r * (1 - kCableTouch)) : loopLoft(1 - kCableTouch));   // [CAB-6]
                 Bnd_Box box;
                 BRepBndLib::Add(*b.shape, box, false);
                 box.Get(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2], b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]);
