@@ -60,6 +60,8 @@ struct Camera {
     // Orthographic only: frame exactly this window (along right: min, max; along up: min, max, in mm) instead of
     // fitting the scene [BP-7].
     std::optional<std::array<double, 4>> window;
+    // [RV-11] Zoom on part of the image as it would be framed without it: [u0, v0, u1, v1], normalised (0, 0 top left).
+    std::optional<std::array<double, 4>> zoom;
 };
 
 // Standard views: iso, front, back, top, bottom, left, right. nullopt if unknown.

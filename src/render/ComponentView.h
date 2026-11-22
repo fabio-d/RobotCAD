@@ -22,6 +22,11 @@ struct CameraSpec {
     std::string anchor;                // [RV-2] a frame anchor: eye at its origin, looking along +z, +y up
     Eigen::Vector3d offset = Eigen::Vector3d::Zero();   // moves the eye along the anchor's axes
     double fovDeg = 50.0;
+    // [RV-10] The eye at a point (instead of a frame), and/or looking at a point: an anchor expression (its origin)
+    // or coordinates in mm in the Component's frame.
+    std::string eye, lookAt;
+    std::optional<Eigen::Vector3d> eyeAt, lookAtPoint;
+    std::optional<Eigen::Vector3d> up;   // with look_at: the image's up (default the anchor's +y, else +Z)
 };
 
 struct RulerSpec {

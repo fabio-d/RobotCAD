@@ -763,7 +763,7 @@ void registerInstanceFunctions(Registry& r) {
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
                     {"options",
-                     "{ view?: string, views?: string[], cameras?: { anchor: string, fov?: number, offset?: [x,y,z] }[], "
+                     "{ view?: string, views?: string[], cameras?: { anchor?: string, eye?: string | [x,y,z], look_at?: string | [x,y,z], up?: [x,y,z], fov?: number, offset?: [x,y,z] }[], "
                      "width?: number, height?: number, items?: { [item]: { colour?, style?: \"solid\" | \"contour\", "
                      "occlude?: boolean, transparency?: number, highlight?: boolean, hidden?: boolean } }, anchors?: string[], "
                      "rulers?: { from: string, to: string, colour: string, label?: string }[], "
@@ -777,7 +777,10 @@ void registerInstanceFunctions(Registry& r) {
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
            .description = "Draws the Component with its instances [RV-*]. Several cameras in one call are tiled into "
                           "one image [RV-1]; a camera can sit on a frame anchor, looking along its +z with +y up "
-                          "[RV-2]. Items are an instance path (\"cyl\"), a layer of this Component (\"solid\") or "
+                          "[RV-2], or at an `eye` point; `look_at` (a point: an anchor expression or [x, y, z] mm) turns it "
+                          "towards that point, `up` sets the image's up (default the frame's +y, else +Z), `fov` in degrees "
+                          "(default 50; smaller zooms in) [RV-10]. `region` [u0, v0, u1, v1] (normalised, 0, 0 top left) zooms "
+                          "every view onto that part of the image it would show without it, to see a detail [RV-11]. Items are an instance path (\"cyl\"), a layer of this Component (\"solid\") or "
                           "\"instance/layer\"; each can be recoloured, drawn as contour only, on top of everything, "
                           "transparent, highlighted or hidden [RV-3]. `section` cuts away everything on the normal "
                           "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
@@ -791,8 +794,8 @@ void registerInstanceFunctions(Registry& r) {
                           "the first normally and the others ghosted over it [RV-7]. Blueprints (the Component's reference images, "
                           "list_blueprints) appear behind the Component in an orthographic view looking straight at them: "
                           "their standard view, or view \"blueprint:<name>\" for any blueprint; `region` [u0, v0, u1, v1] (normalised image "
-                          "coordinates, like add_blueprint's crop) zooms a blueprint view onto that part of the image, to read "
-                          "small print or check a detail [BP-7]; `blueprints` "
+                          "coordinates, like add_blueprint's crop) zooms a blueprint view onto that part of its image, to read "
+                          "small print [BP-7]; `blueprints` "
                           "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
                           "drawing through the model) and over: true to draw them on top of the scene [BP-4]. `as_printed` draws each sliced "
                           "printed part as its toolpaths from the print plan's G-code (the part itself: no supports), coloured by "
@@ -829,16 +832,47 @@ void registerInstanceFunctions(Registry& r) {
                if (auto v = field(o, "view")) req.cameras.push_back(render::CameraSpec{*v});
                for (auto& v : stringListField(ctx, o, "views")) req.cameras.push_back(render::CameraSpec{v});
                QJSValue cams = o.property("cameras");
+               auto vec3 = [](const QJSValue& v) -> std::optional<Eigen::Vector3d> {
+                   if (!isArrayLike(v) || v.property("length").toInt() != 3) return std::nullopt;
+                   Eigen::Vector3d p;
+                   for (int k = 0; k < 3; ++k) {
+                       if (!v.property(quint32(k)).isNumber()) return std::nullopt;
+                       p[k] = v.property(quint32(k)).toNumber();
+                   }
+                   return p;
+               };
                if (isArrayLike(cams)) {
                    int n = cams.property("length").toInt();
                    for (int i = 0; i < n; ++i) {
                        QJSValue c = cams.property(quint32(i));
                        render::CameraSpec cs;
                        cs.anchor = field(c, "anchor").value_or("");
-                       if (cs.anchor.empty()) throw badArgument(ctx, "each camera needs an anchor (a frame)");
+                       // [RV-10] A point: an anchor expression, or [x, y, z] in mm.
+                       auto pointField = [&](const char* key, std::string& expr, std::optional<Eigen::Vector3d>& xyz) {
+                           QJSValue v = c.property(key);
+                           if (v.isUndefined() || v.isNull()) return;
+                           if (v.isString()) expr = v.toString().toStdString();
+                           else if (auto p = vec3(v)) xyz = *p;
+                           else throw badArgument(ctx, std::string("camera ") + key + " is an anchor expression (a point) or [x, y, z] in mm");
+                       };
+                       pointField("eye", cs.eye, cs.eyeAt);
+                       pointField("look_at", cs.lookAt, cs.lookAtPoint);
+                       const bool hasEye = !cs.eye.empty() || cs.eyeAt;
+                       if (cs.anchor.empty() && !hasEye)
+                           throw badArgument(ctx, "each camera needs an anchor (a frame) or an eye point with look_at");
+                       if (!cs.anchor.empty() && hasEye)
+                           throw badArgument(ctx, "a camera has an anchor (a frame) or an eye point, not both");
+                       if (hasEye && cs.lookAt.empty() && !cs.lookAtPoint)
+                           throw badArgument(ctx, "a camera with an eye point needs look_at (where it looks)");
                        cs.fovDeg = numberField(c, "fov").value_or(50);
+                       if (cs.fovDeg <= 0.5 || cs.fovDeg >= 170) throw badArgument(ctx, "camera fov is in degrees, between 0.5 and 170");
                        QJSValue off = c.property("offset");
                        if (isArrayLike(off)) cs.offset = Eigen::Vector3d(off.property(0).toNumber(), off.property(1).toNumber(), off.property(2).toNumber());
+                       if (QJSValue upv = c.property("up"); !upv.isUndefined()) {
+                           auto u = vec3(upv);
+                           if (!u || u->norm() < 1e-9) throw badArgument(ctx, "camera up is a direction [x, y, z]");
+                           cs.up = *u;
+                       }
                        req.cameras.push_back(cs);
                    }
                }
@@ -924,7 +958,7 @@ void registerInstanceFunctions(Registry& r) {
                if (QJSValue rg = o.isUndefined() ? QJSValue() : o.property("region"); !rg.isUndefined()) {
                    if (!isArrayLike(rg) || rg.property("length").toInt() != 4)
                        throw badArgument(ctx, "region is [u0, v0, u1, v1]: the top-left and bottom-right corners, from 0 to 1, "
-                                              "of the part of the blueprint image to show");
+                                              "of the part of the image to show (of the blueprint's image in a blueprint view)");
                    std::array<double, 4> g{};
                    for (int i = 0; i < 4; ++i) {
                        QJSValue x = rg.property(quint32(i));
@@ -1073,7 +1107,7 @@ void registerInstanceFunctions(Registry& r) {
                    std::string drawn;
                    for (size_t c = 0; c < res.rulers.size(); ++c)
                        if (std::fabs(res.rulers[c][i].projected - res.rulers[0][i].trueDistance) > 1e-6 * std::max(1.0, res.rulers[0][i].trueDistance)) {
-                           std::string camName = c < req.cameras.size() ? (req.cameras[c].anchor.empty() ? req.cameras[c].view : "camera " + std::to_string(c + 1)) : "view";
+                           std::string camName = c < req.cameras.size() ? (!req.cameras[c].view.empty() ? req.cameras[c].view : "camera " + std::to_string(c + 1)) : "view";
                            char buf[64];
                            std::snprintf(buf, sizeof buf, "%.4g", res.rulers[c][i].projected);
                            drawn += (drawn.empty() ? "" : ", ") + camName + " " + buf + " mm";

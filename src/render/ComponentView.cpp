@@ -231,25 +231,44 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
     std::vector<QImage> images;
     auto cams = req.cameras;
     if (cams.empty()) cams.push_back(CameraSpec{"iso"});
-    if (req.region)
-        for (auto& spec : cams)
-            if (spec.view.rfind("blueprint:", 0) != 0)
-                throw reject("invalid_view", "render_view: `region` zooms on part of a blueprint, so every view must be "
-                                             "\"blueprint:<name>\"; " + q(spec.anchor.empty() ? spec.view : spec.anchor) + " is not",
-                             "render the other views in a separate call", "views");
+    // [RV-10] A point of a camera: an anchor expression (its origin) or coordinates.
+    auto point = [&](const std::string& expr, const std::optional<Eigen::Vector3d>& xyz, const std::string& what) {
+        if (xyz) return *xyz;
+        return ae.evaluate(expr, what + " " + q(expr)).origin;
+    };
     for (auto& spec : cams) {
         Camera cam;
-        if (!spec.anchor.empty()) {
-            auto pl = ae.evaluate(spec.anchor, "camera anchor " + q(spec.anchor));
-            if (pl.type != "frame")
-                throw reject("invalid_view", "render_view: a camera anchor must be a frame; " + q(spec.anchor) + " is a " + pl.type,
-                             {}, "views");
+        const bool hasEye = !spec.eye.empty() || spec.eyeAt, hasTarget = !spec.lookAt.empty() || spec.lookAtPoint;
+        if (!spec.anchor.empty() || hasEye) {
+            Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
             cam.perspective = true;
-            cam.eye = pl.origin + pl.x * spec.offset.x() + pl.y * spec.offset.y() + pl.z * spec.offset.z();
-            cam.forward = pl.z;
-            cam.up = pl.y;
+            if (!spec.anchor.empty()) {
+                auto pl = ae.evaluate(spec.anchor, "camera anchor " + q(spec.anchor));
+                if (pl.type != "frame")
+                    throw reject("invalid_view", "render_view: a camera anchor must be a frame; " + q(spec.anchor) + " is a " + pl.type,
+                                 "or give the camera an eye point and look_at", "views");
+                cam.eye = pl.origin + pl.x * spec.offset.x() + pl.y * spec.offset.y() + pl.z * spec.offset.z();
+                cam.forward = pl.z;
+                up = pl.y;
+                cam.name = "camera at " + spec.anchor;
+            } else {
+                cam.eye = point(spec.eye, spec.eyeAt, "camera eye") + spec.offset;
+                cam.name = "camera";
+            }
+            if (hasTarget) {
+                const Eigen::Vector3d target = point(spec.lookAt, spec.lookAtPoint, "camera look_at");
+                const Eigen::Vector3d d = target - cam.eye;
+                if (d.norm() < 1e-6)
+                    throw reject("invalid_view", "render_view: the camera's eye is at its look_at point", "move the eye away", "views");
+                cam.forward = d.normalized();
+                cam.name += " looking at " + (spec.lookAt.empty() ? std::string("a point") : spec.lookAt);
+            }
+            if (spec.up) up = *spec.up;
+            // An up along the view: the next best (+Z, else +Y).
+            if (up.norm() < 1e-9 || up.normalized().cross(cam.forward).norm() < 1e-3)
+                up = std::abs(cam.forward.z()) < 0.999 ? Eigen::Vector3d::UnitZ() : Eigen::Vector3d::UnitY();
+            cam.up = up;
             cam.fovDeg = spec.fovDeg;
-            cam.name = "camera at " + spec.anchor;
         } else if (spec.view.rfind("blueprint:", 0) == 0) {
             // [BP-4] Straight at a blueprint, orthographic: it shows the way it was drawn.
             const std::string name = spec.view.substr(10);
@@ -282,6 +301,11 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
                 throw reject("invalid_view", "render_view: unknown view " + q(spec.view) + "; the views are " + list, {}, "views");
             }
             cam = *c;
+        }
+        // [RV-11] Zoom on part of the view (a blueprint view's region is of its image, above).
+        if (req.region && spec.view.rfind("blueprint:", 0) != 0) {
+            cam.zoom = *req.region;
+            cam.name += " (region)";
         }
         auto rs = rulers;
         images.push_back(renderView(bodies, anchors, rs, cam, vo));

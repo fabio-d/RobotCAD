@@ -33,6 +33,12 @@ distance to the nearest wall. Write the point as an anchor expression, e.g. "tra
   - left: looking along +X; Y to the left, Z up. right: looking along -X; Y to the right, Z up.
   - iso: from the +X, -Y, +Z side; Z up.
 - `cameras: [{anchor: "camera.frame", fov: 60}]` puts the eye at a frame, looking along its +z with +y up.
+- `cameras: [{eye: [120, -120, 90], look_at: "peg.top_point", fov: 20}]` puts the eye at a point (an anchor expression or
+  [x, y, z] mm) looking at another; `look_at` also turns a frame camera. `up: [x, y, z]` sets the image's up (default
+  +Z). A smaller fov zooms in.
+- `region: [u0, v0, u1, v1]` zooms every view onto that part of the image it would show without it (normalised, 0, 0
+  top left): render once, then look closer at a detail, e.g. `{view: "top", region: [0.5, 0, 1, 0.5]}` for the top
+  right quarter.
 - `items: {"cyl": {colour: "#FF0000"}, "cone": {style: "contour"}, "lid": {hidden: true}}`. An item is an instance
   path, a layer of C, or "instance/layer". Other keys: transparency 0..1, highlight, occlude: false (draw on top).
 - `section: "origin.xz"` cuts away everything on the normal side of the plane.

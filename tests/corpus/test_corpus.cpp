@@ -894,8 +894,26 @@ private slots:
         // [BP-7] region zooms on part of the image: its top-left corner holds only the drawing, no cylinder.
         c = pixelAt("{view: \"blueprint:front_drawing\", region: [0, 0, 0.1, 0.1]}", 0.5, 0.5, &rep);
         QVERIFY2(c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
-        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {view: \"front\", region: [0, 0, 0.5, 0.5]}).handle;");
-        QVERIFY2(r.isError && txt(r).contains("blueprint:<name>"), r.text.c_str());
+        // [RV-11] Any view: region zooms on part of the image as framed without it (blueprints off: the scene only).
+        auto isBody = [&](const QColor& x) { return std::abs(x.red() - body.red()) < 40 && std::abs(x.green() - body.green()) < 40; };
+        c = pixelAt("{view: \"front\", blueprints: false, region: [0, 0, 0.1, 0.1]}", 0.5, 0.5, &rep);
+        QVERIFY2(!isBody(c) && c.green() > 200, qPrintable(rep + " " + c.name()));
+        c = pixelAt("{view: \"front\", blueprints: false, region: [0.45, 0.45, 0.55, 0.55]}", 0.05, 0.05, &rep);
+        QVERIFY2(isBody(c), qPrintable(rep + " " + c.name()));
+        // [RV-10] A camera at an eye point looking at a point: the cylinder at the centre, or not.
+        c = pixelAt("{cameras: [{eye: [0, -300, 10], look_at: [0, 0, 10], fov: 10}], blueprints: false}", 0.5, 0.5, &rep);
+        QVERIFY2(c.green() < 200, qPrintable(rep + " " + c.name()));
+        c = pixelAt("{cameras: [{eye: [0, -300, 10], look_at: [300, 0, 10], fov: 10}], blueprints: false}", 0.5, 0.5, &rep);
+        QVERIFY2(c.green() > 200, qPrintable(rep + " " + c.name()));
+        c = pixelAt("{cameras: [{eye: \"translate(origin, 0mm, -300mm, 10mm)\", look_at: \"translate(origin, 0mm, 0mm, 10mm)\", fov: 10}], "
+                    "blueprints: false, region: [0, 0, 0.2, 0.2]}", 0.5, 0.5, &rep);
+        QVERIFY2(rep.contains("handle"), qPrintable(rep));
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {cameras: [{eye: [0, -300, 10]}]}).handle;");
+        QVERIFY2(r.isError && txt(r).contains("needs look_at"), r.text.c_str());
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {cameras: [{anchor: \"origin\", eye: [0, -300, 10], look_at: [0, 0, 0]}]}).handle;");
+        QVERIFY2(r.isError && txt(r).contains("not both"), r.text.c_str());
+        r = run(ses, "query", "return render_view(\"shapes::Cylinder\", {cameras: [{eye: [0, 0, 5], look_at: [0, 0, 5]}]}).handle;");
+        QVERIFY2(r.isError && txt(r).contains("look_at point"), r.text.c_str());
         // On a frame anchor, scaled from two points, cropped; seen with view "blueprint:<name>".
         r = run(ses, "edit", "declare_anchor(\"shapes::Cylinder\", \"side_frame\", \"frame\", "
                              "\"rotate(translate(origin, 50mm, 0mm, 0mm), y, 90deg)\", \"Beside the cylinder, Z along +X\");");

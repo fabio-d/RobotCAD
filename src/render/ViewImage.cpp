@@ -24,6 +24,8 @@ struct Projector {
     Eigen::Vector2d centre{0, 0};      // ortho: world (right, up) at the image centre
     double focal = 1.0;                // perspective: pixels at unit depth
     int w = 640, h = 480;
+    double zoomK = 1.0;                // perspective [RV-11]: magnification about zoomC (pixels of the unzoomed image)
+    Eigen::Vector2d zoomC{320, 240};
 
     // Screen x, y and depth (distance along the view direction). false if behind the camera.
     bool project(const Eigen::Vector3d& p, double& sx, double& sy, double& depth) const {
@@ -31,8 +33,8 @@ struct Projector {
             Eigen::Vector3d v = p - cam.eye;
             depth = v.dot(cam.forward);
             if (depth < 1e-3) return false;
-            sx = w / 2.0 + focal * v.dot(right) / depth;
-            sy = h / 2.0 - focal * v.dot(up) / depth;
+            sx = w / 2.0 + zoomK * (w / 2.0 + focal * v.dot(right) / depth - zoomC.x());
+            sy = h / 2.0 + zoomK * (h / 2.0 - focal * v.dot(up) / depth - zoomC.y());
             return true;
         }
         depth = p.dot(cam.forward);
@@ -127,9 +129,21 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
             const double wr = std::max((*w)[1] - (*w)[0], 1e-3), wu = std::max((*w)[3] - (*w)[2], 1e-3);
             pr.scale = std::min(W / wr, (H - 60) / wu);
             pr.centre = Eigen::Vector2d(((*w)[0] + (*w)[1]) / 2, ((*w)[2] + (*w)[3]) / 2);
+        } else if (auto& z = pr.cam.zoom) {   // [RV-11] the window of that part of the image as fitted
+            auto r = [&](double px) { return pr.centre.x() + (px - W / 2.0) / pr.scale; };
+            auto u = [&](double py) { return pr.centre.y() - (py - H / 2.0) / pr.scale; };
+            const double r0 = r((*z)[0] * W), r1 = r((*z)[2] * W), u0 = u((*z)[3] * H), u1 = u((*z)[1] * H);
+            const double wr = std::max(r1 - r0, 1e-3), wu = std::max(u1 - u0, 1e-3);
+            pr.scale = std::min(W / wr, H / wu);
+            pr.centre = Eigen::Vector2d((r0 + r1) / 2, (u0 + u1) / 2);
         }
     } else {
         pr.focal = (H / 2.0) / std::tan(pr.cam.fovDeg * M_PI / 360.0);
+        pr.zoomC = Eigen::Vector2d(W / 2.0, H / 2.0);
+        if (auto& z = pr.cam.zoom) {
+            pr.zoomK = std::min(1.0 / std::max((*z)[2] - (*z)[0], 1e-3), 1.0 / std::max((*z)[3] - (*z)[1], 1e-3));
+            pr.zoomC = Eigen::Vector2d(((*z)[0] + (*z)[2]) / 2 * W, ((*z)[1] + (*z)[3]) / 2 * H);
+        }
     }
 
     // Shaded bodies and edges: OpenGL, offscreen, on the GUI thread.
@@ -146,6 +160,15 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         }
         proj.perspective(float(pr.cam.fovDeg), float(W) / float(H), float(std::max(1e-3 * size, 0.01)),
                          float(std::max(far, 0.0) + size));
+        if (pr.zoomK != 1.0) {   // [RV-11] the same magnification in normalised device coordinates
+            const float k = float(pr.zoomK), cx = float(2 * pr.zoomC.x() / W - 1), cy = float(1 - 2 * pr.zoomC.y() / H);
+            QMatrix4x4 z;
+            z(0, 0) = k;
+            z(0, 3) = -k * cx;
+            z(1, 1) = k;
+            z(1, 3) = -k * cy;
+            proj = z * proj;
+        }
     } else {
         view.lookAt(QVector3D(0, 0, 0), f, u);
         double dmin = 1e300, dmax = -1e300;
