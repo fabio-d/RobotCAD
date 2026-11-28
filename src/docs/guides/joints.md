@@ -31,7 +31,9 @@ Types and their variables (degrees for angles, mm for slides):
 - spherical: yaw, pitch, roll. universal: angle_x, angle_y. planar: x, y, angle.
 - free: x, y, z, yaw, pitch, roll: a robot not attached to the world (its base then has no design DOF).
 A one-variable joint is set by its name (`shaft`); others by joint.variable (`base.x`). Every variable needs a range
-({range: [lo, hi]} or {range: {x: [...], y: [...]}}); wheels and propellers take {unbounded: true}. `motor` is a flag.
+({range: [lo, hi]} or {range: {x: [...], y: [...]}}); wheels and propellers take {unbounded: true}. `motor` is a flag; `torque` (motor
+joints only) is the motor's limit, N m for angles or N for slides (a servo's stall torque from its datasheet), used by
+the Gazebo export. set_joint_motor(C, joint, {motor, torque}) changes both later.
 set_joint_range(C, joint, {range: [lo, hi]}) changes a range later, keeping the joint's poses and exposures.
 
 ## Encapsulated mechanisms

@@ -312,8 +312,9 @@ void registerMotionFunctions(Registry& r) {
                     {"type", "\"revolute\" | \"prismatic\" | \"cylindrical\" | \"spherical\" | \"universal\" | \"planar\" | \"free\"", "joint type", false},
                     {"a", "string", "frame anchor on the fixed side, e.g. \"body.shaft_frame\"; its Z axis is the joint axis", false},
                     {"b", "string", "frame anchor on the moving side, e.g. \"horn.hub_frame\"", false},
-                    {"options", "{ range?: [number, number] | { [variable]: [number, number] }, unbounded?: boolean | string[], motor?: boolean, doc: string }",
-                     "range in degrees (angles) or mm (slides); unbounded for wheels and propellers; motor flag; doc required", false}},
+                    {"options", "{ range?: [number, number] | { [variable]: [number, number] }, unbounded?: boolean | string[], motor?: boolean, torque?: number, doc: string }",
+                     "range in degrees (angles) or mm (slides); unbounded for wheels and propellers; motor flag; torque: the motor's limit in N m "
+                     "(angles) or N (slides), e.g. a servo's stall torque from its datasheet (motor joints only); doc required", false}},
            .returns = "{ ok: true, design_dof: number, joint_dof: number, mechanism: string }",
            .summary = "Declare a joint: deliberate motion between two links",
            .description = "A joint relates the links that carry anchors a and b [JNT-1]: b's frame is a's frame moved "
@@ -359,6 +360,11 @@ void registerMotionFunctions(Registry& r) {
                j.a = fa;
                j.b = fb;
                j.motor = boolField(opts, "motor");
+               if (auto t = numberField(opts, "torque")) {   // [JNT-11]
+                   if (!j.motor) throw badArgument(ctx, "a torque is a motor's: give motor: true too");
+                   if (!(*t > 0)) throw badArgument(ctx, "torque must be above 0 (N m for angles, N for slides)");
+                   j.torque = *t;
+               }
                j.doc = field(opts, "doc").value_or("");
                requireDoc(ctx, j.doc, "a joint (what moves, which way is positive, what 0 means)");
                readRanges(ctx, opts, j);
@@ -470,6 +476,60 @@ void registerMotionFunctions(Registry& r) {
                    else ranges[key] = QVariantList{std::round(r.lo * f * 1e6) / 1e6, std::round(r.hi * f * 1e6) / 1e6};
                }
                return reply(ctx, {{"ok", true}, {"ranges", ranges}});
+           }});
+
+    r.add({.name = "set_joint_motor",
+           .category = "motion",
+           .readOnly = false,
+           .args = {{"component", "string", "qualified name of the Component that declares the joint", false},
+                    {"joint", "string", "the joint's own name, e.g. \"shaft\"", false},
+                    {"options", "{ motor?: boolean, torque?: number | null }",
+                     "motor: whether a motor drives it; torque: the motor's limit in N m (angles) or N (slides), null = not known", false}},
+           .returns = "{ ok: true, motor: boolean, torque: number | null }",
+           .summary = "Mark a joint as driven by a motor, and give the motor's torque [JNT-5, JNT-11]",
+           .description = "Changes a joint's motor flag and the motor's torque limit without removing the joint, so its poses and "
+                          "exposures stay. The torque is per variable: N m for angles, N for slides, e.g. a servo's stall torque "
+                          "from its datasheet (MG90S: about 0.2 N m). The Gazebo export (export_mesh with format \"sdf\") limits "
+                          "the joint's effort and its position controller to it. A joint that is not a motor has no torque: "
+                          "motor: false clears it.",
+           .reply = "{ ok: true, motor, torque: N m or N, null when not known }.",
+           .errors = {"unknown joint", "a torque on a joint that is not a motor", "torque not above 0"},
+           .guides = {"joints"},
+           .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+                    "declare_anchor(\"Arm\", \"pivot_frame\", \"frame\", \"origin\", \"Pivot of the arm, Z is the axis\");\n"
+                    "expose_anchor(\"Arm\", \"pivot_frame\");\n"
+                    "add_instance(\"Main\", \"arm\", \"Arm\", {doc: \"The swinging arm\"});\n"
+                    "declare_anchor(\"Main\", \"hinge_frame\", \"frame\", \"origin\", \"Hinge on the base, Z is the axis\");\n"
+                    "add_joint(\"Main\", \"hinge\", \"revolute\", \"hinge_frame\", \"arm.pivot_frame\", {range: [-90, 90], doc: \"Arm swing\"});",
+           .example = "return set_joint_motor(\"Main\", \"hinge\", {motor: true, torque: 0.2});",
+           .impl = [](script::CallContext& ctx, const Args& a) {
+               std::string comp = argString(ctx, a, 0, "component");
+               std::string name = argString(ctx, a, 1, "joint");
+               QJSValue opts = argObject(ctx, a, 2, "options", false);
+               Component& c = ctx.editComponent(comp);
+               auto it = std::find_if(c.joints.begin(), c.joints.end(), [&](const Joint& j) { return j.name == name; });
+               if (it == c.joints.end()) {
+                   std::vector<std::string> names;
+                   for (auto& j : c.joints) names.push_back(j.name);
+                   auto sug = expr::suggestNames(name, names);
+                   throw reject("unknown_member", ctx.currentFunction + ": " + q(comp) + " has no joint " + q(name) +
+                                                      (sug.empty() ? std::string() : "; did you mean " + q(sug[0]) + "?"),
+                                "an exposed joint is changed where it is declared (its own Component)", "joints");
+               }
+               QJSValue m = opts.property("motor"), t = opts.property("torque");
+               if (m.isUndefined() && t.isUndefined()) throw badArgument(ctx, "give motor or torque");
+               if (!m.isUndefined()) {
+                   if (!m.isBool()) throw badArgument(ctx, "motor is true or false");
+                   it->motor = m.toBool();
+                   if (!it->motor) it->torque = 0;
+               }
+               if (t.isNull()) it->torque = 0;
+               else if (!t.isUndefined()) {
+                   if (!t.isNumber() || !(t.toNumber() > 0)) throw badArgument(ctx, "torque must be a number above 0 (N m for angles, N for slides), or null");
+                   if (!it->motor) throw badArgument(ctx, "joint " + q(name) + " is not a motor: give motor: true too");
+                   it->torque = t.toNumber();
+               }
+               return reply(ctx, {{"ok", true}, {"motor", it->motor}, {"torque", it->torque > 0 ? QVariant(it->torque) : QVariant()}});
            }});
 
     r.add({.name = "expose_joint",
@@ -664,7 +724,7 @@ void registerMotionFunctions(Registry& r) {
                           "[LNK-4]. Joints are listed with their links, range, current value and axis in this "
                           "Component's frame. Drivers are the motor joints (all joints when none is a motor) [GM-5].",
            .reply = "{ links: [{ name: \"L0\", fixed, members: instance paths (\"\" = own bodies), bodies: body paths }], "
-                    "joints: [{ name, path, exposed_as?, mirrored?: text when positive turns the other way (inside a mirrored instance), type, motor, links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
+                    "joints: [{ name, path, exposed_as?, mirrored?: text when positive turns the other way (inside a mirrored instance), type, motor, torque (N m or N, null when not known), links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
                     "path: the internal instance path, value, range?, unit }], axis: [x,y,z], origin: [x,y,z] mm, doc }], "
                     "loops: [] (open chains), drivers: variable names (as poses take them), mechanism_dof, design_dof, flags: [text], problems: [Problem], summary: one line }.",
            .errors = {"unknown Component", "unknown pose"},
@@ -723,6 +783,7 @@ void registerMotionFunctions(Registry& r) {
                                  {"path", QString::fromStdString(mj.path)},
                                  {"type", QString::fromStdString(mj.joint->decl.type)},
                                  {"motor", mj.joint->decl.motor},
+                                 {"torque", mj.joint->decl.torque > 0 ? QVariant(mj.joint->decl.torque) : QVariant()},
                                  {"links", QVariantList{mj.link[0] >= 0 ? QString::fromStdString(mech.links[size_t(mj.link[0])].name) : "?",
                                                         mj.link[1] >= 0 ? QString::fromStdString(mech.links[size_t(mj.link[1])].name) : "?"}},
                                  {"variables", vars},

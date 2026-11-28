@@ -348,6 +348,8 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
         std::string text;
         std::string name;
         bool motor = false;
+        double torque = 0;      // [JNT-11] N m or N; 0 = not known
+        bool rotation = true;
     };
     std::vector<SdfJoint> joints;
     std::vector<bool> reached(mech.links.size(), false);
@@ -451,15 +453,17 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
                     if (const std::string& doc = mj.joint->decl.doc; !doc.empty()) o << "      <!-- " << xmlEscape(doc) << " -->\n";
                     o << "      <parent>" << links[size_t(parent)].name << "</parent>\n      <child>" << links[size_t(child)].name << "</child>\n";
                     o << "      <axis>\n        <xyz expressed_in=\"__model__\">" << vec3(axis.normalized()) << "</xyz>\n";
-                    if (bounded || !p.s.rotation) {
+                    const double torque = mj.joint->decl.motor ? mj.joint->decl.torque : 0;   // [JNT-11]
+                    if (bounded || !p.s.rotation || torque > 0) {
                         o << "        <limit>\n";
                         if (bounded) o << "          <lower>" << fmt(lo) << "</lower>\n          <upper>" << fmt(hi) << "</upper>\n";
-                        else o << "          <lower>-1e16</lower>\n          <upper>1e16</upper>\n";
+                        else if (!p.s.rotation) o << "          <lower>-1e16</lower>\n          <upper>1e16</upper>\n";
+                        if (torque > 0) o << "          <effort>" << fmt(torque) << "</effort>\n";
                         o << "        </limit>\n";
                     }
                     o << "      </axis>\n    </joint>\n";
                     const bool motor = mj.joint->decl.motor && placed.size() == 1;
-                    joints.push_back({o.str(), name, motor});
+                    joints.push_back({o.str(), name, motor, torque, p.s.rotation});
                     ++jointCount;
                     parent = child;
                 }
@@ -609,14 +613,26 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
     }
     for (auto& j : joints) sdf << j.text;
     // Motor joints: a position controller each (target 0 = the exported pose), and the joint states published.
+    // [JNT-11] With the motor's torque: full torque at 0.05 rad (or 2 mm) off target, limited to it. Without: a guess
+    // for small servos (gain 2, at most 1 N m), and a warning.
     int motors = 0;
+    std::vector<std::string> noTorque;
     for (auto& j : joints)
         if (j.motor) {
             ++motors;
+            const double limit = j.torque > 0 ? j.torque : 1.0;
+            const double p = j.torque > 0 ? j.torque / (j.rotation ? 0.05 : 0.002) : 2.0;
+            if (j.torque <= 0) noTorque.push_back(j.name);
             sdf << "    <plugin filename=\"gz-sim-joint-position-controller-system\" name=\"gz::sim::systems::JointPositionController\">\n"
-                << "      <joint_name>" << j.name << "</joint_name>\n      <p_gain>2</p_gain>\n      <i_gain>0</i_gain>\n"
-                << "      <d_gain>0.02</d_gain>\n      <cmd_max>1</cmd_max>\n      <cmd_min>-1</cmd_min>\n    </plugin>\n";
+                << "      <joint_name>" << j.name << "</joint_name>\n      <p_gain>" << fmt(p) << "</p_gain>\n      <i_gain>0</i_gain>\n"
+                << "      <d_gain>" << fmt(p * 0.01) << "</d_gain>\n      <cmd_max>" << fmt(limit) << "</cmd_max>\n      <cmd_min>"
+                << fmt(-limit) << "</cmd_min>\n    </plugin>\n";
         }
+    if (!noTorque.empty()) {
+        std::string w = "motor joints without a torque (set_joint_motor) got a guessed controller (gain 2, at most 1 N m or 1 N):";
+        for (auto& n : noTorque) w += " " + n;
+        res.warnings.push_back(w);
+    }
     sdf << "    <plugin filename=\"gz-sim-joint-state-publisher-system\" name=\"gz::sim::systems::JointStatePublisher\"/>\n";
     sdf << "  </model>\n</sdf>\n";
 

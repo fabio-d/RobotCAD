@@ -1355,7 +1355,7 @@ void registerComponentFunctions(Registry& r) {
                     "layer), modifiers[] (name, op, operand, targets, doc; in order), instances[] (name, component, doc, "
                     "reference?, bind?, exposes: { dimensions, anchors, "
                     "layers }, members? with show_hidden), constraints[] (equations and mates), checks[] (name, "
-                    "expression, doc), exposures[] (kind, member, as, remap?), joints[] (name, type, a, b, motor?, "
+                    "expression, doc), exposures[] (kind, member, as, remap?), joints[] (name, type, a, b, motor?, torque?, "
                     "ranges in deg or mm, doc), poses[] (name, values, doc), blueprints[] (name, on, doc; list_blueprints "
                     "gives their placement) }.",
            .errors = {"unknown Component"},
@@ -1518,6 +1518,7 @@ void registerComponentFunctions(Registry& r) {
                    m["a"] = QString::fromStdString(j.a);
                    m["b"] = QString::fromStdString(j.b);
                    if (j.motor) m["motor"] = true;
+                   if (j.torque > 0) m["torque"] = j.torque;
                    QVariantMap ranges;
                    const auto* vars = jointVariables(j.type);
                    for (auto& [var, r] : j.ranges) {

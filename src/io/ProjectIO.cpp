@@ -265,6 +265,7 @@ std::string componentToXml(const Component& c) {
         x.attr("a", j.a, true);
         x.attr("b", j.b, true);
         if (j.motor) x.attr("motor", "true");
+        if (j.torque > 0) x.attr("torque", expr::formatNumber(j.torque));
         x.common(j);
         for (auto& [var, r] : j.ranges) {
             x.w.writeEmptyElement("range");
@@ -775,12 +776,18 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             c.checks.push_back(ch);
         } else if (el == "joint") {
             Joint j;
-            x.attrs({"name", "type", "a", "b"}, {"motor", "requires", "doc"});
+            x.attrs({"name", "type", "a", "b"}, {"motor", "torque", "requires", "doc"});
             x.readMemberCommon(j);
             j.type = x.get("type");
             j.a = x.get("a");
             j.b = x.get("b");
             j.motor = isTrue(x.get("motor"));
+            if (!x.get("torque").empty()) {
+                auto t = x.numbers(x.get("torque"));
+                if (t.size() != 1 || !(t[0] > 0)) x.problem("joint `" + j.name + "`: torque must be a number above 0");
+                else if (!j.motor) x.problem("joint `" + j.name + "`: a torque needs motor=\"true\"");
+                else j.torque = t[0];
+            }
             if (!jointVariables(j.type)) x.problem("joint `" + j.name + "` has unknown type `" + j.type + "`");
             while (x.nextChild()) {
                 if (x.r.name() == QLatin1String("range")) {

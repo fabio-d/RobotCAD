@@ -205,6 +205,7 @@ struct Joint : MemberBase {
     std::string type = "revolute";   // revolute | prismatic | cylindrical | spherical | universal | planar | free
     std::string a, b;                // frame anchors
     bool motor = false;              // [JNT-5] a flag only
+    double torque = 0;               // [JNT-11] a motor's limit: N m (angles) or N (slides), per variable; 0 = not known
     std::map<std::string, JointRange> ranges;   // by variable ("" for one-variable joints)
 };
 

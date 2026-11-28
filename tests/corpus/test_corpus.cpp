@@ -894,7 +894,17 @@ private slots:
                              "set_mass(\"pantilt::PanBracket\", 6); set_mass(\"pantilt::TiltCradle\", 5);");
         QVERIFY2(!r.isError, r.text.c_str());
         r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir}, {"format", "sdf"}, {"tolerance", 0.5}});
-        QVERIFY2(!r.isError && txt(r).contains("as the Gazebo model `pan_tilt_head`") && txt(r).contains("2 joints"), r.text.c_str());
+        QVERIFY2(!r.isError && txt(r).contains("as the Gazebo model `pan_tilt_head`") && txt(r).contains("2 joints") &&
+                     txt(r).contains("motor joints without a torque") && txt(r).contains("pan tilt"),
+                 r.text.c_str());
+        // [JNT-11] The servo's torque: saved with the joint, the joints' effort and their controllers' limit.
+        r = run(ses, "edit", "set_joint_motor(\"pantilt::Servo\", \"shaft\", {torque: 0.2});");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = run(ses, "edit", "set_joint_motor(\"pantilt::Servo\", \"shaft\", {torque: -1});");
+        QVERIFY2(r.isError && txt(r).contains("above 0"), r.text.c_str());
+        QVERIFY(QString::fromStdString(io::componentToXml(*ses.revisions().current().project->component("pantilt::Servo"))).contains("torque=\"0.2\""));
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir}, {"format", "sdf"}, {"tolerance", 0.5}});
+        QVERIFY2(!r.isError && !txt(r).contains("without a torque"), r.text.c_str());
         for (const char* f : {"model.config", "model.sdf", "_example/demo.world"}) QVERIFY2(QFileInfo::exists(dir + "/" + f), f);
         QVERIFY(!QDir(dir + "/meshes").entryList({"*.stl"}).isEmpty());
         QFile cf(dir + "/model.config"), wf(dir + "/_example/demo.world");
@@ -944,6 +954,13 @@ private slots:
             else if (n == u"upper" && !joint.isEmpty()) joints[joint].hi = x.readElementText().toDouble();
         }
         QVERIFY2(!x.hasError(), qPrintable(x.errorString()));
+        {
+            QFile again(dir + "/model.sdf");
+            QVERIFY(again.open(QIODevice::ReadOnly));
+            const QString text = again.readAll();
+            QVERIFY2(text.count("<effort>0.2</effort>") == 2 && text.count("<cmd_max>0.2</cmd_max>") == 2 && text.contains("<p_gain>4</p_gain>"),
+                     qPrintable(text.right(1200)));
+        }
         QVERIFY2(joints.count("pan") && joints.count("tilt"), qPrintable(QString::number(joints.size())));
         QCOMPARE(joints["pan"].type, QString("revolute"));
         QVERIFY(std::abs(joints["pan"].lo + M_PI / 2) < 1e-6 && std::abs(joints["pan"].hi - M_PI / 2) < 1e-6);
