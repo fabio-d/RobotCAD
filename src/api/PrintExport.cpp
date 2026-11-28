@@ -608,6 +608,26 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
         out.notes.push_back(home.error + " The toolpaths are shown on the beds only.");
         return out;
     }
+    // Where each labelled copy's plastic is on its bed (x, y), by bed.
+    struct Box {
+        double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+        bool any = false;
+    };
+    std::map<const slicer::Toolpaths*, std::vector<Box>> boxCache;
+    auto toolpathBoxes = [&](const slicer::Toolpaths& tp) -> const std::vector<Box>& {
+        auto [it, fresh] = boxCache.try_emplace(&tp);
+        if (fresh) {
+            it->second.resize(tp.objects.size());
+            for (auto& sg : tp.segments) {
+                if (sg.object < 0 || size_t(sg.object) >= tp.objects.size()) continue;
+                Box& b = it->second[size_t(sg.object)];
+                for (const float* pt : {sg.a, sg.b})
+                    for (int i = 0; i < 2; ++i) b.lo[i] = std::min(b.lo[i], double(pt[i])), b.hi[i] = std::max(b.hi[i], double(pt[i]));
+                b.any = true;
+            }
+        }
+        return it->second;
+    };
     for (auto& p : data.snapshot->parts) {
         if (!isPrinted(p)) continue;
         // The first group and bed, and the first copy there, that print this part.
@@ -624,9 +644,6 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
                 auto a = data.aliases.find(name);
                 return a != data.aliases.end() && a->second == p.id;
             };
-            int tpObject = -1;
-            for (size_t i = 0; i < tp.objects.size(); ++i)
-                if (named(tp.objects[i].name) && tp.objects[i].copy == 0) tpObject = int(i);
             const slicer::ProjectItem* item = nullptr;
             const slicer::ProjectObject* obj = nullptr;
             for (auto& it : g.project.items)
@@ -635,7 +652,29 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
                     obj = &g.project.objects[it.object];
                     break;
                 }
-            if (tpObject < 0 || !item || obj->vertices.empty()) continue;
+            if (!item || obj->vertices.empty()) continue;
+            // Its toolpaths: those of the copy printed where that item is. The G-code numbers copies in the order
+            // it prints them, not in the 3MF's order, so the first copy there may be another item [MASS-2].
+            int tpObject = -1;
+            {
+                double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+                for (auto& v : obj->vertices)
+                    for (int i = 0; i < 2; ++i) {
+                        // bed = obj * M (3MF row vectors), in its bed's own frame
+                        const auto& t = item->transform;
+                        const double b = t[size_t(i)] * v[0] + t[size_t(3 + i)] * v[1] + t[size_t(6 + i)] * v[2] + t[size_t(9 + i)] - item->bedOffset[size_t(i)];
+                        lo[i] = std::min(lo[i], b), hi[i] = std::max(hi[i], b);
+                    }
+                const double cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
+                const auto& boxes = toolpathBoxes(tp);
+                double best = 1e300;
+                for (size_t i = 0; i < tp.objects.size(); ++i) {
+                    if (!named(tp.objects[i].name) || !boxes[i].any) continue;
+                    const double d = std::hypot((boxes[i].lo[0] + boxes[i].hi[0]) / 2 - cx, (boxes[i].lo[1] + boxes[i].hi[1]) / 2 - cy);
+                    if (d < best) best = d, tpObject = int(i);
+                }
+            }
+            if (tpObject < 0) continue;
             auto m = printMeshOf(home, p);
             if (!m) break;
             // [BOM-10] Only what was sliced is shown as printed: the 3MF's object must still be the part as built now
