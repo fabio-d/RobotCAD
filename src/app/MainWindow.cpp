@@ -11,6 +11,7 @@
 #include "api/PrintExport.h"
 #include "app/Scene.h"
 #include "api/Export.h"
+#include "api/ExportSdf.h"
 #include "eval/Poses.h"
 #include "script/ViewerState.h"
 #include "eval/Validate.h"
@@ -353,6 +354,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     exportMenu_->addAction("Export as &STL...", QKeySequence("Ctrl+E"), this, [this] { exportMesh("stl"); });
     exportMenu_->addAction("Export as &OBJ...", this, [this] { exportMesh("obj"); });
     exportMenu_->addAction("Export as &HTML (WebGL)...", this, [this] { exportMesh("html"); });
+    exportMenu_->addAction("Export as &Gazebo model (SDF)...", this, [this] { exportSdf(); });
     exportMenu_->setEnabled(false);
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
@@ -1900,6 +1902,27 @@ void MainWindow::exportMesh(const QString& format) {
     if (!r.ok) QMessageBox::warning(this, "Export mesh", q(r.text));
     else if (!r.warnings.empty()) QMessageBox::warning(this, "Export mesh: written, with warnings", q(r.text));
     else statusBar()->showMessage(q(r.text).section('\n', 0, 0), 8000);
+}
+
+// [SDF-1] The Component in the current tab, at home (joint positions are 0 there), into a folder named after the model.
+void MainWindow::exportSdf() {
+    Tab* t = currentTab();
+    if (!t) return;
+    auto project = projectFor(*t);
+    QString start = project->root.empty() ? QDir::homePath() : q(project->root);
+    QString dir = QFileDialog::getExistingDirectory(this, "Export " + q(t->component) + " as a Gazebo model: choose or create its folder "
+                                                          "(the folder's name is the model's name)", start);
+    if (dir.isEmpty()) return;
+    api::SdfExportRequest req;
+    req.component = t->component;
+    req.directory = dir.toStdString();
+    req.bom = &session_->bomStore();
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    auto r = api::exportSdf(*project, req);
+    QApplication::restoreOverrideCursor();
+    if (!r.ok) QMessageBox::warning(this, "Export Gazebo model", q(r.text));
+    else if (!r.warnings.empty()) QMessageBox::warning(this, "Export Gazebo model: written, with warnings", q(r.text));
+    else QMessageBox::information(this, "Export Gazebo model", q(r.text));
 }
 
 void MainWindow::setMode(View3D::Mode m) {

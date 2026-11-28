@@ -79,11 +79,13 @@ MassResult massProperties(const Project& project, const std::string& component, 
         bool frameKnown = false;
         Eigen::Matrix3d R;
         Eigen::Vector3d t;
+        std::vector<size_t> bodies;
     };
     std::map<std::string, Declared> declared;   // by instance path
     std::map<std::string, bool> printedSeen;    // printed bodies counted (owner instance + body)
     std::map<std::string, std::string> unknownByKey;
-    for (auto& b : bodies) {
+    for (size_t bi = 0; bi < bodies.size(); ++bi) {
+        const MassBody& b = bodies[bi];
         if (b.skip) continue;
         if (b.route) {
             r.cables = true;
@@ -107,6 +109,7 @@ MassResult massProperties(const Project& project, const std::string& component, 
         if (dc) {
             Declared& d = declared[at];
             d.comp = dc;
+            d.bodies.push_back(bi);
             if (b.mesh) addVolume(*b.mesh, d.volume, d.moment);
             if (b.instance == at && b.owner == dc->qualifiedName) d.frameKnown = true, d.R = b.R, d.t = b.t;
             continue;
@@ -145,6 +148,7 @@ MassResult massProperties(const Project& project, const std::string& component, 
                 it.grams = pick->printed->grams;
                 it.centre = b.R * Eigen::Vector3d(pick->printed->centre[0], pick->printed->centre[1], pick->printed->centre[2]) + b.t;
                 it.source = "G-code of " + q(pick->printed->group) + (pick->printed->stale ? " (older than its 3MF)" : "");
+                it.bodies = {bi};
                 r.known.push_back(it);
             }
             continue;
@@ -161,6 +165,7 @@ MassResult massProperties(const Project& project, const std::string& component, 
         it.what = label;
         it.grams = d.comp->mass;
         it.source = "declared";
+        it.bodies = d.bodies;
         bool placed = false;
         if (!d.comp->massCentre.empty() && d.frameKnown) {
             try {

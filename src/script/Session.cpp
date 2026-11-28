@@ -3,6 +3,7 @@
 
 #include "api/BlueprintTool.h"
 #include "api/Export.h"
+#include "api/ExportSdf.h"
 #include "api/PrintExport.h"
 #include "slicer/Slicer.h"
 #include "eval/Poses.h"
@@ -447,7 +448,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         req.component = args.value("component").toString().toStdString();
         req.path = args.value("file").toString().toStdString();
         if (req.component.empty() || req.path.empty())
-            return {"export_mesh needs `component` and `file` (ending in .stl, .obj or .html).", {}, true};
+            return {"export_mesh needs `component` and `file` (ending in .stl, .obj or .html, or a folder with format \"sdf\").", {}, true};
         if (args.contains("tolerance")) req.tolerance = args.value("tolerance").toDouble();
         const Component* c = cur.project->component(req.component);
         if (!c) {
@@ -464,6 +465,21 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
             for (auto& p : problems)
                 if (p.severity == Severity::Error) return {p.text(), {}, true};
             req.poseLabel = "`" + pose + "`";
+        }
+        // [SDF-1] format "sdf": `file` is the Gazebo model's folder.
+        const QString format = args.value("format").toString().toLower();
+        if (!format.isEmpty() && format != "sdf" && format != "stl" && format != "obj" && format != "html")
+            return {"export_mesh: `format` is \"sdf\" (a Gazebo model folder), or left out (the file's extension decides).", {}, true};
+        if (format == "sdf") {
+            api::SdfExportRequest sr;
+            sr.component = req.component;
+            sr.directory = req.path;
+            sr.tolerance = req.tolerance;
+            sr.pose = req.pose;
+            sr.poseLabel = req.poseLabel;
+            sr.bom = &bomStore_;
+            auto r = api::exportSdf(*cur.project, sr);
+            return {r.text, {}, !r.ok};
         }
         auto r = api::exportMesh(*cur.project, req);
         return {r.text, {}, !r.ok};
@@ -520,7 +536,8 @@ std::vector<Session::ToolInfo> Session::tools() {
          false},
         {"export_mesh", desc("export_mesh"),
          schema({{"component", "string", "qualified name of the Component", true},
-                 {"file", "string", "path ending in .stl, .obj or .html (a standalone WebGL page with joint sliders, poses and cables); relative paths are in the project directory", true},
+                 {"file", "string", "path ending in .stl, .obj or .html (a standalone WebGL page with joint sliders, poses and cables), or with format \"sdf\" the Gazebo model's folder (its name is the model's name); relative paths are in the project directory", true},
+                 {"format", "string", "optional: \"sdf\" writes a Gazebo model (model.config, model.sdf, meshes/, _example/demo.world) into the folder `file`; default: the file's extension decides", false},
                  {"pose", "string", "optional: a pose name; default home", false},
                  {"tolerance", "number", "optional: tessellation tolerance in mm for every part; default: each part's own mesh tolerance (set_mesh_tolerance; 0.05 mm unless set)", false}}),
          false},

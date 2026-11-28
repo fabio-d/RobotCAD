@@ -140,6 +140,7 @@ private:
     void applyDockMode();                                     // [UI-T2] docks per mode (design / special tab)
     void lookAtBlueprint(const std::string& name);
     void exportMesh(const QString& format);   // "stl" | "obj" | "html"
+    void exportSdf();                         // [SDF-1] a Gazebo model folder
     void setMode(View3D::Mode m);
     void enterInstance(const QString& id);
     void goBack();

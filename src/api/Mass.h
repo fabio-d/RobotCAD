@@ -33,6 +33,7 @@ struct MassItem {
     double grams = 0;
     Eigen::Vector3d centre = Eigen::Vector3d::Zero();
     std::string source;      // "G-code of `OneTestLeg`", "declared", "declared, centre at anchor `x`"
+    std::vector<size_t> bodies;   // [SDF-4] indices into the bodies given to massProperties: what the mass is of
 };
 struct MassResult {
     double grams = 0;                           // of the known items

@@ -4,12 +4,16 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include "api/Motion.h"
 #include "eval/ComponentSystem.h"
+#include "eval/Poses.h"
 #include "geom/Build.h"
 #include "io/ProjectIO.h"
 #include "script/Session.h"
 
 #include <QElapsedTimer>
+#include <QProcess>
+#include <QXmlStreamReader>
 #include <QFile>
 #include <QTemporaryDir>
 #include <cstring>
@@ -870,6 +874,124 @@ private slots:
                  r.text.c_str());
     }
 
+
+    // [SDF-*] Gazebo export: refused while a mass is unknown; then model.config, model.sdf, meshes/ and _example/demo.world,
+    // the joints moving the parts as the solver does (exposed names, signs and ranges), and `gz sdf -k` when Gazebo is here.
+    void sdfExport() {
+        script::Session ses(Project::newProject(""), {});
+        auto r = runFile(ses, "edit", "pan_tilt.edit.js");
+        QVERIFY2(!r.isError, r.text.c_str());
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath("pan_tilt_head");
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir}, {"format", "sdf"}});
+        QVERIFY2(r.isError && txt(r).contains("mass is not known") && txt(r).contains("set_mass"), r.text.c_str());
+        QVERIFY(!QFileInfo::exists(dir + "/model.sdf"));
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", tmp.filePath("bad name")}, {"format", "sdf"}});
+        QVERIFY2(r.isError && txt(r).contains("no spaces"), r.text.c_str());
+        r = run(ses, "edit", "for (const c of [\"ServoCase\", \"ServoHorn\", \"Base\", \"PanBracket\", \"TiltCradle\"])\n"
+                             "  set_supply_method(\"pantilt::\" + c, \"manufactured\", \"cnc\");\n"
+                             "set_mass(\"pantilt::ServoCase\", 9); set_mass(\"pantilt::ServoHorn\", 1); set_mass(\"pantilt::Base\", 20);\n"
+                             "set_mass(\"pantilt::PanBracket\", 6); set_mass(\"pantilt::TiltCradle\", 5);");
+        QVERIFY2(!r.isError, r.text.c_str());
+        r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", dir}, {"format", "sdf"}, {"tolerance", 0.5}});
+        QVERIFY2(!r.isError && txt(r).contains("as the Gazebo model `pan_tilt_head`") && txt(r).contains("2 joints"), r.text.c_str());
+        for (const char* f : {"model.config", "model.sdf", "_example/demo.world"}) QVERIFY2(QFileInfo::exists(dir + "/" + f), f);
+        QVERIFY(!QDir(dir + "/meshes").entryList({"*.stl"}).isEmpty());
+        QFile cf(dir + "/model.config"), wf(dir + "/_example/demo.world");
+        QVERIFY(cf.open(QIODevice::ReadOnly) && wf.open(QIODevice::ReadOnly));
+        QVERIFY(QString(cf.readAll()).contains("<name>pan_tilt_head</name>"));
+        QVERIFY(QString(wf.readAll()).contains("<uri>model://pan_tilt_head</uri>"));
+
+        // Read the links' poses and the joints back.
+        QFile sf(dir + "/model.sdf");
+        QVERIFY(sf.open(QIODevice::ReadOnly));
+        struct J {
+            QString type, parent, child;
+            Eigen::Vector3d axis;
+            double lo = 0, hi = 0;
+        };
+        std::map<QString, Eigen::Vector3d> linkAt;
+        std::map<QString, J> joints;
+        double kg = 0;
+        QXmlStreamReader x(&sf);
+        QString link, joint;
+        auto nums = [](const QString& s) {
+            std::vector<double> v;
+            for (auto& p : s.split(' ', Qt::SkipEmptyParts)) v.push_back(p.toDouble());
+            return v;
+        };
+        while (!x.atEnd()) {
+            if (!x.readNextStartElement()) {
+                if (x.isEndElement() && x.name() == u"link") link.clear();
+                if (x.isEndElement() && x.name() == u"joint") joint.clear();
+                continue;
+            }
+            const auto n = x.name();
+            if (n == u"link") link = x.attributes().value("name").toString();
+            else if (n == u"joint") {
+                joint = x.attributes().value("name").toString();
+                joints[joint].type = x.attributes().value("type").toString();
+            } else if (n == u"pose" && !link.isEmpty() && !linkAt.count(link)) {
+                auto v = nums(x.readElementText());
+                linkAt[link] = Eigen::Vector3d(v[0], v[1], v[2]);
+            } else if (n == u"mass" && !link.isEmpty()) kg += x.readElementText().toDouble();
+            else if (n == u"parent" && !joint.isEmpty()) joints[joint].parent = x.readElementText();
+            else if (n == u"child" && !joint.isEmpty()) joints[joint].child = x.readElementText();
+            else if (n == u"xyz" && !joint.isEmpty()) {
+                auto v = nums(x.readElementText());
+                joints[joint].axis = Eigen::Vector3d(v[0], v[1], v[2]);
+            } else if (n == u"lower" && !joint.isEmpty()) joints[joint].lo = x.readElementText().toDouble();
+            else if (n == u"upper" && !joint.isEmpty()) joints[joint].hi = x.readElementText().toDouble();
+        }
+        QVERIFY2(!x.hasError(), qPrintable(x.errorString()));
+        QVERIFY2(joints.count("pan") && joints.count("tilt"), qPrintable(QString::number(joints.size())));
+        QCOMPARE(joints["pan"].type, QString("revolute"));
+        QVERIFY(std::abs(joints["pan"].lo + M_PI / 2) < 1e-6 && std::abs(joints["pan"].hi - M_PI / 2) < 1e-6);
+        QVERIFY2(std::abs(joints["tilt"].lo + 80 * M_PI / 180) < 1e-6 && std::abs(joints["tilt"].hi - 60 * M_PI / 180) < 1e-6,
+                 qPrintable(QString::number(joints["tilt"].lo)));
+        // 9 + 1 per servo (two), base 20, bracket 6, cradle 5: 51 g.
+        QVERIFY2(std::abs(kg - 0.051) < 1e-6, qPrintable(QString::number(kg, 'g', 9)));
+
+        // Turning `pan` then `tilt` by +0.3 rad about the exported axes moves the cradle as the solver does.
+        const Project& project = *ses.revisions().current().project;
+        const Component& head = *project.component("pantilt::PanTiltHead");
+        std::vector<Problem> problems;
+        auto home = eval::poseValues(project, head, "home", problems);
+        auto cradleCentre = [&](const std::map<std::string, double>& at) {
+            auto cs = api::systemAtTarget(project, "pantilt::PanTiltHead", at);
+            Eigen::Vector3d c = Eigen::Vector3d::Zero();
+            int n = 0;
+            for (auto& b : geom::build(project, *cs).bodies)
+                if (b.instance == "cradle" && !b.construction)
+                    for (size_t k = 0; k < b.mesh.positions.size(); k += 3, ++n)
+                        c += Eigen::Vector3d(b.mesh.positions[k], b.mesh.positions[k + 1], b.mesh.positions[k + 2]) * 1e-3;
+            return Eigen::Vector3d(c / std::max(n, 1));
+        };
+        const double th = 0.3;
+        auto turned = home;
+        turned["pan_servo.shaft"] += th;    // pan = shaft - 90deg
+        turned["tilt_servo.shaft"] -= th;   // tilt = -(shaft - 90deg)
+        auto rotate = [](const Eigen::Vector3d& p, const Eigen::Vector3d& o, const Eigen::Vector3d& a, double t) {
+            return Eigen::Vector3d(Eigen::AngleAxisd(t, a.normalized()) * (p - o) + o);
+        };
+        // tilt first (outer joint, in the home frame), then pan carries everything (axes in the model frame at home).
+        const J &pan = joints["pan"], &tilt = joints["tilt"];
+        Eigen::Vector3d p = cradleCentre(home);
+        p = rotate(p, linkAt[tilt.child], tilt.axis, th);
+        p = rotate(p, linkAt[pan.child], pan.axis, th);
+        const Eigen::Vector3d solver = cradleCentre(turned);
+        QVERIFY2((p - solver).norm() < 1e-5, qPrintable(QString("sdf %1 %2 %3, solver %4 %5 %6").arg(p.x()).arg(p.y()).arg(p.z())
+                                                             .arg(solver.x()).arg(solver.y()).arg(solver.z())));
+
+        // Gazebo's own check, when Gazebo is installed (~/gazebo/bin/gz).
+        const QString gz = QDir::homePath() + "/gazebo/bin/gz";
+        if (!QFileInfo(gz).isExecutable()) QSKIP("Gazebo (~/gazebo/bin/gz) is not installed: gz sdf -k not run");
+        QProcess pr;
+        pr.start(gz, {"sdf", "-k", dir + "/model.sdf"});
+        QVERIFY(pr.waitForFinished(60000));
+        const QString out = pr.readAllStandardOutput() + pr.readAllStandardError();
+        QVERIFY2(pr.exitCode() == 0 && out.contains("Valid"), qPrintable(out));
+    }
 
     // [BP-*] Blueprints: members added by the add_blueprint tool, listed with their placement, drawn
     // behind the Component in the orthographic view looking straight at them, saved with the project.

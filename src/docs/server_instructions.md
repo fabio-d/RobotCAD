@@ -97,7 +97,7 @@ bevel, layers (with merges and
 keep-outs), modifiers (cuts), materials, anchors, face labels and query anchors
 (get_guide("labels")), checks, instances, exposure, mates, joints and poses in open
 chains, get_mechanism, solve_pose, check_motion (get_guide("joints")), 3D views
-(render_view) and measurements, mesh export (the export_mesh tool: STL, OBJ, or an HTML page with joint sliders), and
+(render_view) and measurements, mesh export (the export_mesh tool: STL, OBJ, an HTML page with joint sliders, or a Gazebo model with format "sdf"), and
 mirrored instances (the other-hand part; their frames are left-handed: read
 get_guide("mirroring") first), and blueprints (reference images to trace, added with the
 add_blueprint tool: get_guide("blueprints")), and how each Component is obtained:
