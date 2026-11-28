@@ -190,6 +190,24 @@ private slots:
     }
 
     // [BOM-1] The supply properties round-trip; an invalid value is a load problem; a missing one is not.
+    // A subnormal the solver left for a zero (1.6e-319) is written as it is and must read back.
+    void subnormalNumbersReadBack() {
+        ResolvedValues r;
+        r.values["s.side_3.start.y"] = 1.61895e-319;
+        r.values["s.side_4.end.y"] = -0.75;
+        const std::string xml = io::resolvedToXml("Main", r);
+        std::vector<Problem> problems;
+        auto back = io::resolvedFromXml(xml, "Main.resolved.xml", problems);
+        QVERIFY2(back && problems.empty(), problems.empty() ? xml.c_str() : problems.front().message.c_str());
+        QCOMPARE(back->values.at("s.side_3.start.y"), 1.61895e-319);
+        QCOMPARE(back->values.at("s.side_4.end.y"), -0.75);
+        problems.clear();
+        io::resolvedFromXml("<?xml version=\"1.0\"?>\n<resolved component=\"Main\" format=\"1\">"
+                            "<value of=\"a\" v=\"1e400\"/><value of=\"b\" v=\"2x\"/></resolved>\n",
+                            "Main.resolved.xml", problems);
+        QCOMPARE(int(problems.size()), 2);
+    }
+
     void supplyPropertiesInXml() {
         Component c;
         c.qualifiedName = "p::Part";

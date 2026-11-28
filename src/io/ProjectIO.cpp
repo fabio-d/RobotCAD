@@ -16,6 +16,7 @@
 #include <QXmlStreamWriter>
 
 #include <algorithm>
+#include <charconv>
 #include <set>
 #include <sstream>
 
@@ -531,13 +532,14 @@ struct Reader {
     std::vector<double> numbers(const std::string& t) {
         std::vector<double> v;
         for (auto& w : splitWords(t)) {
-            try {
-                size_t used = 0;
-                v.push_back(std::stod(w, &used));
-                if (used != w.size()) throw std::invalid_argument(w);
-            } catch (...) {
-                problem("`" + w + "` is not a number in <" + element() + ">");
-            }
+            // from_chars, not stod: stod refuses subnormals (ERANGE), which the solver can leave in resolved
+            // values (1.6e-319 for a zero) and formatNumber writes as they are.
+            const char* b = w.data() + (!w.empty() && w[0] == '+' ? 1 : 0);
+            const char* e = w.data() + w.size();
+            double d = 0;
+            auto res = std::from_chars(b, e, d, std::chars_format::general);
+            if (res.ec != std::errc() || res.ptr != e || b == e) problem("`" + w + "` is not a number in <" + element() + ">");
+            else v.push_back(d);
         }
         return v;
     }
