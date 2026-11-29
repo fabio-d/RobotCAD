@@ -997,6 +997,41 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("reserved"), qPrintable(txt(r)));
     }
 
+    // [SLC-16] An object named like a part that is not one of the design's (the pins of the file saved from
+    // PrusaSlicer, in a design without them) is kept, and said.
+    void printExportWarnsOfDeletedParts() {
+        QTemporaryDir dir;
+        Session ses(Project::newProject(dir.path().toStdString()), {});
+        auto r = ses.call("edit", s(
+            "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
+            "create_component(\"p::Block\", \"A block. Origin at its base centre.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
+            "declare_layer(\"p::Block\", \"body\", \"material\", \"materials::PLA\", \"The block\");\n"
+            "create_sketch(\"p::Block\", \"base\", \"origin.xy\");\n"
+            "add_sketch_entity(\"p::Block\", \"base\", rectangle(\"outline\", {width: 20, height: 10, centre: [0, 0]}));\n"
+            "add_feature(\"p::Block\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 40, layer: \"body\"}), {doc: \"The block\"});\n"
+            "set_supply_method(\"Main\", \"none\");\n"
+            "set_will_generate_bom(\"Main\", true);\n"
+            "for (let i = 0; i < 3; ++i) add_instance(\"Main\", \"b\" + i, \"p::Block\", {doc: \"A block\"});"));
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("update_bom", {{"root", "Main"}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+            QJsonObject{{"op", "add_group"}, {"name", "Plate 1"}},
+            QJsonObject{{"op", "move"}, {"part", "p::Block.body"}, {"to", "Plate 1"}, {"count", 3}}}}});
+        QVERIFY2(!r.isError, qPrintable(txt(r)));
+        QDir().mkpath(dir.filePath("print_plan/Main"));
+        const QString file = dir.filePath("print_plan/Main/Plate 1.3mf");
+        QVERIFY(QFile::copy(QString(ROBOTCAD_SOURCE_DIR) + "/tests/sandbox/data/plate_saved_by_prusaslicer.3mf", file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        r = ses.call("export_print_plan", {{"root", "Main"}});
+        QVERIFY2(!r.isError && txt(r).contains("`p::Pin.body` in the file is named like a part but is not one of the design's") &&
+                     !txt(r).contains("`p::Block.body` in the file"),
+                 qPrintable(txt(r)));
+        std::string cfg;
+        QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE_model.config", cfg));
+        QVERIFY(QString::fromStdString(cfg).contains("p::Pin.body"));   // kept
+    }
+
     // [PLAN-12] As printed: PrusaSlicer's toolpaths (sliced for real) mapped back into the part's own frame: every
     // point of the block's toolpaths lies in its own box, whatever face it was printed on and wherever its copies
     // are. And the print face for agents. Skipped where PrusaSlicer is not installed.

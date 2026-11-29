@@ -331,6 +331,7 @@ ProjectResult PrusaSlicer::updateProject(const ProjectRequest& r, bool dryRun) c
     // Which objects are ours (named by a part id), per part.
     std::map<std::string, std::vector<std::string>> byPart;   // part id -> object ids, in file order
     std::map<std::string, std::pair<std::string, std::string>> renameObjects;   // object id -> old name, new name
+    std::set<std::string> staleParts;   // objects named like a part that is not in the product
     for (auto& [id, o] : objects) {
         auto c = config.find(id);
         std::string name = c != config.end() ? c->second.name : "";
@@ -339,8 +340,18 @@ ProjectResult PrusaSlicer::updateProject(const ProjectRequest& r, bool dryRun) c
         else if (auto al = r.aliases.find(name); !name.empty() && al != r.aliases.end() && ourIds.count(al->second)) {
             byPart[al->second].push_back(id);   // [PLAN-9] a renamed part: its object is renamed in place
             renameObjects[id] = {name, al->second};
+        } else if (static const QRegularExpression partId(R"(^[A-Za-z_]\w*(::[A-Za-z_]\w*)*\.[A-Za-z_]\w*$)");
+                   partId.match(QString::fromStdString(name)).hasMatch() &&
+                   !QString::fromStdString(name).contains(QRegularExpression(R"(\.(stl|obj|3mf|amf|step|stp|svg)$)",
+                                                                             QRegularExpression::CaseInsensitiveOption))) {
+            // [SLC-16] Named like a part, but none of the product's (a part since deleted, one of another design,
+            // or the user's own): kept, as everything not ours, but said, since it is printed with the rest.
+            staleParts.insert(name);
         }
     }
+    for (auto& name : staleParts)
+        warnings.push_back(q(name) + " in the file is named like a part but is not one of the design's: kept as it is "
+                           "(it is printed with the rest; delete it in PrusaSlicer if it is not wanted)");
     std::set<std::string> removeObjects;
     std::map<std::string, int> removeItemsOf;   // object id -> how many of its items to drop (from the end)
     struct NewMesh {

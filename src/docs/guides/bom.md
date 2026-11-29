@@ -139,6 +139,8 @@ just `group`), `print_plan/<Product>/<group>.3mf`.
   own project form (its format version and object file, with each part's name and copies) [SLC-15], so PrusaSlicer
   keeps the names when it saves it. Files written before that lose the name of a single object (PrusaSlicer names
   it after the file): its part is then added again beside the bed; `reset: true` writes the file anew.
+  Objects that are not the group's parts are the user's and kept; one named like a part that is not one of the
+  design's (a deleted part, say) gets a warning, since it is printed with the rest [SLC-16].
 - `check: true` writes nothing and says per group whether its file is out of date.
 - Writing files is not an edit: no revision, nothing to save.
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the
