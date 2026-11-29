@@ -135,7 +135,10 @@ just `group`), `print_plan/<Product>/<group>.3mf`.
 - **Exporting again** (the user may have arranged, rotated, changed settings and saved in PrusaSlicer): the file is
   updated in place [PLAN-7]. Parts are matched by name; a changed part gets its new shape where it lay (its painted
   supports or seams are lost); added copies and new parts go beside the bed; parts that left the group are removed;
-  the rest of the file is kept; unchanged parts leave the file untouched.
+  the rest of the file is kept; unchanged parts leave the file untouched. A file written anew is in PrusaSlicer's
+  own project form (its format version and object file, with each part's name and copies) [SLC-15], so PrusaSlicer
+  keeps the names when it saves it. Files written before that lose the name of a single object (PrusaSlicer names
+  it after the file): its part is then added again beside the bed; `reset: true` writes the file anew.
 - `check: true` writes nothing and says per group whether its file is out of date.
 - Writing files is not an edit: no revision, nothing to save.
 - Tell the user: in PrusaSlicer, open the file and choose **Open as project**. "Open as models only" drops the

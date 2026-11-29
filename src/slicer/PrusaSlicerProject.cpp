@@ -62,6 +62,88 @@ bool replaceZipEntries(const std::string& zipPath, const std::map<std::string, s
     return true;
 }
 
+// [SLC-15] A 3MF written by lib3mf made a PrusaSlicer project: slic3rpe:Version3mf in the model and
+// Metadata/Slic3r_PE_model.config with each object's name, copies and one printed volume.
+bool markAsPrusaSlicerProject(const std::string& file, std::string& error) {
+    std::string model;
+    if (!io::readZipEntry(file, "3D/3dmodel.model", model)) {
+        error = "it was written, but cannot be read again";
+        return false;
+    }
+    struct Obj {
+        std::string id, name;
+        int triangles = 0, items = 0;
+    };
+    std::vector<Obj> objs;
+    std::map<std::string, size_t> index;
+    {
+        QXmlStreamReader x(QByteArray::fromStdString(model));
+        Obj* cur = nullptr;
+        while (!x.atEnd()) {
+            x.readNext();
+            if (x.isStartElement()) {
+                const auto a = x.attributes();
+                if (x.name() == u"object") {
+                    index[a.value("id").toString().toStdString()] = objs.size();
+                    objs.push_back({a.value("id").toString().toStdString(), a.value("name").toString().toStdString()});
+                    cur = &objs.back();
+                } else if (x.name() == u"triangle" && cur) {
+                    ++cur->triangles;
+                } else if (x.name() == u"item") {
+                    if (auto it = index.find(a.value("objectid").toString().toStdString()); it != index.end()) ++objs[it->second].items;
+                }
+            } else if (x.isEndElement() && x.name() == u"object") {
+                cur = nullptr;
+            }
+        }
+        if (x.hasError()) {
+            error = "it was written, but its 3D/3dmodel.model is not valid XML (" + x.errorString().toStdString() + ")";
+            return false;
+        }
+    }
+    // The version: after the model's start tag, with its namespace.
+    QString m = QString::fromStdString(model);
+    const qsizetype start = m.indexOf("<model");
+    const qsizetype end = start < 0 ? -1 : m.indexOf('>', start);
+    if (end < 0) {
+        error = "it was written, but has no <model> element";
+        return false;
+    }
+    m.insert(end + 1, "\n <metadata name=\"slic3rpe:Version3mf\">1</metadata>");
+    if (!m.mid(start, end - start).contains("xmlns:slic3rpe"))
+        m.insert(start + 6, " xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\"");
+
+    QByteArray config;
+    QXmlStreamWriter w(&config);
+    w.setAutoFormatting(true);
+    w.writeStartDocument();
+    w.writeStartElement("config");
+    auto meta = [&](const char* type, const char* key, const QString& value) {
+        w.writeEmptyElement("metadata");
+        w.writeAttribute("type", type);
+        w.writeAttribute("key", key);
+        w.writeAttribute("value", value);
+    };
+    for (auto& o : objs) {
+        if (o.items == 0) continue;
+        w.writeStartElement("object");
+        w.writeAttribute("id", QString::fromStdString(o.id));
+        w.writeAttribute("instances_count", QString::number(o.items));
+        meta("object", "name", QString::fromStdString(o.name));
+        w.writeStartElement("volume");
+        w.writeAttribute("firstid", "0");
+        w.writeAttribute("lastid", QString::number(o.triangles - 1));
+        meta("volume", "name", QString::fromStdString(o.name));
+        meta("volume", "volume_type", "ModelPart");
+        meta("volume", "matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
+        w.writeEndElement();
+        w.writeEndElement();
+    }
+    w.writeEndElement();
+    w.writeEndDocument();
+    return replaceZipEntries(file, {{"3D/3dmodel.model", m.toStdString()}, {"Metadata/Slic3r_PE_model.config", config.toStdString()}}, error);
+}
+
 // [SLC-14] PrusaSlicer 2.9's beds: the first at the origin, the others in a grid beside it, each a bed and a fifth
 // apart (its MultipleBeds layout: bed n at grid cell (x, y), filled by growing squares). An item is on the bed
 // whose area holds the middle of its footprint (the nearest bed when it lies in a gap).
@@ -728,7 +810,11 @@ ProjectResult PrusaSlicer::newProject(const ProjectRequest& r) const {
         res.error = std::string("cannot write it: ") + e.what();
         return res;
     }
-    std::string line = "written anew (" + std::to_string(objects.size()) +
+    // [SLC-15] PrusaSlicer's own form: its format version (without it PrusaSlicer takes the file for another
+    // program's: one object gets the file's name, an object's copies become separate objects) and its object file
+    // with each object's name and copies, so the names that updateProject matches by survive a save in PrusaSlicer.
+    if (!markAsPrusaSlicerProject(r.file, res.error)) return res;
+    std::string line = "written anew ("+ std::to_string(objects.size()) +
                        (objects.size() == 1 ? " part, " : " parts, ") + std::to_string(copies) +
                        (copies == 1 ? " copy" : " copies") + templateNote + ")";
     if (maxY > bedD - margin) line += "; more than one bed's depth: use the slicer's Arrange (A), or split the group";

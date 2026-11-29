@@ -790,6 +790,17 @@ private slots:
         std::string config;
         QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE.config", config));
         QVERIFY(QString::fromStdString(config).contains("fill_density = 37%"));
+        {   // [SLC-15] In PrusaSlicer's own form: its format version, and each object's name and copies.
+            std::string model, objects;
+            QVERIFY(bom::readZipEntry(file.toStdString(), "3D/3dmodel.model", model));
+            QVERIFY(QString::fromStdString(model).contains("<metadata name=\"slic3rpe:Version3mf\">1</metadata>"));
+            QVERIFY(QString::fromStdString(model).contains("xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\""));
+            QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE_model.config", objects));
+            const QString o = QString::fromStdString(objects);
+            QVERIFY2(o.contains("instances_count=\"3\"") && o.contains("key=\"name\" value=\"p::Block.body\"") &&
+                         o.contains("value=\"ModelPart\"") && o.contains("lastid=\"11\""),
+                     qPrintable(o));
+        }
         // The print face: standing on its top face (upside down), 40 high.
         r = ses.call("edit", s("set_print_face(\"p::Block\", \"body\", \"top\");"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
@@ -806,6 +817,42 @@ private slots:
         config.clear();
         QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE.config", config));   // the settings stay
         QVERIFY(QString::fromStdString(config).contains("fill_density = 37%"));
+        // [SLC-15] Saved again by PrusaSlicer, the part keeps its name: one object, its copies its instances, and
+        // with a single copy (PrusaSlicer names the one object of another program's 3MF after the file). The file
+        // saved so is up to date: the part is not added a second time.
+        if (const slicer::Command cmd = slicer::command("prusa-slicer"); !cmd.empty()) {
+            auto resave = [&](const QString& out) {
+                QProcess pr;
+                QStringList args;
+                for (auto& a : cmd.args) args << QString::fromStdString(a);
+                args << "--export-3mf" << "-o" << out << file;
+                pr.start(QString::fromStdString(cmd.program), args);
+                QVERIFY(pr.waitForFinished(60000) && pr.exitCode() == 0);
+            };
+            auto objectsOf = [](const QString& f) {
+                std::string c;
+                bom::readZipEntry(f.toStdString(), "Metadata/Slic3r_PE_model.config", c);
+                return QString::fromStdString(c);
+            };
+            const QString again = dir.filePath("again.3mf");
+            resave(again);
+            QString o = objectsOf(again);
+            QVERIFY2(o.count("<object ") == 1 && o.contains("instances_count=\"3\"") &&
+                         o.contains("type=\"object\" key=\"name\" value=\"p::Block.body\""),
+                     qPrintable(o));
+            r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{
+                QJsonObject{{"op", "assign"}, {"part", "p::Block.body"}, {"group", "Plate 1"}, {"count", 1}}}}});
+            QVERIFY2(!r.isError, qPrintable(txt(r)));
+            r = ses.call("export_print_plan", {{"root", "Main"}, {"reset", true}});
+            QVERIFY2(!r.isError && txt(r).contains("written anew"), qPrintable(txt(r)));
+            QFile::remove(again);
+            resave(again);
+            o = objectsOf(again);
+            QVERIFY2(o.count("<object ") == 1 && o.contains("type=\"object\" key=\"name\" value=\"p::Block.body\""), qPrintable(o));
+            QVERIFY(QFile::remove(file) && QFile::rename(again, file));
+            r = ses.call("export_print_plan", {{"root", "Main"}, {"group", "Plate 1"}});
+            QVERIFY2(!r.isError && txt(r).contains("already up to date") && !txt(r).contains("new parts"), qPrintable(txt(r)));
+        }
         // A design change makes the BOM stale: refused until update_bom.
         r = ses.call("edit", s("add_feature(\"p::Block\", extrude(\"slab\", {sketch: \"base\", profile: [\"outline\"], distance: 30, layer: \"body\"}), {replace: true});"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
@@ -940,7 +987,7 @@ private slots:
         // reset: written anew from the default template; the old file goes to the trash.
         r = ses.call("export_print_plan", {{"root", "Main"}, {"reset", true}});
         QVERIFY2(!r.isError && txt(r).contains("trash") && txt(r).contains("PLA test"), qPrintable(txt(r)));
-        QVERIFY(entry(renamed, "Metadata/Slic3r_PE_model.config").empty());
+        QVERIFY(QString::fromStdString(entry(renamed, "Metadata/Slic3r_PE_model.config")).contains("p::Brick.body"));   // ours, not PrusaSlicer's
         // Deleting the group sends its files to the trash.
         r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "delete_group"}, {"group", "Blocks"}}}}});
         QVERIFY2(!r.isError && txt(r).contains("trash"), qPrintable(txt(r)));
