@@ -13,6 +13,7 @@
 
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QXmlStreamReader>
 #include <QFile>
 #include <QTemporaryDir>
@@ -1000,9 +1001,11 @@ private slots:
         QVERIFY2((p - solver).norm() < 1e-5, qPrintable(QString("sdf %1 %2 %3, solver %4 %5 %6").arg(p.x()).arg(p.y()).arg(p.z())
                                                              .arg(solver.x()).arg(solver.y()).arg(solver.z())));
 
-        // Gazebo's own check, when Gazebo is installed (~/gazebo/bin/gz).
-        const QString gz = QDir::homePath() + "/gazebo/bin/gz";
-        if (!QFileInfo(gz).isExecutable()) QSKIP("Gazebo (~/gazebo/bin/gz) is not installed: gz sdf -k not run");
+        // Gazebo's own check, when Gazebo is installed: gz on the PATH, or the program ROBOTCAD_GZ names.
+        QString gz = qEnvironmentVariable("ROBOTCAD_GZ");
+        if (gz.isEmpty()) gz = QStandardPaths::findExecutable("gz");
+        if (gz.isEmpty() || !QFileInfo(gz).isExecutable())
+            QSKIP("Gazebo's gz is not on the PATH and ROBOTCAD_GZ is not set: gz sdf -k not run");
         QProcess pr;
         pr.start(gz, {"sdf", "-k", dir + "/model.sdf"});
         QVERIFY(pr.waitForFinished(60000));
