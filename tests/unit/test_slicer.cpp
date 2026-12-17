@@ -1,4 +1,4 @@
-// [SLC-*] The slicer interface, PrusaSlicer's template reading and the user's template collection.
+// The slicer interface, PrusaSlicer's template reading and the user's template collection.
 #include "slicer/Slicer.h"
 
 #include <QDir>
@@ -102,7 +102,7 @@ private slots:
         QVERIFY(!s->templateInfo(f.fileName().toStdString(), why));
     }
 
-    // [SLC-14] PrusaSlicer 2.9's beds: an item is on the bed whose area holds it (beds a bed and a fifth apart); a
+    // PrusaSlicer 2.9's beds: an item is on the bed whose area holds it (beds a bed and a fifth apart); a
     // bed's own project prints only its items, moved onto the first bed; each bed's G-code has its own name.
     void multipleBeds() {
         std::string model = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n"
@@ -244,7 +244,7 @@ private slots:
         QVERIFY(slicer::slicer(id)->probeVersion({}, why).empty());
     }
 
-    // [SLC-10, SLC-11] What PrusaSlicer prints while slicing (progress, the end, anything else kept as a message),
+    // What PrusaSlicer prints while slicing (progress, the end, anything else kept as a message),
     // and the figures at the end of its G-code.
     void slicingOutput() {
         const slicer::Slicer& sl = *slicer::slicer("prusa-slicer");

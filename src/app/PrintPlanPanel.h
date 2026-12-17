@@ -1,4 +1,4 @@
-// [PLAN-*] The Print Plan tab (CHECKPOINT.md, "Print plan rework", step 3): per product, a 3D view of the selected
+// The Print Plan tab: per product, a 3D view of the selected
 // group's bed on top (as in its 3MF: the user's placements; our default layout when not exported yet), and below
 // the groups as icons on the left ("Ungrouped" first) and the selected group's details on the right: its files'
 // states, the export button, and its parts as icons with their counts. Drag a part onto a group on the left to move
@@ -52,13 +52,13 @@ public:
     // The plan's problems, for the window's Problems dock (with the files' states and the last export's warnings).
     std::vector<Problem> problems() const;
     const std::vector<bom::GroupStatus>& statuses() const { return statuses_; }
-    // [PLAN-5] The warnings of the last export of a group (never dropped: they stay among the problems until the
+    // The warnings of the last export of a group (never dropped: they stay among the problems until the
     // next export of that group).
     void setExportWarnings(const std::string& group, const std::vector<std::string>& warnings);
     bool checking() const { return job_ && job_->running(); }
-    // [PLAN-12] As printed (View > As printed): the bed shows the G-code's toolpaths instead of the parts.
+    // As printed (View > As printed): the bed shows the G-code's toolpaths instead of the parts.
     void setAsPrinted(bool on);
-    // [SLC-10] Slices a group's 3MF into its G-code in the background (PrusaSlicer's own, written under a temporary
+    // Slices a group's 3MF into its G-code in the background (PrusaSlicer's own, written under a temporary
     // name and renamed when it succeeded). Every message the slicer prints is kept among the problems.
     void slice(const std::string& group);
     bool slicing() const { return process_ != nullptr; }
@@ -110,11 +110,11 @@ private:
     QPushButton* slice_ = nullptr;
     QPushButton* open_ = nullptr;
     QPushButton* viewer_ = nullptr;
-    std::vector<QPushButton*> bedViewers_;   // [SLC-14] beds 2, 3, ...
+    std::vector<QPushButton*> bedViewers_;   // beds 2, 3, ...
     QHBoxLayout* viewerRow_ = nullptr;
     QProcess* process_ = nullptr;
     std::string slicingGroup_;
-    int slicingBed_ = 0, slicingBeds_ = 1;          // [SLC-14] the bed being sliced, of how many
+    int slicingBed_ = 0, slicingBeds_ = 1;          // the bed being sliced, of how many
     std::unique_ptr<QTemporaryDir> bedDir_;        // the other beds' projects while slicing
     std::string slicingProgress_;
     std::map<std::string, std::vector<std::pair<bool, std::string>>> sliceMessages_;   // per group: error?, line

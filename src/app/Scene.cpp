@@ -20,7 +20,7 @@ namespace {
 
 QVector3D toQ(const Eigen::Vector3d& v) { return QVector3D(float(v.x()), float(v.y()), float(v.z())); }
 
-// [UI-M3] Sketch curves and anchors of one level of the instance tree, in that level's own frame (placed
+// Sketch curves and anchors of one level of the instance tree, in that level's own frame (placed
 // in the root's frame by placeLevel). Ids carry the instance path ("instance:base/anchor:rim_frame") so the
 // outline can show and hide them at any depth.
 struct LocalCurve {
@@ -137,7 +137,7 @@ void forEachLevel(eval::ComponentSystem& cs, const std::string& path,
 }
 
 // What a level's own-frame anchors and sketches can depend on that a pose changes: the placement, joint and
-// auxiliary unknowns of its subtree (dimensions and sketch geometry are held while posing [MOT-5]). Equal
+// auxiliary unknowns of its subtree (dimensions and sketch geometry are held while posing). Equal
 // values: the level's local data is the same as at home.
 std::vector<double> levelMotionState(const eval::ComponentSystem& root, const eval::ComponentSystem& level) {
     std::vector<double> out;
@@ -154,7 +154,7 @@ std::vector<double> levelMotionState(const eval::ComponentSystem& root, const ev
 } // namespace
 
 namespace {
-// [UI-M3] The view of a revision's Component at home, for moving to poses (a few, for several tabs): the
+// The view of a revision's Component at home, for moving to poses (a few, for several tabs): the
 // build and its frames, the solution, each level's anchors and sketches in its own frame, and one system to
 // move (taken by one scene job at a time; another job builds its own).
 struct HomeScene {
@@ -256,7 +256,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         } giveBack{home, &csp};
         eval::ComponentSystem& cs = *csp;
         if (posed) {
-            // [UI-M2] The user's pose: placements follow the joints from home, or from `start`.
+            // The user's pose: placements follow the joints from home, or from `start`.
             solver::SolveResult r;
             if (start && start->size() == cs.system().unknowns.size()) {
                 cs.system().setValues(*start);
@@ -277,12 +277,12 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         }
         if (solved) *solved = cs.system().values();
         {
-            // [BP-2] Blueprints first: a drawing to trace shows even when nothing builds yet.
+            // Blueprints first: a drawing to trace shows even when nothing builds yet.
             std::vector<std::string> why;
             scene.blueprints = render::blueprintDraws(*comp, cs.anchors(), &why);
             for (auto& w : why) problems.push_back(Problem{Severity::Warning, "blueprint", w, {}, {}, "blueprints"});
         }
-        // [PERF-11] At a pose: the home bodies and meshes moved, when nothing but placements changed.
+        // At a pose: the home bodies and meshes moved, when nothing but placements changed.
         std::optional<geom::BuildResult> moved;
         if (home) moved = geom::movedToPose(home->built, home->frames, cs, {.meshes = true, .quickRoutes = quick});
         if (moved) {
@@ -310,7 +310,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             sb.id = b.instance.empty() ? "layer:" + b.layer : "instance:" + b.instance + "/" + b.name;
             const Layer* layer = oc->layer(b.layer);
             std::string what = b.construction ? "Construction body" : b.reference ? "Reference body" : "Part";
-            if (!b.route.empty()) what = "Cable wire";   // [CAB-2]
+            if (!b.route.empty()) what = "Cable wire";
             sb.label = what + " `" + b.name + "`" + (b.route.empty() ? " in layer `" + b.layer + "`" : " of route `" + b.route + "`");
             if (!b.material.empty()) sb.label += ", material " + b.material;
             if (!b.instance.empty()) sb.label += "\nInstance `" + b.instance + "` of " + oc->qualifiedName;
@@ -330,7 +330,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
             sb.layer = b.layer;
             sb.name = b.name;
             sb.instance = b.instance;
-            if (owner) {   // [PLAN-12] the frame its toolpaths are laid in
+            if (owner) {   // the frame its toolpaths are laid in
                 Eigen::Matrix3d R;
                 Eigen::Vector3d t;
                 owner->worldTransform(R, t);
@@ -341,7 +341,7 @@ Scene buildScene(const Project& project, const std::string& qn, std::vector<Prob
         }
         bodiesScope.reset();
         solver::profile::Scope anchorsScope(solver::profile::SceneAnchorsAndSketches);
-        // [UI-M3] Anchors and sketches: a level with nothing moving inside it is as at home, only placed
+        // Anchors and sketches: a level with nothing moving inside it is as at home, only placed
         // where it is now; the others are evaluated at the pose.
         std::map<std::string, LevelData> evaluated;   // for keepHome
         forEachLevel(cs, "", [&](eval::ComponentSystem& level, const std::string& path) {

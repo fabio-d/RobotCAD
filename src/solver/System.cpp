@@ -60,7 +60,7 @@ void System::evaluate(const std::vector<double>& x, const std::vector<int>& bloc
         for (int node : blocks[size_t(b)].rows) {
             r[i] = vals[size_t(node)];
             if (J) {
-                // [PERF-7] Only the nodes this row depends on; same sums in the same order.
+                // Only the nodes this row depends on; same sums in the same order.
                 graph.gradientTerms(node, vals, scratch, terms);
                 for (auto [j, d] : terms) (*J)(i, Eigen::Index(j)) += d;
             }
@@ -83,7 +83,7 @@ double System::rankTolerance(const Eigen::VectorXd& sv) {
 }
 
 namespace {
-// [PERF-1] Rank: a dense SVD costs n^3 and takes seconds once an assembly has a thousand unknowns,
+// Rank: a dense SVD costs n^3 and takes seconds once an assembly has a thousand unknowns,
 // while its Jacobian is almost all zeros. Large systems use a sparse QR (Householder, COLAMD ordering):
 // a column that depends on earlier ones leaves a residual below the tolerance. ROBOTCAD_RANK selects
 // dense, sparse, check (both, abort on any difference: for the test suite) or auto (by size).
@@ -169,7 +169,7 @@ double inverseNorm1(const Eigen::SparseMatrix<double>& U) {
     return est;
 }
 
-// [PERF-1] A sparse QR of A (COLAMD column order), trusted only when its rank is the one the dense
+// A sparse QR of A (COLAMD column order), trusted only when its rank is the one the dense
 // SVD would find with tolerance tol = relTol * max(floor, sigma_max(A)):
 // - every column the QR discards has a residual below tau = tol / (10 sqrt(n)), so all of them
 //   together move the singular values by at most tol / 10: sigma_{k+1}(A) <= tol / 10;
@@ -224,7 +224,7 @@ std::unique_ptr<SparseFactor> trustedOrNull(std::unique_ptr<SparseFactor> f) {
     return nullptr;
 }
 
-// [PERF-5] Independent pieces. After permuting rows and columns, J is block diagonal with one block
+// Independent pieces. After permuting rows and columns, J is block diagonal with one block
 // per connected component of its row/column graph (by its actual nonzeros): a sketch inside one
 // instance, one leg of a robot. Rank, nullspace, singular values and the minimum-norm step all
 // split exactly over the blocks, provided each block uses the tolerance of the whole matrix (its
@@ -358,7 +358,7 @@ std::vector<double> perturbed(const std::vector<double>& x, int seed, double sca
 
 int System::genericRank(const std::vector<double>& x, const std::vector<int>& blockIds) const {
     int r = rankAt(x, blockIds);
-    // [PERF-3] A rank that is already the largest possible cannot grow at nearby points.
+    // A rank that is already the largest possible cannot grow at nearby points.
     size_t rows = 0;
     for (int b : blockIds) rows += blocks[size_t(b)].rows.size() + blocks[size_t(b)].merges.size();
     const int full = int(std::min(rows, unknowns.size()));
@@ -367,7 +367,7 @@ int System::genericRank(const std::vector<double>& x, const std::vector<int>& bl
 }
 
 bool System::nearSingular(const std::vector<double>& x, const std::vector<int>& blockIds, double threshold) const {
-    return conditioning(x, blockIds) < threshold;   // by pieces: cheap and exact [PERF-5]
+    return conditioning(x, blockIds) < threshold;   // by pieces: cheap and exact
 }
 
 double System::conditioning(const std::vector<double>& x, const std::vector<int>& blockIds) const {
@@ -407,7 +407,7 @@ double System::conditioningOf(const Eigen::MatrixXd& J) const {
             if (sv[i] > tol) smallest = sv[i];
         return smallest / std::max(1.0, sv.maxCoeff());
     };
-    // [PERF-1] Sparse: J = Q [R1; 0] P^T, so J's nonzero singular values are those of R1 (the rank
+    // Sparse: J = Q [R1; 0] P^T, so J's nonzero singular values are those of R1 (the rank
     // rows of R). Their extremes come from power iterations on R1 R1^T (sparse, positive definite).
     auto sparse = [&]() -> double {
         if (!J.allFinite()) return dense();
@@ -430,7 +430,7 @@ double System::conditioningOf(const Eigen::MatrixXd& J) const {
     };
     (void)sparse;
     if (rankMode() == RankMode::Dense || !J.allFinite()) return dense();
-    // [PERF-5] By pieces: the singular values of J are those of its pieces together.
+    // By pieces: the singular values of J are those of its pieces together.
     double byPieces;
     {
         profile::Scope ps(profile::ConditioningSparse);
@@ -514,7 +514,7 @@ Eigen::MatrixXd System::nullspace(const std::vector<double>& x, const std::vecto
             if (sv[i] > tol) ++rank;
         return Eigen::MatrixXd(svd.matrixV().rightCols(n - rank));
     };
-    // [PERF-3] Sparse: J P = Q [R11 R12; 0 0], so the columns of P [-R11^-1 R12; I] span the
+    // Sparse: J P = Q [R11 R12; 0 0], so the columns of P [-R11^-1 R12; I] span the
     // nullspace; orthonormalised (n x d with d the DOF, small). Its span is the dense one when the
     // factor is trusted (same rank); callers use only the span (row-echelon groups, row norms).
     auto sparse = [&]() -> std::optional<Eigen::MatrixXd> {
@@ -539,7 +539,7 @@ Eigen::MatrixXd System::nullspace(const std::vector<double>& x, const std::vecto
     };
     (void)sparse;
     if (rankMode() == RankMode::Dense || !J.allFinite()) return dense();
-    // [PERF-5] By pieces: a basis of each piece's nullspace, placed in its columns; a column no
+    // By pieces: a basis of each piece's nullspace, placed in its columns; a column no
     // equation touches is free on its own. Pieces are orthogonal, so the whole basis is orthonormal.
     Eigen::MatrixXd byPieces;
     {
@@ -627,7 +627,7 @@ int System::removedBy(const std::vector<double>& x, const std::vector<int>& base
 std::vector<int> System::redundancyOverlap(const std::vector<double>& x, const std::vector<int>& base,
                                            int added) const {
     // The constraints the added one overlaps with: going through `base` in order, each block is
-    // dropped when the added block still removes `target` without it. [PERF-3] Done by bisection:
+    // dropped when the added block still removes `target` without it. Done by bisection:
     // removedBy can only fall as the base grows, so if dropping a whole chunk keeps `target`, the
     // one-by-one pass would have dropped each of its members; otherwise the chunk is split, left
     // half first, which replays that pass's order. Same result, O(kept * log n) rank pairs.
@@ -698,7 +698,7 @@ constexpr double kPlacementScale = 1000.0;
 } // namespace
 
 namespace {
-// [PERF-1] The minimum-norm least-squares solution y of A y = r.
+// The minimum-norm least-squares solution y of A y = r.
 Eigen::VectorXd minNormDense(const Eigen::MatrixXd& A, const Eigen::VectorXd& r) {
     profile::Scope ps(profile::StepDense);
     Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(A);
@@ -762,7 +762,7 @@ Eigen::VectorXd minNormStep(const Eigen::MatrixXd& A, const Eigen::VectorXd& r) 
     return y;
 }
 
-// [PERF-5] The dense decomposition's threshold, taken relative to `maxPivot` (the largest column
+// The dense decomposition's threshold, taken relative to `maxPivot` (the largest column
 // norm of the whole matrix) rather than to this block's own.
 Eigen::VectorXd minNormDenseAt(const Eigen::MatrixXd& B, const Eigen::VectorXd& r, double maxPivot) {
     profile::Scope ps(profile::StepDense);
@@ -808,7 +808,7 @@ Eigen::VectorXd minNormStepReduced(const Eigen::MatrixXd& A, const Eigen::Vector
 } // namespace
 
 namespace {
-// [PERF-7] The minimum-norm least-squares step from a sparse matrix: pieces found from its nonzeros,
+// The minimum-norm least-squares step from a sparse matrix: pieces found from its nonzeros,
 // each solved as in minNormStepReduced (same tolerance rule), without ever forming the dense matrix.
 Eigen::VectorXd minNormStepSparse(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& r) {
     const Eigen::Index m = A.rows(), n = A.cols();
@@ -911,7 +911,7 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
         }
         std::optional<profile::Scope> jacScope(std::in_place, profile::SolveJacobian);
         // Minimum-norm Gauss-Newton step: free unknowns move as little as possible,
-        // which is what makes the solver land on the nearest solution [START-1].
+        // which is what makes the solver land on the nearest solution.
         // Placements are scaled so that moving an instance is far cheaper than
         // changing a dimension: a mate places its instance and leaves free
         // dimensions where they are, when it can (min-norm in a weighted metric).
@@ -923,7 +923,7 @@ SolveResult System::solve(const std::vector<int>& blockIds, const SolveOptions& 
             if (opt.freezeDimensions && role == UnknownRole::Dimension) scale[c] = 0.0;
             if (!opt.frozen.empty() && opt.frozen[size_t(cols[size_t(c)])]) scale[c] = 0.0;
         }
-        // [PERF-7] The scaled Jacobian, assembled sparse: each row from its own cone, summed per
+        // The scaled Jacobian, assembled sparse: each row from its own cone, summed per
         // unknown in the full sweep's order, merged columns added in ascending unknown order, then
         // scaled; frozen (zero-scale) columns are left out (they get 0 in the step).
         graph.evaluate(x, vals);

@@ -1,4 +1,4 @@
-// Joint references and poses [JNT-8, JX-*, POSE-*].
+// Joint references and poses.
 //
 // A joint variable is addressed in a Component's namespace by its own name
 // ("shaft", "base.x"), by an exposed name ("pan"), or through a child instance's
@@ -43,17 +43,17 @@ std::optional<std::pair<std::string, JointRef>> outerJointName(const Project& pr
 // Every joint variable of `comp` and its instance tree, by canonical path.
 std::vector<JointRef> allJoints(const Project& project, const Component& comp);
 
-// [JX-2] "pan = shaft - 90deg": exposed = sign * inner + offset. Throws Rejection.
+// "pan = shaft - 90deg": exposed = sign * inner + offset. Throws Rejection.
 void parseRemap(const std::string& remap, const std::string& as, const std::string& inner, bool angle, double& sign,
                 double& offset);
 
-// [POSE-2..6] Joint values of a named pose (canonical path -> internal value). Joints the pose
+// Joint values of a named pose (canonical path -> internal value). Joints the pose
 // does not set keep their value from `home` (the Component's, then each child's own). An empty
 // pose name gives `home`. Problems (unknown pose or joint, out of range) are appended.
 std::map<std::string, double> poseValues(const Project& project, const Component& comp, const std::string& pose,
                                          std::vector<Problem>& problems);
 
-// [POSE-9] Pose names usable in `comp`: its own, and each child instance's as "instance.pose"
+// Pose names usable in `comp`: its own, and each child instance's as "instance.pose"
 // (recursively: "arm.gripper.open"). An instance pinned to a pose has no reachable poses.
 std::vector<std::string> reachablePoses(const Project& project, const Component& comp);
 bool poseExists(const Project& project, const Component& comp, const std::string& name);

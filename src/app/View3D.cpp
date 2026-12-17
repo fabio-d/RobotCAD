@@ -64,7 +64,7 @@ uniform float alpha;
 out vec4 fragColour;
 void main() { fragColour = vec4(vColour, alpha); })";
 
-// [UI-X1] Weighted blended order-independent transparency (McGuire and Bavoil 2013).
+// Weighted blended order-independent transparency (McGuire and Bavoil 2013).
 // Pass 0 accumulates premultiplied colour * weight (blend ONE, ONE); pass 1
 // multiplies the revealage by (1 - alpha) (blend ZERO, ONE_MINUS_SRC_COLOR).
 // GL 3.3 has no per-target blend functions, so the two go to two targets in two passes.
@@ -242,7 +242,7 @@ float View3D::fitDistance(const QVector3D& lo, const QVector3D& hi) const {
     return std::max(10.0f, d);
 }
 
-// [UI-S3] Find in 3D view: frame what an outline row stands for (the id itself, or everything under it:
+// Find in 3D view: frame what an outline row stands for (the id itself, or everything under it:
 // "instance:a" covers "instance:a/b", "layer:x" covers "layer:x#2"); "" frames everything (Fit all).
 bool View3D::fitTo(const std::string& id) {
     auto covers = [&](const std::string& x) {
@@ -374,7 +374,7 @@ bool View3D::lookAtBlueprint(const std::string& name) {
     return false;
 }
 
-// [BP-2] Behind everything (no depth), in the view's plane through the origin.
+// Behind everything (no depth), in the view's plane through the origin.
 void View3D::drawBlueprints(const QMatrix4x4& mvp) {
     auto visible = visibleBlueprints();
     if (visible.empty() || !textured_.isLinked()) return;
@@ -721,7 +721,7 @@ void View3D::paintGL() {
         if (pass == 1) glDepthMask(GL_FALSE);
         for (size_t i = 0; i < scene_.bodies.size(); ++i) {
             auto& b = scene_.bodies[i];
-            // [UI-S2] Outside the entered instance: ghosted with the construction bodies.
+            // Outside the entered instance: ghosted with the construction bodies.
             const bool ghost = b.construction || !inContext(b.id);
             if (isHidden(b.id) || replaced_.count(b.id) || hiddenKinds_.count(b.kind) || ghost != (pass == 1)) continue;
             QColor c = isHighlighted(b.id) || hoverId_ == b.id ? QColor("#E04040")
@@ -754,7 +754,7 @@ void View3D::paintGL() {
         for (auto [first, count] : gpu_[i].edgeRanges) glDrawArrays(GL_LINE_STRIP, first, count);
         gpu_[i].edgeVao->release();
     }
-    // [PLAN-12] Toolpaths, depth tested with the bodies; translucent like the bodies they stand in for (X-ray, or
+    // Toolpaths, depth tested with the bodies; translucent like the bodies they stand in for (X-ray, or
     // outside the entered instance).
     if (!gpuPaths_.empty()) {
         glEnable(GL_BLEND);
@@ -1035,7 +1035,7 @@ std::vector<PickItem> View3D::candidates(const QPoint& p) const {
     return out;
 }
 
-// [UI-S1] Selecting picks things of the outline: a body (any face of it), an anchor, a curve.
+// Selecting picks things of the outline: a body (any face of it), an anchor, a curve.
 std::vector<PickItem> View3D::selectCandidates(const QPoint& p) const {
     std::vector<PickItem> out;
     std::set<std::string> seen;
@@ -1389,7 +1389,7 @@ void View3D::drawOverlay() {
             drawLines({measurement_.a, measurement_.b}, QColor("#202020"), GL_LINES, 2.5f);
         }
     }
-    if (marker_) {   // [MASS-3] the plumb line, and a cross where it meets the ground
+    if (marker_) {   // the plumb line, and a cross where it meets the ground
         const QVector3D g(marker_->at.x(), marker_->at.y(), marker_->groundZ);
         drawLines({marker_->at, g}, QColor("#303030"), GL_LINES, 1.5f);
         const float c = pixelSize() * 8;
@@ -1400,7 +1400,7 @@ void View3D::drawOverlay() {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    if (marker_) {   // [MASS-3] the classic quartered ball, constant size
+    if (marker_) {   // the classic quartered ball, constant size
         const QPointF p = toScreen(marker_->at);
         const qreal r = 9;
         const QRectF box(p.x() - r, p.y() - r, 2 * r, 2 * r);
@@ -1477,7 +1477,7 @@ void View3D::mousePressEvent(QMouseEvent* e) {
             inkRedo_.clear();
         } else if (e->button() == Qt::RightButton) {
             screenshotMenu(e->pos());
-        }   // [UI-SH1] other buttons do nothing: only Esc (or the tool bar) ends a screenshot
+        }   // other buttons do nothing: only Esc (or the tool bar) ends a screenshot
         return;
     }
     lastPos_ = e->pos();
@@ -1537,7 +1537,7 @@ void View3D::mouseMoveEvent(QMouseEvent* e) {
     if (e->buttons() && (e->pos() - pressPos_).manhattanLength() > 3) pressMoved_ = true;
     if ((e->buttons() & Qt::LeftButton) && !pressMoved_) return;   // maybe a click
     if (e->buttons() & Qt::LeftButton) {
-        // [UI-V8] Orbit about the screen's axes (a trackball): no poles, no gimbal lock; sideways
+        // Orbit about the screen's axes (a trackball): no poles, no gimbal lock; sideways
         // turns about the screen's vertical, up and down about its horizontal. Shift: turntable
         // (sideways about the world Z axis, which keeps Z upright on screen).
         const bool turntable = e->modifiers() & Qt::ShiftModifier;
@@ -1625,7 +1625,7 @@ bool View3D::event(QEvent* e) {
 
 
 // ---------------------------------------------------------------------------
-// [UI-SH1] Screenshot mode
+// Screenshot mode
 // ---------------------------------------------------------------------------
 
 namespace {

@@ -1,4 +1,4 @@
-// [BOM-8] Reading bills of materials in scripts. Making one is the update_bom tool (not a script function:
+// Reading bills of materials in scripts. Making one is the update_bom tool (not a script function:
 // it is expensive, so it cannot be called in a loop).
 #include "api/Bom.h"
 #include "api/PrintExport.h"
@@ -19,7 +19,7 @@ void registerBomFunctions(Registry& r) {
            .args = {{"root", "string", "a product (a Component with will_generate_bom)", false},
                     {"options", "{ print_faces?: boolean }", "print_faces: also where each printed part lies when printed (builds the product)", true}},
            .returns = "{ root, stale, reason?, updated?, parts: [...], problems: [...] }",
-           .summary = "The stored bill of materials of a product, and whether it is out of date [BOM-8]",
+           .summary = "The stored bill of materials of a product, and whether it is out of date",
            .description = "Returns the product's BOM snapshot, as the update_bom tool last made it: cheap, nothing is "
                           "built. stale is true when the design changed since (reason says which Components); call "
                           "update_bom then. Without a snapshot, stale is true and parts is empty. The BOM is kept "
@@ -52,7 +52,7 @@ void registerBomFunctions(Registry& r) {
                QVariantMap out = bom::toVariant(s, root, !s || !reason.empty(), reason, d ? d->notes : none);
                QJSValue opts = argObject(ctx, a, 1, "options");
                if (s && !opts.isUndefined() && opts.property("print_faces").toBool()) {
-                   // [PLAN-12] Where each printed part lies when printed (the export's choice).
+                   // Where each printed part lies when printed (the export's choice).
                    const auto faces = bom::printFaces(ctx.project, *d, root);
                    QVariantList parts = out.value("parts").toList();
                    for (auto& pv : parts) {
@@ -79,10 +79,10 @@ void registerBomFunctions(Registry& r) {
                     {"options", "{ pose?: string | object, instance?: string }",
                      "pose: a named pose or joint values (default home); instance: only that instance's subtree", true}},
            .returns = "{ grams, centre: [x, y, z], known: [...], unknown: [...] }",
-           .summary = "Mass and centre of mass, from known masses only [MASS-*]",
+           .summary = "Mass and centre of mass, from known masses only",
            .description = "The mass and centre of mass of the Component (or one instance's subtree) at a pose, counting only "
-                          "masses that are known, never guessed [MASS-1]: a printed part (fdm, resin) from its print group's "
-                          "sliced G-code (the plastic fed, infill and walls as printed, no supports) [MASS-2]; a purchased "
+                          "masses that are known, never guessed: a printed part (fdm, resin) from its print group's "
+                          "sliced G-code (the plastic fed, infill and walls as printed, no supports); a purchased "
                           "Component, or any other with a declared mass (set_mass), with that mass at its centre-of-mass "
                           "anchor or the centre of its bodies' volume (a purchased Component is one item). Everything else is "
                           "listed in `unknown` with the reason (not sliced, no mass declared): the result is the known part "
@@ -147,7 +147,7 @@ void registerBomFunctions(Registry& r) {
            .readOnly = true,
            .args = {{"root", "string", "a product (a Component with will_generate_bom)", false}},
            .returns = "{ root, stale, reason?, bed, groups: [...], ungrouped: [...], problems: [...] }",
-           .summary = "A product's print plan: groups of printed parts, what is not assigned yet, its problems [PLAN-*]",
+           .summary = "A product's print plan: groups of printed parts, what is not assigned yet, its problems",
            .description = "Returns the product's print plan: its groups (one 3MF each), the printed parts (fdm and "
                           "resin) each holds, the parts not fully assigned (ungrouped) and the plan's problems "
                           "(part_ungrouped, part_missing, part_larger_than_bed, part_spares). Change it with the "

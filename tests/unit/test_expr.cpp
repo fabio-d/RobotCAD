@@ -59,7 +59,7 @@ private slots:
     }
 
     void canonicalPrinting() {
-        // Same expression in different spellings prints identically [XML-2].
+        // Same expression in different spellings prints identically.
         auto a = parse("(a+b)*2"), b = parse("( a + b ) * 2");
         QCOMPARE(toText(*a.statement), toText(*b.statement));
         QCOMPARE(QString::fromStdString(toText(*a.statement)), QString("(a + b) * 2"));
@@ -102,7 +102,7 @@ private slots:
 
     void unitChecking() {
         auto t = standardTable();
-        // [EXPR-6] mm + deg is a rejection.
+        // mm + deg is a rejection.
         auto r = typeCheck(*parse("a + ang").statement, t, Phase::Solve);
         QVERIFY(!r.ok());
         QVERIFY(QString::fromStdString(r.error).contains("unit mismatch"));
@@ -131,16 +131,16 @@ private slots:
 
     void phases() {
         auto t = standardTable();
-        // [EXPR-4] floor over dimensions rejected; over parameters fine.
+        // floor over dimensions rejected; over parameters fine.
         QVERIFY(!typeCheck(*parse("floor(a / 2mm) = 3").statement, t, Phase::Solve).ok());
         QVERIFY(typeCheck(*parse("floor(pitch / 2mm)").statement, t, Phase::Parameter).ok());
         QVERIFY(!typeCheck(*parse("a > b ? a : b").statement, t, Phase::Solve).ok());
         QVERIFY(typeCheck(*parse("a > b ? a : b").statement, t, Phase::Check).ok());
-        // [EVAL-2] parameter depending on a dimension.
+        // parameter depending on a dimension.
         auto r = typeCheck(*parse("pitch * 2 + a").statement, t, Phase::Parameter);
         QVERIFY(!r.ok());
-        QVERIFY(QString::fromStdString(r.error).contains("EVAL-2"));
-        // [EXPR-3] min/max/abs accepted with a warning.
+        QVERIFY(QString::fromStdString(r.error).contains("only on other parameters"));
+        // min/max/abs accepted with a warning.
         r = typeCheck(*parse("max(a, b) = 4mm").statement, t, Phase::Solve);
         QVERIFY(r.ok());
         QCOMPARE(int(r.warnings.size()), 1);
@@ -170,7 +170,7 @@ private slots:
         QCOMPARE(evaluate(parse("mod(7, 3)").statement->lhs, ctx).v[0], 1.0);
         QCOMPARE(evaluate(parse("a > 2 ? 1 : 0").statement->lhs, ctx).v[0], 1.0);
         QCOMPARE(evaluate(parse("2^10").statement->lhs, ctx).v[0], 1024.0);
-        // [CHK-1] Comparisons allow the solver's tiny error: a solved 45 degrees is 45deg.
+        // Comparisons allow the solver's tiny error: a solved 45 degrees is 45deg.
         ctx.lookup = [](const std::string& n) -> std::optional<Value<double>> {
             Value<double> v;
             if (n == "ang") { v.v[0] = std::numbers::pi / 4 + 3e-11; return v; }

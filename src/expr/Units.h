@@ -1,4 +1,4 @@
-// Units of the expression language [EXPR-6].
+// Units of the expression language.
 // Two base quantities: length and angle. Angle is kept as its own quantity so
 // that "mm + deg" is a rejection. Internal units are millimetres and radians.
 #pragma once

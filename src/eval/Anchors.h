@@ -1,4 +1,4 @@
-// Analytic and derived anchors [ANC-2, ANC-3]: computed from dimensions and
+// Analytic and derived anchors: computed from dimensions and
 // sketch entities without building any solid, so they survive fusing.
 //
 // Anchors are built as expressions in the solver graph (SymPlacement), so that
@@ -20,10 +20,10 @@
 //   midpoint(p, q)                  the point halfway between two points
 //   cylinder(A, r)                  the cylindrical surface of radius r about axis A
 //   sphere(p, r)                    the spherical surface of radius r about point p
-//   mirror(A, P)                    the mirror image of anchor A about plane P [MIR-2c]; a mirrored
+//   mirror(A, P)                    the mirror image of anchor A about plane P; a mirrored
 //                                   frame is left-handed (and mirroring it again makes it ordinary)
 //
-// [MIR-2] An anchor of a mirrored instance, seen from its parent, is the mirror image of the anchor
+// An anchor of a mirrored instance, seen from its parent, is the mirror image of the anchor
 // in the child: its frames are left-handed ("mirrored frames"). Nothing flips an axis to repair them.
 #pragma once
 
@@ -44,7 +44,7 @@ struct Placement {
     Eigen::Vector3d z = Eigen::Vector3d::UnitZ(); // axis direction, plane normal
     std::string surface;             // surface: cylinder | sphere
     double radius = 0.0;             // surface radius
-    bool mirrored = false;           // [MIR-2] a left-handed (mirrored) frame
+    bool mirrored = false;           // a left-handed (mirrored) frame
     Eigen::Vector3d toWorld(double u, double v) const { return origin + u * x + v * y; }
 };
 
@@ -62,7 +62,7 @@ V3 cross(const V3& a, const V3& b);
 
 struct SymPlacement {
     std::string type = "frame";
-    bool mirrored = false;           // [MIR-2] a left-handed frame
+    bool mirrored = false;           // a left-handed frame
     V3 o, x, y, z;
     std::string surface;
     ad::Var radius;
@@ -74,11 +74,11 @@ public:
     // Evaluates a definition or a name. Throws Rejection naming the anchor.
     Placement evaluate(const std::string& definition, const std::string& what);
     Placement anchor(const std::string& name);
-    // The plane a sketch lies on [SK-1].
+    // The plane a sketch lies on.
     Placement sketchPlane(const std::string& sketch);
     // All declared anchors of the Component (present ones).
     std::map<std::string, Placement> all();
-    // An anchor this Component exposes, in its own frame [EXP-*].
+    // An anchor this Component exposes, in its own frame.
     Placement exposed(const std::string& publicName);
 
     // Graph versions, in this Component's frame.
@@ -106,7 +106,7 @@ private:
 // unit) and translation t: the frame of a child instance seen from its parent.
 SymPlacement transformed(const SymPlacement& p, const V3& t, const ad::Var q[4]);
 
-// [MIR-1] The mirror image across the plane of the frame's own axes normal to `axis` (0 = x, 1 = y,
+// The mirror image across the plane of the frame's own axes normal to `axis` (0 = x, 1 = y,
 // 2 = z): that component of the point and of every direction changes sign; a frame becomes mirrored.
 SymPlacement reflectedLocal(const SymPlacement& p, int axis);
 // The normal axis (0, 1, 2) of a mirror plane "origin.yz" / "origin.xz" / "origin.xy"; -1 otherwise.

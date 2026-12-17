@@ -1,4 +1,4 @@
-// Snap-fit enclosure, part 1: the base (DESIGN_DOC 16.11, 17.4 step 2).
+// Snap-fit enclosure, part 1: the base.
 // An open box with rounded vertical corners and a rounded bottom rim, four
 // screw bosses left standing by the cavity's profile, a pilot hole in each
 // boss, and a snap window in each long wall for the lid's hooks.

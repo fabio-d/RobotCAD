@@ -1,4 +1,4 @@
-// [UI-H1] Online help: the built-in documentation (the instructions the model gets and every
+// Online help: the built-in documentation (the instructions the model gets and every
 // guide, the function reference included), browsable and searchable in the window.
 #pragma once
 

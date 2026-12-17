@@ -519,7 +519,7 @@ struct ComponentSystem::Scope {
                 return r;
             }
         }
-        // A child instance's exposed dimension: cyl.radius [EXP-6]
+        // A child instance's exposed dimension: cyl.radius
         if (auto idot = path.find('.'); idot != std::string::npos) {
             std::string inst = path.substr(0, idot), rest = path.substr(idot + 1);
             if (const Instance* in = cs.comp_.instance(inst)) {
@@ -699,7 +699,7 @@ void ComponentSystem::childTransform(const std::string& instance, Eigen::Matrix3
     t = Eigen::Vector3d(v(pv->t[0]), v(pv->t[1]), v(pv->t[2]));
 }
 
-// [MIR-1] The fixed reflection of a mirrored instance, in its own frame (identity when not mirrored):
+// The fixed reflection of a mirrored instance, in its own frame (identity when not mirrored):
 // the instance's points are reflected first, then placed. Its determinant is -1 when mirrored.
 Eigen::Matrix3d ComponentSystem::mirrorMatrix(const std::string& instance) const {
     Eigen::Matrix3d M = Eigen::Matrix3d::Identity();
@@ -708,7 +708,7 @@ Eigen::Matrix3d ComponentSystem::mirrorMatrix(const std::string& instance) const
     return M;
 }
 
-// [MIR-3] Whether this level is seen mirrored from the root (an odd number of mirrored instances
+// Whether this level is seen mirrored from the root (an odd number of mirrored instances
 // on the way down): its frames are left-handed and its joints turn the other way.
 bool ComponentSystem::mirroredInRoot() const {
     Eigen::Matrix3d R;
@@ -765,7 +765,7 @@ std::optional<std::string> ComponentSystem::exposedMember(const std::string& kin
                           (kind == "layer" && comp_.layer(as)) || !comp_.kindsOf(as).empty();
             if (exists) {
                 *why = "`" + as + "` of " + inst + " (" + comp_.qualifiedName + ") is private; expose it with expose_" +
-                       kind + "(\"" + comp_.qualifiedName + "\", \"" + as + "\") [EXP-6]";
+                       kind + "(\"" + comp_.qualifiedName + "\", \"" + as + "\")";
             } else {
                 std::vector<std::string> names;
                 for (auto& x : comp_.exposures)
@@ -835,9 +835,9 @@ void ComponentSystem::buildInstances() {
             std::string cyc;
             for (auto& c : chain_) cyc += c + " -> ";
             throw fail("cycle", "Component cycle: " + cyc + in.component,
-                       "a Component cannot contain itself, directly or through other Components [CMP-3]");
+                       "a Component cannot contain itself, directly or through other Components");
         }
-        // Parameter bindings, evaluated in this Component's parameter context [EVAL-1].
+        // Parameter bindings, evaluated in this Component's parameter context.
         ParamValues bound;
         for (auto& [param, text] : in.bindings) {
             const Parameter* pp = cc->parameter(param);
@@ -868,7 +868,7 @@ void ComponentSystem::buildInstances() {
                 if ((pp->type == "boolean") != isBool)
                     throw fail("invalid_parameter", what + ": " + (isBool ? "a number is needed" : "true or false is needed"));
                 if (pp->type == "number") {
-                    // Unit check: the binding's dimension must match the parameter's [EXPR-6].
+                    // Unit check: the binding's dimension must match the parameter's.
                     auto st = expr::parse(text);
                     ParamTable table(comp_);
                     if (st.ok()) {
@@ -892,7 +892,7 @@ void ComponentSystem::buildInstances() {
             new ComponentSystem(*this, in, *cc, bound, std::move(st), std::move(fb), std::move(chain)));
         childOrder_.push_back(in.name);
 
-        // [INS-2] Six placement unknowns: translation and a unit quaternion (4 values, 1 row).
+        // Six placement unknowns: translation and a unit quaternion (4 values, 1 row).
         PlacementVars pv;
         const char* tn[3] = {"x", "y", "z"};
         const char* qn[4] = {"qw", "qx", "qy", "qz"};
@@ -953,7 +953,7 @@ double ComponentSystem::startValue(const ResolvedValues& stored, const std::stri
 void ComponentSystem::build(const ResolvedValues& stored, const BuildOptions& opt) {
     auto present = [&](const MemberBase& m) { return requiresHolds(m.requires_, comp_, params_); };
 
-    // Definitions `c := f(...)` are one-way: `c` is not an unknown [EXPR-5].
+    // Definitions `c := f(...)` are one-way: `c` is not an unknown.
     auto collectDefinition = [&](const Constraint& c, const std::string& sketch) {
         if (c.type != "equation" || !present(c) || opt.skipConstraints.count(c.name)) return;
         auto st = expr::parse(c.value);
@@ -1068,8 +1068,8 @@ std::string ComponentSystem::riderOf(const SymPlacement& p) const {
     return best;
 }
 
-// [JNT-1, JNT-2] b's frame = a's frame moved by the joint variables. Nine rows of rank 6,
-// like mate_fixed; the variables are held by pose pins [MOT-2].
+// b's frame = a's frame moved by the joint variables. Nine rows of rank 6,
+// like mate_fixed; the variables are held by pose pins.
 void ComponentSystem::addJoint(const Joint& j) {
     auto fail = [&](const std::string& msg, const std::string& hint = {}) {
         auto r = reject("invalid_joint", "joint `" + j.name + "` (" + j.type + "): " + msg, hint, "joints", {j.name});
@@ -1099,9 +1099,9 @@ void ComponentSystem::addJoint(const Joint& j) {
         return p;
     };
     SymPlacement a = frame(j.a), b = frame(j.b);
-    if (a.mirrored != b.mirrored)   // [MIR-2a] a joint, like a fixed mate, needs frames of one handedness
+    if (a.mirrored != b.mirrored)   // a joint, like a fixed mate, needs frames of one handedness
         throw fail("`" + (a.mirrored ? j.a : j.b) + "` is a mirrored (left-handed) frame and `" + (a.mirrored ? j.b : j.a) +
-                       "` an ordinary one: no motion can carry one onto the other [MIR-2a]",
+                       "` an ordinary one: no motion can carry one onto the other",
                    "relate two frames of the same handedness: mirror the ordinary one with mirror(frame, plane) "
                    "(guide \"mirroring\")");
     BuiltJoint bj;
@@ -1215,7 +1215,7 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
     r.converged = true;
     solver::SolveOptions opt;
     opt.freezeDimensions = true;
-    // [PERF-6, MOT-5] Posing moves placements and joints: sketch geometry (in each Component's own
+    // Posing moves placements and joints: sketch geometry (in each Component's own
     // frame) and curve parameters keep their values too. A step that cannot converge so (a sketch
     // tied to a moving part) is retried with them free.
     solver::SolveOptions held = opt;
@@ -1224,7 +1224,7 @@ solver::SolveResult ComponentSystem::moveToPose(const std::map<std::string, doub
         auto role = sys_.unknowns[i].role;
         held.frozen[i] = role == solver::UnknownRole::Geometry || role == solver::UnknownRole::Aux;
     }
-    // [MOT-5] Steps that cannot converge are split in half and retried (to 1/256 of a step): a
+    // Steps that cannot converge are split in half and retried (to 1/256 of a step): a
     // large mechanism turned by a few degrees moves its far parts by a lot, and one Newton solve
     // from the old placements may not reach it (a straight-line guess for a rotation misses by
     // lever x angle^2 / 2). The split steps are the intermediate poses a caller would otherwise
@@ -1604,7 +1604,7 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
         if (!chk.ok()) throw fail(chk.error);
         if (!chk.type->solved) throw fail("the equation does not involve any dimension or sketch geometry");
         for (auto& w : chk.warnings) warnings_.push_back("constraint `" + c.name + "`: " + w);
-        // Plain equality of two unknowns: one shared unknown, bit-identical [DIM-4].
+        // Plain equality of two unknowns: one shared unknown, bit-identical.
         if (st.lhs->kind == expr::NodeKind::Name && st.rhs->kind == expr::NodeKind::Name) {
             auto a = scope.resolve(st.lhs->name), b = scope.resolve(st.rhs->name);
             if (a && b && a->unknown >= 0 && b->unknown >= 0 && a->unknown != b->unknown) {
@@ -1645,7 +1645,7 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
             throw fail("`coincident` joins two points, but `" + curve + "` is a curve",
                        "use point_on_curve to put a point on a curve");
         }
-        // Coincidence is two coordinate equations, never "distance = 0" [DIAG-6].
+        // Coincidence is two coordinate equations, never "distance = 0".
         rows0 = {(x(a, 0) - x(b, 0)).id, (x(a, 1) - x(b, 1)).id};
     } else if (T == "point_on_curve") {
         needRefs(2);
@@ -1748,7 +1748,7 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
         if (a.kind == ValueKind::Line && b.kind == ValueKind::Line) rows0 = {(lengthOf(a) - lengthOf(b)).id};
         else if (a.kind == ValueKind::Circle && b.kind == ValueKind::Circle) {
             int ia = unknownIndex(sketch + "." + c.refs[0] + ".radius"), ib = unknownIndex(sketch + "." + c.refs[1] + ".radius");
-            merges.push_back({ia, ib});   // equal radii are one unknown [DIM-4]
+            merges.push_back({ia, ib});   // equal radii are one unknown
         } else throw fail("`equal` relates two lines (lengths) or two circles/arcs (radii)");
     } else if (T == "symmetric") {
         needRefs(3);
@@ -1870,14 +1870,14 @@ void ComponentSystem::addConstraint(const Constraint& c, const std::string& sket
     sys_.blocks.push_back(block);
     bc.block = int(sys_.blocks.size()) - 1;
     built_.push_back(bc);
-    // [START-4] A mate being added may turn its moving instance so that the
+    // A mate being added may turn its moving instance so that the
     // local solver starts on the requested (or nearest) branch.
     if ((opt.alignStartFor == c.name || (forced && bc.startBranch)) && mateAlign_.count(c.name))
         alignStart(c.name, forced || bc.branchCount == 2 ? bc.branch : 0);
 }
 
 // ---------------------------------------------------------------------------
-// Mates [CON-2, MATE-*]
+// Mates
 // ---------------------------------------------------------------------------
 
 void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vector<int>& rows0,
@@ -1955,7 +1955,7 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         bc.branchName[1] = oppositeName;
     };
     const std::string a0 = c.refs.size() > 0 ? "`" + c.refs[0] + "`" : "", a1 = c.refs.size() > 1 ? "`" + c.refs[1] + "`" : "";
-    // [LNK-1] What each side rides on, for computing links.
+    // What each side rides on, for computing links.
     bc.mate = true;
     for (size_t i = 0; i < 2 && i < c.refs.size(); ++i) {
         try {
@@ -1968,12 +1968,12 @@ void ComponentSystem::addMate(const Constraint& c, BuiltConstraint& bc, std::vec
         if (c.refs.size() != 2) throw fail("takes two frames");
         SymPlacement a = anchorRef(0, {"frame"}), b = anchorRef(1, {"frame"});
         if (a.mirrored != b.mirrored) {
-            // [MIR-2a] No rigid placement carries a left-handed frame onto a right-handed one; the
-            // engine does not flip an axis to make it fit [MIR-2]. The model chooses [MIR-2b].
+            // No rigid placement carries a left-handed frame onto a right-handed one; the
+            // engine does not flip an axis to make it fit. The model chooses.
             const std::string& mir = a.mirrored ? c.refs[0] : c.refs[1];
             const std::string& ord = a.mirrored ? c.refs[1] : c.refs[0];
             throw fail("`" + mir + "` is a mirrored (left-handed) frame and `" + ord + "` an ordinary one: no rigid "
-                       "placement makes them coincide, they differ in handedness [MIR-2a]",
+                       "placement makes them coincide, they differ in handedness",
                        "either mate with anchors that have no handedness (points, axes, planes: e.g. mate_coincident "
                        "on the origins plus axis and plane mates), or mate it to a mirrored frame: declare "
                        "mirror(" + ord + ", <plane>) as an anchor and use that (guide \"mirroring\")");
@@ -2227,7 +2227,7 @@ solver::SolveResult ComponentSystem::solve(const solver::SolveOptions& opt) {
     if (r.converged) {
     } else if (hasPlacements) {
         // Instances move before dimensions do: a mate places its instance and leaves
-        // free dimensions exactly where they were, when that is possible [AMB-6].
+        // free dimensions exactly where they were, when that is possible.
         auto start = sys_.values();
         auto frozen = opt;
         frozen.freezeDimensions = true;
@@ -2238,7 +2238,7 @@ solver::SolveResult ComponentSystem::solve(const solver::SolveOptions& opt) {
         }
     } else r = sys_.solve(sys_.allBlocks(), opt);
     if (!r.converged) return r;
-    // [KRN-1] Placements that constraints make axis-aligned are snapped to exact
+    // Placements that constraints make axis-aligned are snapped to exact
     // values, so that coincident faces are bit-exact for the kernel.
     std::vector<int> qs;
     for (size_t i = 0; i < sys_.unknowns.size(); ++i)
@@ -2270,10 +2270,10 @@ solver::SolveResult ComponentSystem::solve(const solver::SolveOptions& opt) {
 
 ResolvedValues ComponentSystem::resolvedValues() const {
     ResolvedValues rv;
-    // [INS-6] A child's value is stored here only when it differs from what the
+    // A child's value is stored here only when it differs from what the
     // child's own stored values (or defaults) give.
     for (auto& u : sys_.unknowns) {
-        if (u.role == solver::UnknownRole::Joint) continue;   // runtime state, never stored [JNT-10]
+        if (u.role == solver::UnknownRole::Joint) continue;   // runtime state, never stored
         if (!u.inherited || u.value != u.fallback) rv.values[u.path] = u.value;
     }
     return rv;
@@ -2286,7 +2286,7 @@ constexpr double kNearSingular = 1e-4;
 } // namespace
 
 namespace {
-// [PERF-4] DOF reports by content. One edit used to analyse the same system up to twelve times
+// DOF reports by content. One edit used to analyse the same system up to twelve times
 // (script checks, change report, validation, the window's panes). The key is the solver system
 // itself (unknowns with exact values, blocks, the expression graph) plus the definitions of every
 // Component in the tree (the report names their anchors): equal keys give equal reports.
@@ -2365,7 +2365,7 @@ std::pair<std::uint64_t, std::uint64_t> ComponentSystem::contentKey() const {
         h.pod(char(bl.posePin));
         h.pod(char(bl.pinnedByParent));
     }
-    // [PERF-16] Only the nodes the rows depend on: rows are graph nodes and a node refers to earlier ones only,
+    // Only the nodes the rows depend on: rows are graph nodes and a node refers to earlier ones only,
     // so [0, highest row] is everything the equations read. Nodes appended later (checks, anchors, sketch planes
     // and curves evaluated on this system) no longer change the key: one DOF report per system, not one per
     // sequence of evaluations before it.
@@ -2440,7 +2440,7 @@ DofReport ComponentSystem::computeDofReport() const {
     int n = int(sys_.unknowns.size());
     int rank = sys_.rankAt(x, blocks);
     rep.designDof = n - rank;
-    // [MOT-4] Joint DOF: what the pose pins hold (pins of instances pinned to a pose stay: rigid there).
+    // Joint DOF: what the pose pins hold (pins of instances pinned to a pose stay: rigid there).
     {
         std::vector<int> free;
         bool anyPin = false;
@@ -2456,12 +2456,12 @@ DofReport ComponentSystem::computeDofReport() const {
         rep.unreliable = true;
         rep.unreliableReason =
             "count unreliable here: the geometry is at a special configuration (tangent, collinear or zero-size "
-            "elements); nearby, the count would be " + std::to_string(n - generic) + " [DIAG-6]";
+            "elements); nearby, the count would be " + std::to_string(n - generic);
     } else if (sys_.nearSingular(x, blocks, kNearSingular)) {
         rep.unreliable = true;
         rep.unreliableReason =
             "count unreliable here: the geometry is near a special configuration (constraints that are almost "
-            "dependent, e.g. curves that are almost tangent); the true count may be higher [DIAG-6]";
+            "dependent, e.g. curves that are almost tangent); the true count may be higher";
     }
     if (rep.designDof == 0) return rep;
 
@@ -2513,7 +2513,7 @@ DofReport ComponentSystem::computeDofReport() const {
             for (int j : supports[size_t(a)]) overlap |= supports[size_t(b)].count(j) > 0;
             if (overlap) group[size_t(find(int(b)))] = find(int(a));
         }
-    // [DIAG-4] Directions that only move one instance's placement are one group: that instance's
+    // Directions that only move one instance's placement are one group: that instance's
     // placement freedom, described in words ("not placed", "free to rotate about ..."), not one
     // line per translation axis.
     {
@@ -2588,7 +2588,7 @@ DofReport ComponentSystem::computeDofReport() const {
     for (auto& [g, grp] : groups) {
         std::set<int> shown;
         std::set<std::string> owners, placed;
-        // [DIAG-2] Name primitive dimensions when the freedom involves any; otherwise
+        // Name primitive dimensions when the freedom involves any; otherwise
         // placements; sketch geometry only when nothing else moves.
         int tier = 3;
         for (int j : groupUnknowns[g]) {
@@ -2614,7 +2614,7 @@ DofReport ComponentSystem::computeDofReport() const {
             owners.insert(u.owner);
         }
         if (grp.members.empty()) continue;
-        // [DIAG-4] Placement freedom of one instance, in words.
+        // Placement freedom of one instance, in words.
         if (onlyPlacement && placed.size() == 1) {
             std::vector<Eigen::VectorXd> dirs;
             for (Eigen::Index r = 0; r < k; ++r)
@@ -2623,7 +2623,7 @@ DofReport ComponentSystem::computeDofReport() const {
             rep.groups.push_back(grp);
             continue;
         }
-        // Wording [DIAG-3, DIAG-4].
+        // Wording.
         bool onePoint = owners.size() == 1 && grp.members.size() == 2 &&
                         sys_.unknowns[size_t(*groupUnknowns[g].begin())].role == solver::UnknownRole::Geometry &&
                         grp.dof == 2;
@@ -2754,7 +2754,7 @@ std::string ComponentSystem::describePlacementFreedom(const std::string& instPat
            std::to_string(dof - rot) + " translations";
 }
 
-// [DIAG-10] Freedom is information, not a fault: the design still evaluates.
+// Freedom is information, not a fault: the design still evaluates.
 std::string freeValuesNote(int dof) {
     return std::to_string(dof) + (dof == 1 ? " value is" : " values are") +
            " free: the part keeps its current sizes until something sets them";

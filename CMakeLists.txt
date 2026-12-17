@@ -18,8 +18,8 @@ find_package(Eigen3 REQUIRED)
 find_package(BISON 3.8 REQUIRED)
 find_package(FLEX 2.6 REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(LIB3MF REQUIRED IMPORTED_TARGET lib3mf)   # [PLAN-5] 3MF export
-pkg_check_modules(LIBZIP REQUIRED IMPORTED_TARGET libzip)   # [PLAN-5] reading a template 3MF's settings
+pkg_check_modules(LIB3MF REQUIRED IMPORTED_TARGET lib3mf)   # 3MF export
+pkg_check_modules(LIBZIP REQUIRED IMPORTED_TARGET libzip)   # reading a template 3MF's settings
 
 # ---------------------------------------------------------------------------
 # Expression language: flex + bison (C++ skeleton)
@@ -79,7 +79,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# [API-3] The build fails if any registered function lacks a description or
+# The build fails if any registered function lacks a description or
 # an example. api_lint walks the registry and returns non-zero on a gap.
 # ---------------------------------------------------------------------------
 add_executable(api_lint tools/api_lint.cpp)
@@ -92,7 +92,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api_lint.stamp
 add_custom_target(api_lint_check ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/api_lint.stamp)
 
 # ---------------------------------------------------------------------------
-# The GUI application. The MCP server lives inside it ([MCP-1]).
+# The GUI application. The MCP server lives inside it.
 # ---------------------------------------------------------------------------
 # The window's code is a library too, so that tests can drive the views (tests/ui).
 file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
@@ -122,6 +122,6 @@ foreach(src ${TEST_SOURCES})
   target_compile_definitions(${name} PRIVATE ROBOTCAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
   # Offscreen windows, but a real display for OpenGL (render_view draws with it).
-  # Every build-cache hit is checked against a fresh build [BLD-C4].
+  # Every build-cache hit is checked against a fresh build.
   set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DISPLAY=${ROBOTCAD_TEST_DISPLAY};ROBOTCAD_BUILD_CACHE=verify;ROBOTCAD_ANALYSIS_CACHE=verify;ROBOTCAD_POSE_CACHE=verify")
 endforeach()

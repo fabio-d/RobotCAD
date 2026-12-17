@@ -1,5 +1,5 @@
 // Motion: joints, exposure of joints, poses, the mechanism, pose solving and
-// motion checks [JNT-*, JX-*, POSE-*, GM-*, IK-*, CM-*].
+// motion checks.
 #include "api/Motion.h"
 #include "solver/Profile.h"
 #include <cstdio>
@@ -95,7 +95,7 @@ void readRanges(script::CallContext& ctx, const QJSValue& opts, Joint& j) {
         }
         std::string var = v.suffix.empty() ? j.name : j.name + "." + v.suffix;
         throw reject("range_required",
-                     ctx.currentFunction + ": joint " + q(j.name) + " needs a range for " + q(var) + " [JNT-1]",
+                     ctx.currentFunction + ": joint " + q(j.name) + " needs a range for " + q(var),
                      v.suffix.empty() ? "add {range: [-90, 90]} (degrees for angles, millimetres for slides), or {unbounded: true} for a wheel"
                                       : "add {range: {" + v.suffix + ": [lo, hi], ...}} or list it in {unbounded: [\"" + v.suffix + "\"]}",
                      "joints");
@@ -111,7 +111,7 @@ void collectBodies(const geom::BuildResult& built, const eval::Mechanism& m, std
     }
 }
 
-// Deterministic samples for random mode [SCR-7].
+// Deterministic samples for random mode.
 struct Lcg {
     uint64_t s;
     double next() {
@@ -203,7 +203,7 @@ std::map<std::string, double> targetPose(script::CallContext& ctx, const std::st
 }
 
 namespace {
-// [PERF-8] Solved poses, shared by every script and thread: posed measures, views and checks at a
+// Solved poses, shared by every script and thread: posed measures, views and checks at a
 // pose already reached skip the move. Key: the system's content key and the target. A hit sets the
 // joint pins exactly as the move's last step does, so what follows is bit-identical.
 // ROBOTCAD_POSE_CACHE=off disables it, =verify also moves and aborts on any difference.
@@ -307,7 +307,7 @@ void registerMotionFunctions(Registry& r) {
     r.add({.name = "add_joint",
            .category = "motion",
            .readOnly = false,
-           .args = {{"component", "string", "qualified name: the lowest Component that contains both anchors [JNT-7]", false},
+           .args = {{"component", "string", "qualified name: the lowest Component that contains both anchors", false},
                     {"name", "string", "joint name, e.g. \"shaft\", \"pan\"", false},
                     {"type", "\"revolute\" | \"prismatic\" | \"cylindrical\" | \"spherical\" | \"universal\" | \"planar\" | \"free\"", "joint type", false},
                     {"a", "string", "frame anchor on the fixed side, e.g. \"body.shaft_frame\"; its Z axis is the joint axis", false},
@@ -317,16 +317,16 @@ void registerMotionFunctions(Registry& r) {
                      "(angles) or N (slides), e.g. a servo's stall torque from its datasheet (motor joints only); doc required", false}},
            .returns = "{ ok: true, design_dof: number, joint_dof: number, mechanism: string }",
            .summary = "Declare a joint: deliberate motion between two links",
-           .description = "A joint relates the links that carry anchors a and b [JNT-1]: b's frame is a's frame moved "
+           .description = "A joint relates the links that carry anchors a and b: b's frame is a's frame moved "
                           "by the joint variables. revolute: one angle about a's Z axis; prismatic: one slide along a's "
                           "Z; cylindrical: angle and slide; spherical: yaw, pitch, roll; universal: angle_x, angle_y; "
-                          "planar: x, y, angle; free: x, y, z, yaw, pitch, roll (a robot not attached to the world) "
-                          "[JNT-2, JNT-3]. At value 0 the two frames coincide, so place the anchors where the parts "
+                          "planar: x, y, angle; free: x, y, z, yaw, pitch, roll (a robot not attached to the world). "
+                          "At value 0 the two frames coincide, so place the anchors where the parts "
                           "meet at the joint's zero. Variables are named by the joint (\"shaft\") or joint.variable "
-                          "(\"base.x\"). The joint's values are not stored: geometry is evaluated at pose `home` "
-                          "[JNT-10, POSE-2]. Two links are related by mates (then they are one link) or by exactly one "
-                          "joint; a joint inside one link, or one that closes a loop, is rejected in this version "
-                          "[JNT-6]. The moving side must not also be mated to the fixed side.",
+                          "(\"base.x\"). The joint's values are not stored: geometry is evaluated at pose `home`. "
+                          "Two links are related by mates (then they are one link) or by exactly one "
+                          "joint; a joint inside one link, or one that closes a loop, is rejected in this version. "
+                          "The moving side must not also be mated to the fixed side.",
            .reply = "{ ok: true, design_dof, joint_dof: the freedom joints leave, mechanism: links and joints in one line }.",
            .errors = {"unknown joint type", "an anchor that is not a frame", "missing range or doc",
                       "both anchors on one link (already mated)", "a closed loop"},
@@ -360,7 +360,7 @@ void registerMotionFunctions(Registry& r) {
                j.a = fa;
                j.b = fb;
                j.motor = boolField(opts, "motor");
-               if (auto t = numberField(opts, "torque")) {   // [JNT-11]
+               if (auto t = numberField(opts, "torque")) {
                    if (!j.motor) throw badArgument(ctx, "a torque is a motor's: give motor: true too");
                    if (!(*t > 0)) throw badArgument(ctx, "torque must be above 0 (N m for angles, N for slides)");
                    j.torque = *t;
@@ -369,7 +369,7 @@ void registerMotionFunctions(Registry& r) {
                requireDoc(ctx, j.doc, "a joint (what moves, which way is positive, what 0 means)");
                readRanges(ctx, opts, j);
                insertSorted(c.joints, j);
-               // The structure first (links do not need a solve) [JNT-6]: a joint inside one link
+               // The structure first (links do not need a solve): a joint inside one link
                // or closing a loop cannot be solved, and the reason is clearer than "no solution".
                {
                    eval::ComponentSystem pre(ctx.project, *ctx.project.component(comp), ctx.project.resolvedFor(comp));
@@ -486,7 +486,7 @@ void registerMotionFunctions(Registry& r) {
                     {"options", "{ motor?: boolean, torque?: number | null }",
                      "motor: whether a motor drives it; torque: the motor's limit in N m (angles) or N (slides), null = not known", false}},
            .returns = "{ ok: true, motor: boolean, torque: number | null }",
-           .summary = "Mark a joint as driven by a motor, and give the motor's torque [JNT-5, JNT-11]",
+           .summary = "Mark a joint as driven by a motor, and give the motor's torque",
            .description = "Changes a joint's motor flag and the motor's torque limit without removing the joint, so its poses and "
                           "exposures stay. The torque is per variable: N m for angles, N for slides, e.g. a servo's stall torque "
                           "from its datasheet (MG90S: about 0.2 N m). The Gazebo export (export_mesh with format \"sdf\") limits "
@@ -541,10 +541,10 @@ void registerMotionFunctions(Registry& r) {
                      "public name; remap \"pan = shaft - 90deg\" (sign and offset); a narrower range in the exposed units", true}},
            .returns = "{ ok: true, exposed_as: string, range?: [number, number] }",
            .summary = "Make a joint public to parents, optionally renamed, remapped and narrowed",
-           .description = "Exposes a joint so that parents can set it in poses and move it [JX-1]. `remap` gives the "
+           .description = "Exposes a joint so that parents can set it in poses and move it. `remap` gives the "
                           "exposed value as the joint's value with a sign and an offset: \"tilt = -(shaft - 90deg)\" "
-                          "makes tilt 0 where the servo shaft is at 90deg and turns the sign [JX-2]. `range` may "
-                          "narrow the range, never widen it [JX-3]. In the remap, the joint is written by its own "
+                          "makes tilt 0 where the servo shaft is at 90deg and turns the sign. `range` may "
+                          "narrow the range, never widen it. In the remap, the joint is written by its own "
                           "last name (\"shaft\" for \"pan_servo.shaft\").",
            .reply = "{ ok: true, exposed_as, range: the exposed range in degrees or mm }.",
            .errors = {"unknown joint", "a remap that is not +-joint + offset", "a range wider than the joint's", "public name already used"},
@@ -589,7 +589,7 @@ void registerMotionFunctions(Registry& r) {
                                     ctx.currentFunction + ": the range [" + eval::formatJointValue(shownRef, e.lo) + ", " +
                                         eval::formatJointValue(shownRef, e.hi) + "] is wider than " + q(member) + "'s [" +
                                         eval::formatJointValue(shownRef, lo) + ", " + eval::formatJointValue(shownRef, hi) +
-                                        "] in exposed terms; exposure may only narrow it [JX-3]",
+                                        "] in exposed terms; exposure may only narrow it",
                                     {}, "joints");
                    }
                    e.narrowed = true;
@@ -611,14 +611,14 @@ void registerMotionFunctions(Registry& r) {
                     {"doc", "string", "what the pose is for", false},
                     {"options", "{ replace?: boolean }", "replace an existing pose of this name", true}},
            .returns = "{ ok: true, values: { joint: value } }",
-           .summary = "Define a named pose: joint values by name [POSE-1]",
+           .summary = "Define a named pose: joint values by name",
            .description = "A pose sets joint values, by own name, exposed name or \"instance.exposed_name\", and may "
-                          "name poses of child instances ({gripper: \"open\"}) [POSE-5]. Joints it does not set keep "
+                          "name poses of child instances ({gripper: \"open\"}). Joints it does not set keep "
                           "their `home` values. `home` is required for every articulated Component: geometry, checks "
-                          "and views use it unless told otherwise [POSE-2]. Values outside a joint's range are "
-                          "rejected [POSE-6]. The values are by value, for open chains [POSE-3]. Poses are saved only "
+                          "and views use it unless told otherwise. Values outside a joint's range are "
+                          "rejected. The values are by value, for open chains. Poses are saved only "
                           "by you, never by the UI; to save what the user shows in their view, read get_viewer_state "
-                          "first [POSE-7].",
+                          "first.",
            .reply = "{ ok: true, values: every joint the pose sets, in degrees or mm, by exposed name where there is one }.",
            .errors = {"unknown joint or instance pose", "value out of range", "duplicate pose", "missing doc"},
            .guides = {"joints"},
@@ -670,7 +670,7 @@ void registerMotionFunctions(Registry& r) {
                           "(including joints it leaves at `home`), in degrees or mm, by the name this Component uses "
                           "for each joint. Its own poses come first, then those of its instances, named "
                           "\"instance.pose\" (\"head.look_left_up\"): usable wherever a pose name is taken, the rest "
-                          "of the Component at home [POSE-9].",
+                          "of the Component at home.",
            .reply = "array of { name, doc, values: { joint: value }, instance?: the instance whose pose it is, "
                     "defined_in?: its Component, problems?: string[] }.",
            .errors = {"unknown Component"},
@@ -681,7 +681,7 @@ void registerMotionFunctions(Registry& r) {
                const Component& c = ctx.component(comp);
                QVariantList out;
                for (auto& name : eval::reachablePoses(ctx.project, c)) {
-                   // Own poses, then the instances' as "instance.pose" [POSE-9].
+                   // Own poses, then the instances' as "instance.pose".
                    const Component* owner = &c;
                    std::string last = name, inst;
                    for (size_t dot; (dot = last.find('.')) != std::string::npos;) {
@@ -717,12 +717,12 @@ void registerMotionFunctions(Registry& r) {
                     {"options", "{ pose?: string | object, brief?: boolean }",
                      "pose for joint values and axis directions (default home); brief: only summary and text", true}},
            .returns = "{ links, joints, loops, drivers, mechanism_dof, design_dof, flags, problems, summary, text }",
-           .summary = "The kinematic structure: links, joints, drivers, mechanism DOF [GM-*]",
-           .description = "Links are computed, never declared: everything mated together, at any level, is one link "
-                          "[LNK-1]. This is the only way to see them [LNK-6]: use it after mating to confirm which "
-                          "bodies move together. The fixed link is the one holding the Component's own origin "
-                          "[LNK-4]. Joints are listed with their links, range, current value and axis in this "
-                          "Component's frame. Drivers are the motor joints (all joints when none is a motor) [GM-5].",
+           .summary = "The kinematic structure: links, joints, drivers, mechanism DOF",
+           .description = "Links are computed, never declared: everything mated together, at any level, is one link. "
+                          "This is the only way to see them: use it after mating to confirm which "
+                          "bodies move together. The fixed link is the one holding the Component's own origin. "
+                          "Joints are listed with their links, range, current value and axis in this "
+                          "Component's frame. Drivers are the motor joints (all joints when none is a motor).",
            .reply = "{ links: [{ name: \"L0\", fixed, members: instance paths (\"\" = own bodies), bodies: body paths }], "
                     "joints: [{ name, path, exposed_as?, mirrored?: text when positive turns the other way (inside a mirrored instance), type, motor, torque (N m or N, null when not known), links: [a, b], variables: [{ name: as this Component's poses and check_motion take it, "
                     "path: the internal instance path, value, range?, unit }], axis: [x,y,z], origin: [x,y,z] mm, doc }], "
@@ -762,7 +762,7 @@ void registerMotionFunctions(Registry& r) {
                for (auto& mj : mech.joints) {
                    QVariantList vars;
                    for (size_t i = 0; i < mj.variables.size(); ++i) {
-                       // In the exposed terms where the joint is exposed (remap and narrowed range) [JX-3], as
+                       // In the exposed terms where the joint is exposed (remap and narrowed range), as
                        // poses and check_motion take it; otherwise the joint's own.
                        eval::JointRef ref = refs[mj.variables[i]];
                        double value = mj.values[i];
@@ -791,7 +791,7 @@ void registerMotionFunctions(Registry& r) {
                                  {"origin", v3(mj.origin)},
                                  {"doc", QString::fromStdString(mj.joint->decl.doc)}};
                    if (!mj.exposedAs.empty()) m["exposed_as"] = QString::fromStdString(mj.exposedAs);
-                   if (mj.mirrored)   // [MIR-3, MIR-4]
+                   if (mj.mirrored)
                        m["mirrored"] = "positive turns clockwise about the axis seen from its tip (the mirror image of "
                                        "the joint's own sense); remap when exposing to choose the sign";
                    if (mj.joint->pinnedByParent) m["pinned"] = true;
@@ -844,12 +844,12 @@ void registerMotionFunctions(Registry& r) {
                      "goals \"a = b\" between point anchors (or a point and \"(x, y, z)\" in this Component's frame); "
                      "the joints that may move; the starting pose (default home)", false}},
            .returns = "{ reached, residual, values, candidates, limits_hit, near_singular }",
-           .summary = "Find joint values that meet temporary goals (inverse kinematics) [IK-*]",
+           .summary = "Find joint values that meet temporary goals (inverse kinematics)",
            .description = "Moves only the `free` joints, from the starting pose, until the goals hold. Stores nothing: "
-                          "define a pose from the result [IK-2]. Several solutions are returned as candidates, "
-                          "those within the joints' ranges first, then by least joint travel from the start [IK-5]. An unreachable goal is not an error: "
-                          "`reached` is false and `residual` (mm) says how far off it stays [IK-6]. Values outside a "
-                          "joint's range are reported in `limits_hit` [IK-4]. A goal \"tip = target\" uses the anchors' "
+                          "define a pose from the result. Several solutions are returned as candidates, "
+                          "those within the joints' ranges first, then by least joint travel from the start. An unreachable goal is not an error: "
+                          "`reached` is false and `residual` (mm) says how far off it stays. Values outside a "
+                          "joint's range are reported in `limits_hit`. A goal \"tip = target\" uses the anchors' "
                           "points (a frame's origin).",
            .reply = "{ reached: boolean, residual: mm, values: the best candidate's joint values (deg or mm), "
                     "candidates: [{ id, values, residual, travel, limits_hit }], limits_hit: [joint], near_singular: boolean }.",
@@ -873,7 +873,7 @@ void registerMotionFunctions(Registry& r) {
                auto freeKeys = stringListField(ctx, req, "free");
                if (goals.empty()) throw badArgument(ctx, "`goals` is required, e.g. [\"arm.tip_point = target_point\"]");
                if (freeKeys.empty()) throw badArgument(ctx, "`free` lists the joints that may move, e.g. [\"pan\", \"tilt\"]");
-               // [PERF-9] One setup per descent: its own system at the start pose, with the goal rows.
+               // One setup per descent: its own system at the start pose, with the goal rows.
                // The first is built here (it validates the request); the starts run on pool threads,
                // each with its own setup, and are merged below in start order.
                const auto fromTarget = targetPose(ctx, comp, req.property("from"));
@@ -966,7 +966,7 @@ void registerMotionFunctions(Registry& r) {
                    sy.evaluate(sy.values(), {st.goalBlock}, r, nullptr);
                    return true;
                };
-               // Damped least squares in joint space [IK-6]: an unreachable goal ends at the closest pose.
+               // Damped least squares in joint space: an unreachable goal ends at the closest pose.
                auto descend = [&](Setup& st, std::vector<double> qv) -> std::optional<Sol> {
                    auto& sy = st.cs->system();
                    sy.setValues(st.start);
@@ -1079,7 +1079,7 @@ void registerMotionFunctions(Registry& r) {
                    for (size_t i = 0; i < s.j.size(); ++i) t += std::fabs(s.j[i] - startJ[i]) * (freeRefs[i].angle ? 180 / M_PI : 1);
                    return t;
                };
-               // Best residual first (reached ones), then least travel [IK-5].
+               // Best residual first (reached ones), then least travel.
                auto inRange = [&](const Sol& s) {
                    for (size_t i = 0; i < s.j.size(); ++i) {
                        const auto& ref = freeRefs[i];
@@ -1120,7 +1120,7 @@ void registerMotionFunctions(Registry& r) {
                }
                bool near = false;
                if (!sols.empty()) {
-                   // [IK-4] Near a singular position: the goal loses rank in the free joints there.
+                   // Near a singular position: the goal loses rank in the free joints there.
                    sys.setValues(sols[0].x);
                    Eigen::VectorXd r0;
                    if (goalAt(main, sols[0].j, r0)) {
@@ -1160,7 +1160,7 @@ void registerMotionFunctions(Registry& r) {
                      "note: one line shown with the pose, telling the user what to look at; allow_out_of_range: show "
                      "values outside the joints' ranges (what would happen if the range were wider)", true}},
            .returns = "{ shown: boolean, component, values, out_of_range?: string[] }",
-           .summary = "Show the user a Component at a pose in their window: \"look at this now\" [Q-8]",
+           .summary = "Show the user a Component at a pose in their window: \"look at this now\"",
            .description = "Opens the Component in the user's window (or switches to its tab) and sets its pose there, "
                           "marked there as set via MCP, with the note. Use it to point the user at a problem: the pose "
                           "where check_motion found a collision, a solve_pose result, a pose you want them to judge. It "
@@ -1188,7 +1188,7 @@ void registerMotionFunctions(Registry& r) {
                if (ctx.editMode)
                    throw reject("query_only", "show_pose works in query scripts only: it changes the user's view, not the design",
                                 "finish the edit, then call show_pose in a query", "joints");
-               if (ctx.queryChanged)   // [SCR-11] the window shows the design, not this query's what-if
+               if (ctx.queryChanged)   // the window shows the design, not this query's what-if
                    throw reject("query_changed", "show_pose cannot show a query's own changes: the window shows the design, "
                                                  "and this query changed its copy of it",
                                 "call show_pose before changing anything, or make the change in an edit first", "joints");
@@ -1221,10 +1221,10 @@ void registerMotionFunctions(Registry& r) {
            .readOnly = true,
            .args = {},
            .returns = "{ component, pose?, values?, xray }",
-           .summary = "What the user's window shows: the open Component and the joint values they set [Q-6]",
+           .summary = "What the user's window shows: the open Component and the joint values they set",
            .description = "The user poses a mechanism with the sliders and pose buttons of the Motion panel. That is "
                           "view state: nothing is saved. When they ask to keep it (\"save this as `open`\"), read the "
-                          "values here and define the pose yourself [POSE-7, US-5].",
+                          "values here and define the pose yourself.",
            .reply = "{ component: the Component in the current tab (\"\" if none), pose?: the named pose last applied "
                     "(absent once a slider moved), values?: every joint value in degrees or mm, by exposed name where "
                     "there is one (absent when at home), xray: X-ray mode on }.",
@@ -1253,21 +1253,21 @@ void registerMotionFunctions(Registry& r) {
                      "one mode: path (poses in order, `steps` samples per segment, default 10), grid (samples per joint over "
                      "its range; 1 holds it at home; joints not named stay at home), random (number of samples, with `seed`)", false}},
            .returns = "{ samples, clear, problems, segments?, regions?, effective_ranges?, not_checked }",
-           .summary = "Interference and keep-out checks while joints move [CM-*]",
-           .description = "Runs the interference and keep-out tests of check_design at sampled poses [CM-1]. path: "
-                          "linear in joint space between the poses, reported per segment, because order matters "
-                          "[CM-2, CM-6]. grid: steps the named joints over their ranges and reports, for each problem, "
+           .summary = "Interference and keep-out checks while joints move",
+           .description = "Runs the interference and keep-out tests of check_design at sampled poses. path: "
+                          "linear in joint space between the poses, reported per segment, because order matters. "
+                          "grid: steps the named joints over their ranges and reports, for each problem, "
                           "the region of joint values where it occurs. random: samples joint space (deterministic "
-                          "with `seed`) [SCR-7]. Joints not named stay at home; `exclude` keeps joints at home in "
-                          "random mode [CM-3]. The reply states its limits: a clear result covers the samples only, "
-                          "not the motion between them [CM-5]. Cost: each sample moves the parts and tests the pairs from different "
+                          "with `seed`). Joints not named stay at home; `exclude` keeps joints at home in "
+                          "random mode. The reply states its limits: a clear result covers the samples only, "
+                          "not the motion between them. Cost: each sample moves the parts and tests the pairs from different "
                           "links, typically 20-100 ms on small designs and seconds on large assemblies; a script has 120 s "
                           "(time_limit), so keep to a few hundred samples per call and split larger checks.",
            .reply = "{ samples, clear: no problem at any sample, problems: [{ code, message, members, at: first pose "
                     "(joint values), count }], segments?: per path segment { from, to, clear, first_problem_at: "
                     "fraction }, regions?: per problem { message, ranges: { joint: [lo, hi] } }, effective_ranges?: "
                     "{ joint: [lo, hi] }: the clear sampled values around home, moving that joint alone with the others "
-                    "at home (grid) [CM-4], sampled_ranges (random: each joint's range as sampled), not_checked: text }.",
+                    "at home (grid), sampled_ranges (random: each joint's range as sampled), not_checked: text }.",
            .errors = {"no mode or several modes", "unknown joint or pose", "a grid over an unbounded joint"},
            .guides = {"joints", "checks"},
            .setup = "create_component(\"Arm\", \"A plate. Origin at its pivot, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
@@ -1326,7 +1326,7 @@ void registerMotionFunctions(Registry& r) {
                        bool moves = false;
                        for (auto& ps : poses) moves |= std::fabs(ps.at(j.path()) - poses[0].at(j.path())) > 1e-12;
                        if (!moves) continue;
-                       // Sampled over the range the Component sees: an exposure may narrow it [JX-3].
+                       // Sampled over the range the Component sees: an exposure may narrow it.
                        std::string key = j.path();
                        if (auto o = eval::outerJointName(ctx.project, c, j.path())) {
                            key = o->first;
@@ -1364,7 +1364,7 @@ void registerMotionFunctions(Registry& r) {
                        if (n == 1) vs.push_back((home.at(ref.path()) - ref.offset) / ref.scale);   // held at its home value
                        else {
                            for (int i = 0; i < n; ++i) vs.push_back(ref.lo + (ref.hi - ref.lo) * i / (n - 1));
-                           // [CM-4] Home itself is always sampled, so the effective range starts from home and
+                           // Home itself is always sampled, so the effective range starts from home and
                            // not from the grid value nearest to it (which may be in a collision).
                            const double h = (home.at(ref.path()) - ref.offset) / ref.scale;
                            const double eps = 1e-9 * std::max(1.0, ref.hi - ref.lo);
@@ -1412,7 +1412,7 @@ void registerMotionFunctions(Registry& r) {
                            if (bj->pinnedByParent)
                                for (size_t i = 0; i < bj->vars.size(); ++i) pinned |= bj->path(i) == j.path();
                        if (pinned) continue;
-                       // Sampled over the range the Component sees: an exposure may narrow it [JX-3].
+                       // Sampled over the range the Component sees: an exposure may narrow it.
                        std::string key = j.path();
                        if (auto o = eval::outerJointName(ctx.project, c, j.path())) {
                            key = o->first;
@@ -1473,7 +1473,7 @@ void registerMotionFunctions(Registry& r) {
                int unsolved = 0;
                geom::BuildOptions bo;
                bo.tessellate = false;
-               // [PERF-9] The samples in fixed chunks of kChunk, each on a pool thread with its own system
+               // The samples in fixed chunks of kChunk, each on a pool thread with its own system
                // that starts at home and moves through its samples in order. The chunking does not depend
                // on the machine, so the results are the same with any number of threads (ROBOTCAD_THREADS=1
                // runs the chunks one after another); they are merged below in sample order.
@@ -1482,7 +1482,7 @@ void registerMotionFunctions(Registry& r) {
                    std::vector<Problem> found;
                };
                std::vector<SampleResult> results(samples.size());
-               // [PERF-10] Parts in one link are rigidly attached: whether they overlap does not depend on
+               // Parts in one link are rigidly attached: whether they overlap does not depend on
                // the joints. Those pairs are checked once, at home, and that result counts for every
                // sample; each sample checks only pairs from different links.
                const auto mech = eval::analyzeMechanism(*cs);
@@ -1490,7 +1490,7 @@ void registerMotionFunctions(Registry& r) {
                    int la = mech.linkOf(a.instance), lb = mech.linkOf(b.instance);
                    return la >= 0 && la == lb;
                };
-               // [PERF-11] Samples move the home bodies instead of rebuilding (a rebuild at a new pose redoes
+               // Samples move the home bodies instead of rebuilding (a rebuild at a new pose redoes
                // every modifier's boolean: seconds per sample on the dog).
                const geom::BuildResult atHome = geom::build(ctx.project, *cs, bo);
                const std::vector<Problem> rigidFound = geom::checkInterference(comp, atHome, sameLink);
@@ -1618,7 +1618,7 @@ void registerMotionFunctions(Registry& r) {
                }
                if (hasGrid) {
                    m["regions"] = regions;
-                   // [CM-4] Effective range per joint: the clear values next to home, others at any sampled value.
+                   // Effective range per joint: the clear values next to home, others at any sampled value.
                    QVariantMap eff;
                    // Along each joint, the others at the grid value nearest their home value.
                    std::map<std::string, double> nearestHome;
@@ -1674,8 +1674,8 @@ void registerMotionFunctions(Registry& r) {
                m["not_checked"] = QString::fromStdString(
                    "only the " + std::to_string(samples.size()) +
                    " sampled poses were checked: a collision between samples is not excluded, and \"clear\" is not a "
-                   "proof [CM-5]. Interpolation is linear in joint space; where contact decides the motion it can "
-                   "mislead [CM-6]. Clearance is not checked.");
+                   "proof. Interpolation is linear in joint space; where contact decides the motion it can "
+                   "mislead. Clearance is not checked.");
                return reply(ctx, m);
            }});
 }

@@ -1,4 +1,4 @@
-// [PLAN-5] 3MF export of print groups (PLAN_BOM.md, section 8): one 3MF per group, for PrusaSlicer. Each part
+// 3MF export of print groups: one 3MF per group, for PrusaSlicer. Each part
 // of the group is an object named by its part id, turned onto its print face (the layer's print_face anchor, or
 // the largest planar face it can stand on), with its material's colour and `robotcad:part` metadata; its copies
 // are build items laid out in a grid on the bed. A group's template (a PrusaSlicer project 3MF saved from the
@@ -29,7 +29,7 @@ struct PrintExportResult {
     std::vector<GroupExport> groups;  // per group
 };
 
-// [PLAN-8] The print plan's fixed folder: "<project>/print_plan/<Product path>" (a top-level project folder of
+// The print plan's fixed folder: "<project>/print_plan/<Product path>" (a top-level project folder of
 // that name is reserved), holding plan.json and per group "<group>.<project extension>" and its slicer output.
 std::string printPlanDirectory(const Project& project, const std::string& root);
 std::string groupFile(const Project& project, const std::string& root, const std::string& group, const std::string& extension);
@@ -42,15 +42,15 @@ struct ExportOptions {
     std::string templateName;   // a file written anew takes its settings from this template; "" = the default
     bool reset = false;         // write existing files anew from the template (the old one goes to the trash)
     bool dryRun = false;        // write nothing; each group's result says whether it would change (out of date)
-    std::string directory;      // [PLAN-11] previews only: write into this folder instead (files there are written anew)
+    std::string directory;      // previews only: write into this folder instead (files there are written anew)
 };
 // Exports one group (or every group) of a product's print plan into its print plan folder, through the current
 // slicer. Refused when there is no snapshot, it is out of date, or the group is unknown. A group without a file
-// gets one written anew from the template [SLC-6]; an existing file is updated in place [PLAN-7, SLC-7].
+// gets one written anew from the template; an existing file is updated in place.
 PrintExportResult exportPrintGroups(const Project& project, const RootData& data, const std::string& root,
                                     const ExportOptions& options);
 
-// [LASER-1] The product's laser parts (manufacturing_process "laser") as DXF and SVG, one file each per part
+// The product's laser parts (manufacturing_process "laser") as DXF and SVG, one file each per part
 // ("<part id>_x<quantity>"), in `directory` (empty: "<default>/laser"): the outline (outer and inner loops) of the
 // face it lies on (the print face, or its largest planar face), the sheet's corner at (0, 0), mm. `format`: "dxf",
 // "svg" or "both" (empty: both). Warns when a part is not a plain plate.
@@ -70,11 +70,11 @@ struct PrintMesh : slicer::Mesh {
     std::array<double, 3> instanceT{};
     double contactArea = 0;   // mm2 on the bed
 };
-// [PLAN-12] As printed: each sliced part's toolpaths in its own frame (its Component's), mapped back from the bed
+// As printed: each sliced part's toolpaths in its own frame (its Component's), mapped back from the bed
 // through the 3MF item, the object's box, and how the export turned it; the first group and copy that print it.
 struct PrintedPart {
     std::string part, group;
-    int bed = 0, beds = 1;                   // [SLC-14] which bed of its group it was sliced on (0 = the first), of how many
+    int bed = 0, beds = 1;                   // which bed of its group it was sliced on (0 = the first), of how many
     std::vector<slicer::Segment> segments;   // in the part's own frame; object = -1
     std::vector<float> bedZ;                 // per segment: its height above the bed (for "printed up to")
     std::array<double, 3> up{0, 0, 1};       // the bed's +Z (build direction) in the part's frame
@@ -82,15 +82,15 @@ struct PrintedPart {
     double filamentMm = 0, grams = 0;        // fed for one copy: the part itself (no supports, skirt, wipe tower);
                                              // grams -1: unknown (the filament profile has no density)
     double supportMm = 0;                    // fed for its supports
-    std::array<double, 3> centre{};          // [MASS-2] centre of mass (filament-weighted), in its own frame
+    std::array<double, 3> centre{};          // centre of mass (filament-weighted), in its own frame
     bool stale = false;                      // its G-code is out of date
-    // [BOM-10] The copies that are the sliced shape now (product paths); the others (a stale bill of materials) are
+    // The copies that are the sliced shape now (product paths); the others (a stale bill of materials) are
     // noted. The shape itself, for slicedShape(): views and the mass use the toolpaths only on a body of that shape.
     std::vector<std::string> copies;
     std::shared_ptr<const geom::SolidMesh> slicedMesh;
     geom::ShapeFrame slicedFrame;
 };
-// [BOM-10] Whether a body is the shape that was sliced for this part (up to a rotation and a move): false for its
+// Whether a body is the shape that was sliced for this part (up to a rotation and a move): false for its
 // mirror image, or for a copy that has changed since. Only then may its toolpaths, mass or centre stand for the body.
 bool slicedShape(const PrintedPart& pp, const geom::Mesh& body);
 struct AsPrinted {
@@ -102,7 +102,7 @@ struct AsPrinted {
 // Reads every group's G-code (those that exist). Builds the product at home (seconds): run it in the background.
 AsPrinted asPrinted(const Project& project, const RootData& data, const std::string& root);
 
-// [BOM-*] Where each printed part lies when printed (for agents): the face, the down direction in its own frame,
+// Where each printed part lies when printed (for agents): the face, the down direction in its own frame,
 // the area it stands on, its footprint and height. Builds the product at home.
 struct PrintFace {
     std::string face;                        // the anchor, "largest planar face" or "as modelled"

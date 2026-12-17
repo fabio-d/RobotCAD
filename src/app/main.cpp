@@ -1,5 +1,5 @@
 // RobotCAD: a parametric CAD program authored by an AI model through MCP.
-// The MCP server exists while this GUI application runs [MCP-1]; there is no
+// The MCP server exists while this GUI application runs; there is no
 // headless mode.
 //
 // Usage: robotcad [project-directory: else asked, as File > New Project] [--port N] [--no-delete-stale-files] (see --help)
@@ -67,12 +67,12 @@ int main(int argc, char** argv) {
     QCommandLineOption hlOpt("highlight", "Highlight this item id in the opened view, as hovering its outline row does "
                                           "(for checking the UI, e.g. \"layer:shell\").", "id");
     parser.addOption(hlOpt);
-    QCommandLineOption staleOpt("no-delete-stale-files", "[SAVE-7] Keep the files of elements that no longer exist on disk "
+    QCommandLineOption staleOpt("no-delete-stale-files", "Keep the files of elements that no longer exist on disk "
                                                          "without asking (by default a save asks whether to delete them). "
                                                          "Implied with -platform offscreen.");
     parser.addOption(staleOpt);
     parser.process(app);
-    // [PRJ-11] No folder given: the user chooses New Project or Open Project (as in the File menu); Quit exits.
+    // No folder given: the user chooses New Project or Open Project (as in the File menu); Quit exits.
     QString dir = parser.positionalArguments().value(0);
     if (dir.isEmpty()) {
         dir = rc::app::ProjectHost::askAtStart();

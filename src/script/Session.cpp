@@ -68,10 +68,10 @@ std::string scriptText(const QJsonObject& args) {
 Session::Session(Project initial, std::vector<Problem> loadProblems, QObject* parent)
     : QObject(parent), revisions_(std::move(initial)), loadProblems_(std::move(loadProblems)) {
     knownFiles_ = revisions_.current().project->loadedFiles;
-    // [PLAN-6] The products' plan files, checked at load.
+    // The products' plan files, checked at load.
     for (auto& [root, text] : revisions_.current().project->printPlanTexts)
         if (auto d = bom::fromJson(text, nullptr)) bomStore_.set(root, std::move(*d));
-    pool_.setMaxThreadCount(1);       // one call at a time, in arrival order [MCP-2]
+    pool_.setMaxThreadCount(1);       // one call at a time, in arrival order
     pool_.setExpiryTimeout(-1);
     pool_.setStackSize(64 * 1024 * 1024); // deep JavaScript recursion should fail cleanly, not crash
 }
@@ -86,7 +86,7 @@ std::vector<MonitorEntry> Session::monitor() const {
 QFuture<ToolReply> Session::submit(const std::string& tool, const QJsonObject& args, const std::string& source,
                                    const std::string& requestKey) {
     if (source == "mcp") {
-        // [MCP-5] A bounded queue: a client that keeps sending while a long call runs is told to wait,
+        // A bounded queue: a client that keeps sending while a long call runs is told to wait,
         // instead of piling up calls that run minutes later.
         const int before = pendingMcp_.fetch_add(1);
         if (before >= kMaxPendingMcp) {
@@ -168,7 +168,7 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
                                                       : QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString();
     ToolReply reply;
     try {
-        const bool savedBefore = !unsaved();   // [PLAN-6] the design and the plans
+        const bool savedBefore = !unsaved();   // the design and the plans
         reply = dispatch(tool, args, entry);
         savedStateChanged = savedBefore != !unsaved();
     } catch (const Rejection& r) {
@@ -203,7 +203,7 @@ ToolReply Session::call(const std::string& tool, const QJsonObject& args, const 
     entry.reply = reply;
     {
         std::lock_guard lock(monitorMutex_);
-        monitor_.push_back(entry);   // in memory only [UI-MON4]
+        monitor_.push_back(entry);   // in memory only
     }
     emit monitorChanged();
     solver::profile::report(("after " + tool).c_str());
@@ -238,14 +238,14 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
     reply.isError = !r.ok;
     if (r.ok) reply.show = r.show;
     if (r.ok && edit && r.project) {
-        // [SCR-3] One successful edit is exactly one revision.
+        // One successful edit is exactly one revision.
         Revision rv = revisions_.pushEdit(std::move(*r.project), "edit", entry.callId);
         for (auto& [qn, problems] : r.validated) eval::rememberValidation(rv.project, qn, problems);
         entry.revisionId = rv.id;
         reply.text += "\nrevision #" + std::to_string(rv.id);
         reply.text += " (unsaved)";
     }
-    if (total >= 10) {   // [SCR-T1] where a long call's time went
+    if (total >= 10) {   // where a long call's time went
         char buf[160];
         std::snprintf(buf, sizeof buf, "\ntime: %.0f s (script %.0f s, of a limit of %d s; rebuild and checks after it %.0f s)",
                       total, r.scriptSeconds, limits.timeoutMs / 1000, std::max(0.0, total - r.scriptSeconds));
@@ -257,7 +257,7 @@ ToolReply Session::runScriptTool(const std::string& source, bool edit, MonitorEn
 ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, MonitorEntry& entry) {
     const auto& reg = api::Registry::instance();
     if (tool == "query" || tool == "edit") {
-        // [SCR-T1] An optional time limit for this call, in seconds.
+        // An optional time limit for this call, in seconds.
         std::optional<double> limit;
         if (args.contains("time_limit")) {
             const double v = args.value("time_limit").toDouble(-1);
@@ -311,7 +311,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
     if (tool == "save") {
         auto cur = revisions_.current();
         if (cur.project->root.empty()) return {"This project has no directory; it cannot be saved.", {}, true};
-        // [PLAN-6] The products' BOM data goes with the design, stale or not (its key is saved with it).
+        // The products' BOM data goes with the design, stale or not (its key is saved with it).
         std::map<std::string, std::string> plans;
         std::string hints;
         for (auto& root : bomStore_.roots()) {
@@ -342,7 +342,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         return {text + hints, {}, false};
     }
     if (tool == "update_bom") {
-        // [BOM-8] A direct tool: builds, groups and draws the product's parts and stores the snapshot, outside
+        // A direct tool: builds, groups and draws the product's parts and stores the snapshot, outside
         // the design (no revision, no undo).
         const std::string root = args.value("root").toString().toStdString();
         auto cur = revisions_.current();
@@ -355,10 +355,10 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         auto before = bomStore_.get(root);
         bom::Snapshot s = bom::compute(*cur.project, root);
         std::string text = bom::changes(before && before->snapshot ? &*before->snapshot : nullptr, s);
-        // [PLAN-9] Renamed parts: the plan, the notes and (at the next export) the groups' files follow.
+        // Renamed parts: the plan, the notes and (at the next export) the groups' files follow.
         const auto renames = before && before->snapshot ? bom::renamedParts(*before->snapshot, s) : std::map<std::string, std::string>{};
         std::string followed;
-        for (auto& p : s.parts)   // [PLAN-10] into the thumbnail cache now (they are not saved with the plan)
+        for (auto& p : s.parts)   // into the thumbnail cache now (they are not saved with the plan)
             if (!p.thumbnail.empty()) bom::cacheThumbnail(bom::thumbnailKey(p, s.componentKeys), p.thumbnail);
         bomStore_.update(root, [&](bom::RootData& rd) {
             rd.snapshot = std::move(s);
@@ -374,7 +374,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         return {text, {}, false};
     }
     if (tool == "edit_print_plan" || tool == "set_part_note") {
-        // [PLAN-2] Direct tools: the plans are not part of the design (no revision, no undo).
+        // Direct tools: the plans are not part of the design (no revision, no undo).
         const std::string root = args.value("root").toString().toStdString();
         auto cur = revisions_.current();
         const Component* c = cur.project->component(root);
@@ -411,7 +411,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         }
     }
     if (tool == "export_print_plan") {
-        // [PLAN-5] A direct tool: writes 3MF files (one per print group), outside the design and the plans.
+        // A direct tool: writes 3MF files (one per print group), outside the design and the plans.
         const std::string root = args.value("root").toString().toStdString();
         auto cur = revisions_.current();
         if (root.empty() || !cur.project->component(root))
@@ -428,7 +428,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         return {r.text, {}, !r.ok};
     }
     if (tool == "export_laser") {
-        // [LASER-1] A direct tool: writes DXF and SVG files of the product's laser parts.
+        // A direct tool: writes DXF and SVG files of the product's laser parts.
         const std::string root = args.value("root").toString().toStdString();
         auto cur = revisions_.current();
         if (root.empty() || !cur.project->component(root))
@@ -442,7 +442,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         return {r.text, {}, !r.ok};
     }
     if (tool == "export_mesh") {
-        // [EXM-1] A direct tool: it writes files, outside the undoable design [TOOL-2].
+        // A direct tool: it writes files, outside the undoable design.
         auto cur = revisions_.current();
         api::MeshExportRequest req;
         req.component = args.value("component").toString().toStdString();
@@ -466,7 +466,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
                 if (p.severity == Severity::Error) return {p.text(), {}, true};
             req.poseLabel = "`" + pose + "`";
         }
-        // [SDF-1] format "sdf": `file` is the Gazebo model's folder.
+        // format "sdf": `file` is the Gazebo model's folder.
         const QString format = args.value("format").toString().toLower();
         if (!format.isEmpty() && format != "sdf" && format != "stl" && format != "obj" && format != "html")
             return {"export_mesh: `format` is \"sdf\" (a Gazebo model folder), or left out (the file's extension decides).", {}, true};
@@ -485,7 +485,7 @@ ToolReply Session::dispatch(const std::string& tool, const QJsonObject& args, Mo
         return {r.text, {}, !r.ok};
     }
     if (tool == "add_blueprint") {
-        // [BP-2] A direct tool (it reads a file), but it changes the design: one revision, undoable.
+        // A direct tool (it reads a file), but it changes the design: one revision, undoable.
         auto cur = revisions_.current();
         auto r = api::addBlueprint(*cur.project, args);
         Revision rv = revisions_.pushEdit(std::move(r.project), "add_blueprint", entry.callId);
@@ -567,9 +567,9 @@ std::string Session::serverInstructions() {
 
 std::string Session::editPrintPlan(const std::string& root, const QVariantList& ops) {
     auto cur = revisions_.current();
-    // [PLAN-8] The groups' files follow their group: renamed with it, to the trash when it is deleted.
+    // The groups' files follow their group: renamed with it, to the trash when it is deleted.
     const slicer::Slicer& sl = slicer::current();
-    // The project, and the output of each bed ([SLC-14] "<group>.gcode", "<group>.bed2.gcode", ...).
+    // The project, and the output of each bed ("<group>.gcode", "<group>.bed2.gcode", ...).
     std::vector<std::pair<std::string, int>> exts{{sl.projectExtension(), 0}};
     for (int b = 0; b < 64; ++b) exts.push_back({sl.outputExtension(), b});
     auto fileOf = [&](const std::string& g, const std::pair<std::string, int>& e) {
@@ -648,7 +648,7 @@ std::string Session::guide(const std::string& topic, bool* found) {
     }
     if (topic == "reference") {
         const auto& reg = api::Registry::instance();
-        std::string s = "# reference\nEvery script function, from the same registration as the bindings [API-2].\n\n";
+        std::string s = "# reference\nEvery script function, from the same registration as the bindings.\n\n";
         for (auto& f : reg.all()) s += reg.describe(f) + "\n";
         return s;
     }

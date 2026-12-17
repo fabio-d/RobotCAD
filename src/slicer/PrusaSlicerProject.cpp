@@ -1,5 +1,5 @@
-// [SLC-6, SLC-7] PrusaSlicer project files (3MF): a print group's file written anew from a template, and updated in
-// place keeping what the user did in PrusaSlicer ([PLAN-7]; moved here from api/PrintExport.cpp).
+// PrusaSlicer project files (3MF): a print group's file written anew from a template, and updated in
+// place keeping what the user did in PrusaSlicer (; moved here from api/PrintExport.cpp).
 #include "slicer/PrusaSlicer.h"
 
 #include "io/Zip.h"
@@ -62,7 +62,7 @@ bool replaceZipEntries(const std::string& zipPath, const std::map<std::string, s
     return true;
 }
 
-// [SLC-15] A 3MF written by lib3mf made a PrusaSlicer project: slic3rpe:Version3mf in the model and
+// A 3MF written by lib3mf made a PrusaSlicer project: slic3rpe:Version3mf in the model and
 // Metadata/Slic3r_PE_model.config with each object's name, copies and one printed volume.
 bool markAsPrusaSlicerProject(const std::string& file, std::string& error) {
     std::string model;
@@ -144,7 +144,7 @@ bool markAsPrusaSlicerProject(const std::string& file, std::string& error) {
     return replaceZipEntries(file, {{"3D/3dmodel.model", m.toStdString()}, {"Metadata/Slic3r_PE_model.config", config.toStdString()}}, error);
 }
 
-// [SLC-14] PrusaSlicer 2.9's beds: the first at the origin, the others in a grid beside it, each a bed and a fifth
+// PrusaSlicer 2.9's beds: the first at the origin, the others in a grid beside it, each a bed and a fifth
 // apart (its MultipleBeds layout: bed n at grid cell (x, y), filled by growing squares). An item is on the bed
 // whose area holds the middle of its footprint (the nearest bed when it lies in a gap).
 constexpr double kBedGap = 1.0 / 5.0;
@@ -338,13 +338,13 @@ ProjectResult PrusaSlicer::updateProject(const ProjectRequest& r, bool dryRun) c
         if (name.empty()) name = modelNames.count(id) ? modelNames[id] : "";
         if (!name.empty() && ourIds.count(name)) byPart[name].push_back(id);
         else if (auto al = r.aliases.find(name); !name.empty() && al != r.aliases.end() && ourIds.count(al->second)) {
-            byPart[al->second].push_back(id);   // [PLAN-9] a renamed part: its object is renamed in place
+            byPart[al->second].push_back(id);   // a renamed part: its object is renamed in place
             renameObjects[id] = {name, al->second};
         } else if (static const QRegularExpression partId(R"(^[A-Za-z_]\w*(::[A-Za-z_]\w*)*\.[A-Za-z_]\w*$)");
                    partId.match(QString::fromStdString(name)).hasMatch() &&
                    !QString::fromStdString(name).contains(QRegularExpression(R"(\.(stl|obj|3mf|amf|step|stp|svg)$)",
                                                                              QRegularExpression::CaseInsensitiveOption))) {
-            // [SLC-16] Named like a part, but none of the product's (a part since deleted, one of another design,
+            // Named like a part, but none of the product's (a part since deleted, one of another design,
             // or the user's own): kept, as everything not ours, but said, since it is printed with the rest.
             staleParts.insert(name);
         }
@@ -821,7 +821,7 @@ ProjectResult PrusaSlicer::newProject(const ProjectRequest& r) const {
         res.error = std::string("cannot write it: ") + e.what();
         return res;
     }
-    // [SLC-15] PrusaSlicer's own form: its format version (without it PrusaSlicer takes the file for another
+    // PrusaSlicer's own form: its format version (without it PrusaSlicer takes the file for another
     // program's: one object gets the file's name, an object's copies become separate objects) and its object file
     // with each object's name and copies, so the names that updateProject matches by survive a save in PrusaSlicer.
     if (!markAsPrusaSlicerProject(r.file, res.error)) return res;

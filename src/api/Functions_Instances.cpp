@@ -112,7 +112,7 @@ Operand operand(script::CallContext& ctx, eval::ComponentSystem& cs, std::option
     Operand o;
     if (v.isString()) {
         o.text = v.toString().toStdString();
-        // [QRY-7] A query anchor: one planar face is a plane; one straight or circular edge, or one
+        // A query anchor: one planar face is a plane; one straight or circular edge, or one
         // cylindrical face, is an axis; anything else is measured as geometry, like a body.
         const Anchor* an = cs.component().anchor(o.text);
         if (an && (an->type == "faces" || an->type == "edges")) {
@@ -235,11 +235,11 @@ void registerInstanceFunctions(Registry& r) {
                      "\"mirroring\": its frames become left-handed)", false}},
            .returns = "{ ok: true, design_dof_added: 6, exposes: { dimensions, anchors, layers } }",
            .summary = "Add an instance of another Component (an object of that class)",
-           .description = "Adds an instance [INS-1]. It starts at the Component's origin with six free placement DOF "
-                          "[INS-2]; mate it to place it (guide \"mates\"). Only the members the child exposes can be "
-                          "used from here [EXP-6]; the reply lists them. A Component cannot contain itself, directly "
-                          "or through others [CMP-3]. The child's free exposed dimensions become unknowns here "
-                          "[SOL-3]. With `mirror` the instance is the Component's mirror image [MIR-1]: a different "
+           .description = "Adds an instance. It starts at the Component's origin with six free placement DOF; "
+                          "mate it to place it (guide \"mates\"). Only the members the child exposes can be "
+                          "used from here; the reply lists them. A Component cannot contain itself, directly "
+                          "or through others. The child's free exposed dimensions become unknowns here. "
+                          "With `mirror` the instance is the Component's mirror image: a different "
                           "manufactured part, whose frames are mirrored (left-handed) and cannot be fixed to ordinary "
                           "frames, and whose joints turn the other way; read guide \"mirroring\" first.",
            .reply = "{ ok: true, design_dof_added: 6, exposes: the child's public dimensions, anchors and layers }.",
@@ -261,7 +261,7 @@ void registerInstanceFunctions(Registry& r) {
                if (contains(ctx.project, of, comp, seen))
                    throw reject("cycle", "add_instance: " + q(of) + " contains " + q(comp) +
                                              " (directly or through other Components), so " + q(comp) +
-                                             " cannot contain it [CMP-3]",
+                                             " cannot contain it",
                                 {}, "instances");
                Component& c = ctx.editComponent(comp);
                requireIdentifier(ctx, name, "an instance");
@@ -278,14 +278,14 @@ void registerInstanceFunctions(Registry& r) {
                requireDoc(ctx, in.doc, "an instance");
                in.reference = boolField(opts, "reference");
                in.requires_ = field(opts, "requires").value_or("");
-               // [JX-4] Pinned to one of the child's poses: rigid here.
+               // Pinned to one of the child's poses: rigid here.
                in.pose = field(opts, "pose").value_or("");
-               // [MIR-1] The plane is named explicitly; there is no default.
+               // The plane is named explicitly; there is no default.
                in.mirror = field(opts, "mirror").value_or("");
                if (!in.mirror.empty() && eval::mirrorAxis(in.mirror) < 0)
                    throw reject("invalid_mirror",
                                 "add_instance: mirror must be a plane of the Component's own origin frame: \"origin.xy\", "
-                                "\"origin.xz\" or \"origin.yz\", not " + q(in.mirror) + " [MIR-1]",
+                                "\"origin.xz\" or \"origin.yz\", not " + q(in.mirror),
                                 "pick the plane the mirror image is reflected across, in the child's frame: for a part "
                                 "built with +Y outward, origin.xz makes the other side's part", "mirroring");
                if (!in.pose.empty() && !eval::poseExists(ctx.project, child, in.pose))
@@ -304,7 +304,7 @@ void registerInstanceFunctions(Registry& r) {
                insertSorted(c.instances, in);
                QVariantMap m{{"ok", true}, {"design_dof_added", 6}, {"exposes", exposedSummary(child)}};
                if (!in.mirror.empty()) {
-                   // [MIR-4] Say what mirroring means here, every time.
+                   // Say what mirroring means here, every time.
                    m["mirrored"] = QString::fromStdString(
                        q(name) + " is the mirror image of " + q(of) + " across its own " + in.mirror +
                        ": a different manufactured part (exported as \"" + of + " (mirrored)\"). Its frames, origin "
@@ -327,8 +327,8 @@ void registerInstanceFunctions(Registry& r) {
                                                                     "an enum value; null removes the binding", false}},
            .returns = "{ ok: true }",
            .summary = "Bind (or unbind) a parameter of an instance",
-           .description = "Parameters flow down [EVAL-1]: an instance's parameter is bound from the containing "
-                          "Component's parameters, never from dimensions [EVAL-2]. Unbound parameters take their "
+           .description = "Parameters flow down: an instance's parameter is bound from the containing "
+                          "Component's parameters, never from dimensions. Unbound parameters take their "
                           "default.",
            .reply = "{ ok: true }.",
            .errors = {"unknown instance or parameter", "a binding that refers to a dimension"},
@@ -363,11 +363,11 @@ void registerInstanceFunctions(Registry& r) {
                     {"options", "{ candidate?: string }", "confirmation of an earlier proposal", true}},
            .returns = "{ design_dof: number, free?: string[], chosen?: string }",
            .summary = "Move a free instance (change its starting placement)",
-           .description = "The model's equivalent of dragging [START-4]: changes only the instance's stored "
+           .description = "The model's equivalent of dragging: changes only the instance's stored "
                           "placement, then solves to the nearest solution, so directions fixed by mates snap back. "
                           "Use it to bring an instance near the intended branch before a mate, or to set the value of "
                           "a placement DOF you leave free on purpose. If the solve moves anything else, it needs "
-                          "confirmation [AMB-6].",
+                          "confirmation.",
            .reply = "{ design_dof, free: remaining freedom, chosen }.",
            .errors = {"unknown instance", "not free (its mates fix the moved directions)", "no solution found",
                       "proposal (script aborted)"},
@@ -419,7 +419,7 @@ void registerInstanceFunctions(Registry& r) {
                      "public name at every level (default: the member's name); kind when the name is ambiguous", true}},
            .returns = "{ ok: true, exposed: string[] }",
            .summary = "Expose a deep member through several levels in one call",
-           .description = "Encapsulation costs one exposure per level; this does them all [EXP-8]: it exposes the "
+           .description = "Encapsulation costs one exposure per level; this does them all: it exposes the "
                           "member in its own Component (if not yet), then in every Component on the path, under the "
                           "same public name. Exposures that already exist with that name are kept.",
            .reply = "{ ok: true, exposed: \"Component: member as name\" for each exposure made }.",
@@ -490,7 +490,7 @@ void registerInstanceFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false}},
            .returns = "{ name, component, reference?, origin, z_axis, x_axis, children }[]",
            .summary = "The instances of a Component, recursively, with their placements",
-           .description = "Expands instances into the tree of [CMP-4]: every instance with its Component and its "
+           .description = "Expands instances into a tree: every instance with its Component and its "
                           "solved placement in the top Component's frame.",
            .reply = "array of { name: instance path, component, reference, origin: [x,y,z] mm, x_axis, z_axis: unit "
                     "vectors of the instance's frame, children: the same, recursively }.",
@@ -532,21 +532,21 @@ void registerInstanceFunctions(Registry& r) {
                      "an anchor (\"cyl.top_frame\", \"tip_point\") or bodies; {instance} alone is its parts, "
                      "construction bodies only with include_construction", false},
                     {"b", "string | { instance?: string, layer?: string, body?: string, include_construction?: boolean }", "the same", false},
-                    {"options", "{ pose?: string | object }", "a pose name or joint values ({pan: 30}); default home [ME-2]", true}},
+                    {"options", "{ pose?: string | object }", "a pose name or joint values ({pan: 30}); default home", true}},
            .returns = "{ distance?, signed_distance?, angle_deg?, min_distance?, transform?: { translation, rotation, axis, angle_deg } }",
            .summary = "Measure between anchors and bodies (numbers, not pictures)",
-           .description = "Verification is numeric [PRI-5]. Between two points: the distance. Point and plane: the "
+           .description = "Verification is numeric. Between two points: the distance. Point and plane: the "
                           "signed distance (positive on the normal side). Point and axis: the distance to the line. "
                           "Two axes or planes: the angle between them and, if parallel, their distance. Two frames: "
-                          "the distance between origins and the full transform of b in a's frame [ME-1]. With "
+                          "the distance between origins and the full transform of b in a's frame. With "
                           "bodies ({instance}, {layer}, {body}): the minimum distance (0 when they touch or overlap, or "
                           "when one is inside the other; then `inside` is true). {instance} alone means the instance's parts, as in "
                           "get_bounding_box: its construction bodies (a hole's cutting volume, a keep-out) count only with "
                           "{instance, include_construction: true}, or when you name their layer or body. A query anchor (declare_query) "
-                          "works too [QRY-7]: one planar face is a plane, one straight or circular edge or one "
+                          "works too: one planar face is a plane, one straight or circular edge or one "
                           "cylindrical face is an axis (a circle's axis passes through its centre), anything else is "
                           "measured like a body. "
-                          "There is no mass, volume or centre of mass [ME-4].",
+                          "There is no mass, volume or centre of mass.",
            .reply = "distances in mm, angles in degrees; transform: translation [x,y,z] mm and rotation (3 rows) of b "
                     "in a's frame, and the same rotation as axis + angle_deg.",
            .errors = {"unknown anchor (did you mean)", "no body matches", "unknown pose or joint"},
@@ -557,7 +557,7 @@ void registerInstanceFunctions(Registry& r) {
                std::string comp = argString(ctx, a, 0, "component");
                QJSValue opts = argObject(ctx, a, 3, "options");
                if (a.size() < 3) throw badArgument(ctx, "measure needs two operands");
-               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));   // [ME-2]
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));
                eval::ComponentSystem& cs = *csp;
                std::optional<geom::BuildResult> built;
                Operand A = operand(ctx, cs, built, a[1], "a"), B = operand(ctx, cs, built, a[2], "b");
@@ -641,7 +641,7 @@ void registerInstanceFunctions(Registry& r) {
                      "bodies count only when their layer is named or include_construction is true; pose: a pose name or joint values (default home)", true}},
            .returns = "{ min: number[3], max: number[3], size: number[3] }",
            .summary = "Axis-aligned bounding box in the Component's frame",
-           .description = "The tight box around the selected bodies, in mm, in the Component's frame [ME-3]. By default "
+           .description = "The tight box around the selected bodies, in mm, in the Component's frame. By default "
                           "only parts count (material layers of the product), not ghosted operands, keep-outs or "
                           "reference instances.",
            .reply = "{ min, max, size: [x, y, z] in mm }.",
@@ -664,7 +664,7 @@ void registerInstanceFunctions(Registry& r) {
                    layer = layer.substr(sl + 1);
                }
                bool construction = boolField(opts, "include_construction");
-               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));   // [ME-3]
+               auto csp = systemAtPose(ctx, comp, opts.isUndefined() ? QJSValue() : opts.property("pose"));
                eval::ComponentSystem& cs = *csp;
                geom::BuildOptions bo;
                bo.tessellate = false;
@@ -678,7 +678,7 @@ void registerInstanceFunctions(Registry& r) {
                    // Parts only, unless a construction layer is named or asked for: the ghosted
                    // operands and keep-outs are not part of the object's size.
                    if ((b.construction || b.reference) && layer.empty() && !construction) continue;
-                   if (!b.route.empty() && layer.empty()) continue;   // [CAB-2] cables are not the object's size
+                   if (!b.route.empty() && layer.empty()) continue;   // cables are not the object's size
                    lo = lo.cwiseMin(Eigen::Vector3d(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2]));
                    hi = hi.cwiseMax(Eigen::Vector3d(b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]));
                    ++n;
@@ -703,7 +703,7 @@ void registerInstanceFunctions(Registry& r) {
                       "corners: { top_left, top_right, bottom_left, bottom_right }, view }[]",
            .summary = "The Component's blueprints (reference images) and where they lie",
            .description = "Blueprints are reference images (technical drawings, photos) a Component carries to trace "
-                          "geometry over [BP-1]; add them with the add_blueprint tool (not a script function: it reads "
+                          "geometry over; add them with the add_blueprint tool (not a script function: it reads "
                           "an image file). Each is listed with its placement: the plane it lies on (`on`: a standard "
                           "view through the origin, or a frame anchor), the image's right, up and towards-the-viewer "
                           "directions, its size in mm and mm per pixel, and the corners of the shown part (the crop) in "
@@ -775,35 +775,35 @@ void registerInstanceFunctions(Registry& r) {
                      "shows construction layers (hidden by default; naming one in items shows it too)", true}},
            .returns = "{ handle: string, rulers: { label, from, to, true_mm, projected_mm: number[] }[] }",
            .summary = "Render 3D views; returns a handle for attach() and the ruler table",
-           .description = "Draws the Component with its instances [RV-*]. Several cameras in one call are tiled into "
-                          "one image [RV-1]; a camera can sit on a frame anchor, looking along its +z with +y up "
-                          "[RV-2], or at an `eye` point; `look_at` (a point: an anchor expression or [x, y, z] mm) turns it "
+           .description = "Draws the Component with its instances. Several cameras in one call are tiled into "
+                          "one image; a camera can sit on a frame anchor, looking along its +z with +y up, "
+                          "or at an `eye` point; `look_at` (a point: an anchor expression or [x, y, z] mm) turns it "
                           "towards that point, `up` sets the image's up (default the frame's +y, else +Z), `fov` in degrees "
-                          "(default 50; smaller zooms in) [RV-10]. `region` [u0, v0, u1, v1] (normalised, 0, 0 top left) zooms "
-                          "every view onto that part of the image it would show without it, to see a detail [RV-11]. Items are an instance path (\"cyl\"), a layer of this Component (\"solid\") or "
+                          "(default 50; smaller zooms in). `region` [u0, v0, u1, v1] (normalised, 0, 0 top left) zooms "
+                          "every view onto that part of the image it would show without it, to see a detail. Items are an instance path (\"cyl\"), a layer of this Component (\"solid\") or "
                           "\"instance/layer\"; each can be recoloured, drawn as contour only, on top of everything, "
-                          "transparent, highlighted or hidden [RV-3]. `section` cuts away everything on the normal "
-                          "side of a plane anchor [RV-4]. `anchors` draws anchors with their names [RV-5]. Rulers "
+                          "transparent, highlighted or hidden. `section` cuts away everything on the normal "
+                          "side of a plane anchor. `anchors` draws anchors with their names. Rulers "
                           "are drawn in the colour you give each one (required; distinct from each other and from the red, green and "
                           "blue of anchor axes), with only their label (A, B, ... unless you name them); their numbers are in "
                           "the reply: the true 3D distance and the distance as drawn in each image, so "
-                          "foreshortening is never misread and no number is hidden by geometry [RV-6]. `highlight` shows query "
+                          "foreshortening is never misread and no number is hidden by geometry. `highlight` shows query "
                           "anchors (declare_query): matched faces in the colour you give, matched edges as thick lines "
                           "drawn on top, and a letter at each match; the reply's `highlights` table says which letter is "
-                          "which query and lists the labels it found [QRY-6]. `pose` draws a named pose or joint values; `poses` draws several, "
-                          "the first normally and the others ghosted over it [RV-7]. Blueprints (the Component's reference images, "
+                          "which query and lists the labels it found. `pose` draws a named pose or joint values; `poses` draws several, "
+                          "the first normally and the others ghosted over it. Blueprints (the Component's reference images, "
                           "list_blueprints) appear behind the Component in an orthographic view looking straight at them: "
                           "their standard view, or view \"blueprint:<name>\" for any blueprint; `region` [u0, v0, u1, v1] (normalised image "
                           "coordinates, like add_blueprint's crop) zooms a blueprint view onto that part of its image, to read "
-                          "small print [BP-7]; `blueprints` "
+                          "small print; `blueprints` "
                           "false leaves them out, or sets their opacity (0..1), the scene's opacity over them (scene_opacity, to see the "
-                          "drawing through the model) and over: true to draw them on top of the scene [BP-4]. `as_printed` draws each sliced "
+                          "drawing through the model) and over: true to draw them on top of the scene. `as_printed` draws each sliced "
                           "printed part as its toolpaths from the print plan's G-code (the part itself: no supports), coloured by "
                           "feature like the slicer's preview, mapped back onto every copy at the pose; the reply's `as_printed` lists "
-                          "them (group, height, filament, grams) [PLAN-12]. `print_faces` (true, or a colour) outlines on top the face "
+                          "them (group, height, filament, grams). `print_faces` (true, or a colour) outlines on top the face "
                           "each printed part stands on when printed. A query used by a fillet or chamfer is shown as found at "
-                          "that feature's step (the edges it rounded away), with `at_step` naming the feature [QRY-11]. Reference instances and construction layers are "
-                          "ghosted. Pass the reply (or its handle) to attach() to see the image [RV-9]. Views are drawn with "
+                          "that feature's step (the edges it rounded away), with `at_step` naming the feature. Reference instances and construction layers are "
+                          "ghosted. Pass the reply (or its handle) to attach() to see the image. Views are drawn with "
                           "OpenGL, like the 3D window.",
            .reply = "{ handle: for attach(), rulers: per ruler its label, from, to, true_mm and projected_mm (one per "
                     "camera, in order), highlights?: per highlight its label, query, colour, kind, expected, found and "
@@ -828,7 +828,7 @@ void registerInstanceFunctions(Registry& r) {
                req.width = int(numberField(o, "width").value_or(640));
                req.height = int(numberField(o, "height").value_or(480));
                if (req.width < 64 || req.height < 64 || req.width > script::kMaxImageSide || req.height > script::kMaxImageSide)
-                   throw badArgument(ctx, "image size must be between 64 and " + std::to_string(script::kMaxImageSide) + " pixels per side [REP-7]");
+                   throw badArgument(ctx, "image size must be between 64 and " + std::to_string(script::kMaxImageSide) + " pixels per side");
                if (auto v = field(o, "view")) req.cameras.push_back(render::CameraSpec{*v});
                for (auto& v : stringListField(ctx, o, "views")) req.cameras.push_back(render::CameraSpec{v});
                QJSValue cams = o.property("cameras");
@@ -847,7 +847,7 @@ void registerInstanceFunctions(Registry& r) {
                        QJSValue c = cams.property(quint32(i));
                        render::CameraSpec cs;
                        cs.anchor = field(c, "anchor").value_or("");
-                       // [RV-10] A point: an anchor expression, or [x, y, z] in mm.
+                       // A point: an anchor expression, or [x, y, z] in mm.
                        auto pointField = [&](const char* key, std::string& expr, std::optional<Eigen::Vector3d>& xyz) {
                            QJSValue v = c.property(key);
                            if (v.isUndefined() || v.isNull()) return;
@@ -933,7 +933,7 @@ void registerInstanceFunctions(Registry& r) {
                        req.rulers.push_back(rs);
                    }
                }
-               // [QRY-6] Highlighted query anchors: a colour each, chosen by the caller, a letter in the image.
+               // Highlighted query anchors: a colour each, chosen by the caller, a letter in the image.
                QJSValue hl = o.property("highlight");
                if (!hl.isUndefined() && !isArrayLike(hl))
                    throw badArgument(ctx, "highlight is an array of { query, colour, label? }");
@@ -954,7 +954,7 @@ void registerInstanceFunctions(Registry& r) {
                }
                req.section = field(o, "section").value_or("");
                req.title = comp;
-               // [BP-7] Zoom on a region of a blueprint: [u0, v0, u1, v1], normalised like add_blueprint's crop.
+               // Zoom on a region of a blueprint: [u0, v0, u1, v1], normalised like add_blueprint's crop.
                if (QJSValue rg = o.isUndefined() ? QJSValue() : o.property("region"); !rg.isUndefined()) {
                    if (!isArrayLike(rg) || rg.property("length").toInt() != 4)
                        throw badArgument(ctx, "region is [u0, v0, u1, v1]: the top-left and bottom-right corners, from 0 to 1, "
@@ -969,7 +969,7 @@ void registerInstanceFunctions(Registry& r) {
                    if (g[2] <= g[0] || g[3] <= g[1]) throw badArgument(ctx, "region: u1 must be greater than u0, and v1 greater than v0");
                    req.region = g;
                }
-               // [BP-4] Blueprints: on by default; false, or how to blend them.
+               // Blueprints: on by default; false, or how to blend them.
                if (QJSValue bp = o.isUndefined() ? QJSValue() : o.property("blueprints"); !bp.isUndefined()) {
                    if (bp.isBool()) req.blueprints = bp.toBool();
                    else if (bp.isObject()) {
@@ -978,7 +978,7 @@ void registerInstanceFunctions(Registry& r) {
                        req.blueprintsOver = boolField(bp, "over");
                    } else throw badArgument(ctx, "blueprints is true, false or { opacity?, scene_opacity?, over? }");
                }
-               // [RV-7] A pose, or several: the first drawn normally, the others ghosted.
+               // A pose, or several: the first drawn normally, the others ghosted.
                QJSValue poses = o.isUndefined() ? QJSValue() : o.property("poses");
                std::vector<std::unique_ptr<eval::ComponentSystem>> ghosts;
                QJSValue first = o.isUndefined() ? QJSValue() : o.property("pose");
@@ -991,7 +991,7 @@ void registerInstanceFunctions(Registry& r) {
                        req.ghostPoses.push_back(ghosts.back().get());
                    }
                }
-               // [PLAN-12] As printed: sliced parts drawn as their toolpaths; print faces outlined.
+               // As printed: sliced parts drawn as their toolpaths; print faces outlined.
                const bool asPrintedOpt = boolField(o, "as_printed");
                std::optional<QColor> faceColour;
                if (QJSValue pf = o.isUndefined() ? QJSValue() : o.property("print_faces"); !pf.isUndefined()) {
@@ -1004,7 +1004,7 @@ void registerInstanceFunctions(Registry& r) {
                    }
                }
                std::map<std::string, render::ViewRequest::Replacement> replacements;   // by part id
-               std::map<std::string, bom::PrintedPart> sliced;   // by part id: [BOM-10] the shape that was sliced
+               std::map<std::string, bom::PrintedPart> sliced;   // by part id: the shape that was sliced
                std::multimap<std::string, std::pair<std::string, std::vector<std::string>>> partsOf;   // owner|layer|body -> id, copies
                QVariantList printedInfo, printNotes;
                bool rootIsProduct = false;
@@ -1064,7 +1064,7 @@ void registerInstanceFunctions(Registry& r) {
                    req.replace = [&](const std::string& owner, const std::string& layer, const std::string& body,
                                      const std::string& instance, const geom::Mesh& mesh) -> const render::ViewRequest::Replacement* {
                        auto [lo, hi] = partsOf.equal_range(owner + "|" + layer + "|" + body);
-                       // [BOM-10] Only on a body of the shape that was sliced (not its mirror image: a stale BOM).
+                       // Only on a body of the shape that was sliced (not its mirror image: a stale BOM).
                        auto isSliced = [&](const std::string& id) {
                            auto f = sliced.find(id);
                            return f != sliced.end() && bom::slicedShape(f->second, mesh);

@@ -1,6 +1,6 @@
 // A 3D view of one Component: bodies, sketch curves and anchors, drawn with
 // our own OpenGL renderer. View state only: camera, visibility and hover never
-// enter the design [UI-4, UI-L3].
+// enter the design.
 #pragma once
 
 #include "geom/Build.h"
@@ -35,7 +35,7 @@ struct SceneBody {
     bool construction = false;
     std::string kind = "material";         // material | construction (for the outline's type filter)
     geom::Mesh mesh;
-    std::vector<std::string> faceLabels;   // per face (mesh.triangleFace - 1): provenance labels [QRY-8]
+    std::vector<std::string> faceLabels;   // per face (mesh.triangleFace - 1): provenance labels
 };
 
 struct SceneCurve {
@@ -52,7 +52,7 @@ struct SceneAnchor {
     std::string type;
 };
 
-// [PLAN-12] A slicer's toolpaths: line segments (pairs of points), a colour per point.
+// A slicer's toolpaths: line segments (pairs of points), a colour per point.
 struct SceneToolpaths {
     std::string id;            // "toolpaths:<what>"
     std::vector<float> xyz;    // x y z per point, two points per segment
@@ -64,10 +64,10 @@ struct Scene {
     std::vector<SceneToolpaths> toolpaths;
     std::vector<SceneCurve> curves;
     std::vector<SceneAnchor> anchors;
-    std::vector<render::BlueprintDraw> blueprints;   // [BP-2] the Component's, at this pose
+    std::vector<render::BlueprintDraw> blueprints;   // the Component's, at this pose
 };
 
-// [UI-S1] What the cursor would pick: candidates under it, nearest first (Shift+click on the same
+// What the cursor would pick: candidates under it, nearest first (Shift+click on the same
 // spot steps to the next one, deeper).
 struct PickItem {
     enum Kind { None, Vertex, Edge, Face, Anchor, Curve } kind = None;
@@ -79,7 +79,7 @@ struct PickItem {
     QString text;
 };
 
-// [UI-V5] A ruler between two picked items: a point (vertex, circle centre, point anchor), a line
+// A ruler between two picked items: a point (vertex, circle centre, point anchor), a line
 // (straight edge, axis) or a plane (planar face, plane anchor). One-dimensional measures only.
 struct Measurement {
     bool valid = false;
@@ -99,11 +99,11 @@ public:
 
     void setScene(Scene scene, bool keepCamera);
     const Scene& scene() const { return scene_; }
-    // [PLAN-12] As printed: toolpaths drawn with the scene (replacing the scene's own), and bodies they stand in for
+    // As printed: toolpaths drawn with the scene (replacing the scene's own), and bodies they stand in for
     // (not drawn, but still picked by their shape: select and enter them as usual). Kept until changed.
     void setToolpaths(std::vector<SceneToolpaths> paths);
     void setReplaced(const std::set<std::string>& ids);
-    // [MASS-3] The centre of mass marker: a quartered ball on top of everything, a plumb line down to `groundZ`, a label.
+    // The centre of mass marker: a quartered ball on top of everything, a plumb line down to `groundZ`, a label.
     struct Marker {
         QVector3D at;
         float groundZ = 0;
@@ -125,7 +125,7 @@ public:
     void setStandardView(const QString& name);   // iso, front, back, top, bottom, left, right
     QString viewName() const { return viewName_; }   // "" after orbiting
     void setOrtho(bool on);
-    // [BP-2] Blueprints (in the scene) are drawn behind everything when the view is orthographic
+    // Blueprints (in the scene) are drawn behind everything when the view is orthographic
     // and looks straight at them. lookAtBlueprint turns the camera so (and frames it); false if unknown.
     std::vector<std::string> visibleBlueprints() const;
     bool lookAtBlueprint(const std::string& name);
@@ -144,7 +144,7 @@ public:
 
     void setMode(Mode m);
     Mode mode() const { return mode_; }
-    // [UI-SH1] Screenshot: the view freezes into a picture to draw on (left drag; right click for
+    // Screenshot: the view freezes into a picture to draw on (left drag; right click for
     // the colours and the eraser); Ctrl+C or Return copies what is visible to the clipboard. Only Esc
     // or the tool bar action ends it (screenshotEnded); changes underneath leave the picture as it is.
     void startScreenshot();
@@ -155,13 +155,13 @@ public:
     // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) in screenshot mode: the strokes of this screenshot only.
     bool undoStroke();
     bool redoStroke();
-    // [UI-S2] Entered instance ("a/b"; "" = the whole Component): the rest is drawn ghosted
+    // Entered instance ("a/b"; "" = the whole Component): the rest is drawn ghosted
     // and cannot be picked.
     void setContext(const std::string& instancePath);
     const std::string& context() const { return context_; }
     bool inContext(const std::string& id) const;
     void setSelected(const std::string& id);
-    // [UI-V5] The reference axes for point-to-point components, picked with Ctrl+click: a frame
+    // The reference axes for point-to-point components, picked with Ctrl+click: a frame
     // anchor (its axes), a planar face or plane anchor (two in-plane axes and the normal), or a
     // straight edge or axis anchor (along it and two across). Nothing picked = world axes.
     // Returns false (and keeps the reference) when the item cannot be a reference.

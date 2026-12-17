@@ -58,7 +58,7 @@ private slots:
         QCOMPARE(QString::fromStdString(b), QString::fromStdString(a));
         // Bit-exact start values.
         QCOMPARE(back->sketches[0].entities[0].start[2], 0.1 + 0.2);
-        // One member per line [XML-3].
+        // One member per line.
         QVERIFY(QString::fromStdString(a).contains(
             "<dimension name=\"height\" unit=\"mm\" default=\"20\" doc=\"Length along the axis\"/>"));
     }
@@ -110,7 +110,7 @@ private slots:
         QVERIFY(!QFile::exists(dir.filePath("shapes/Cylinder.component.xml")));
     }
 
-    // [SAVE-6] A file that appeared on disk after the project was opened is never deleted by a save.
+    // A file that appeared on disk after the project was opened is never deleted by a save.
     void saveKeepsFilesItNeverRead() {
         QTemporaryDir dir;
         Project p = Project::newProject(dir.path().toStdString());
@@ -132,7 +132,7 @@ private slots:
         QVERIFY(QFile::exists(dir.filePath("Late.component.xml")));
     }
 
-    // [PRJ-10] Any load problem refuses to open the project: invalid file, orphan resolved values,
+    // Any load problem refuses to open the project: invalid file, orphan resolved values,
     // unreadable file or directory. A clean project opens.
     void loadProblemsRefuseToOpen() {
         {
@@ -163,7 +163,7 @@ private slots:
                                 "<?xml version=\"1.0\"?>\n<resolved format=\"1\"/>\n");
             QVERIFY2(refusal(dir.path()).find("Ghost") != std::string::npos, refusal(dir.path()).c_str());
         }
-        {   // [PLAN-6] A print plan without its product, and an invalid one.
+        {   // A print plan without its product, and an invalid one.
             QTemporaryDir dir;
             std::set<std::string> known;
             io::saveProject(Project::newProject(dir.path().toStdString()), known);
@@ -189,7 +189,7 @@ private slots:
         }
     }
 
-    // [BOM-1] The supply properties round-trip; an invalid value is a load problem; a missing one is not.
+    // The supply properties round-trip; an invalid value is a load problem; a missing one is not.
     // A subnormal the solver left for a zero (1.6e-319) is written as it is and must read back.
     void subnormalNumbersReadBack() {
         ResolvedValues r;
@@ -214,7 +214,7 @@ private slots:
         c.supplyMethod = "manufactured";
         c.manufacturingProcess = "resin";
         c.willGenerateBom = true;
-        c.mass = 13.91;              // [MASS-1] read back too, not only written
+        c.mass = 13.91;              // read back too, not only written
         c.massCentre = "centre";
         Layer l;
         l.name = "body";
@@ -288,7 +288,7 @@ private slots:
         auto u = st.undo(3);
         QVERIFY(u);
         QCOMPARE(u->project, r2.project);      // exact snapshot, stored values included
-        QCOMPARE(u->id, 4);                    // undo is a revision of its own [REV-2]
+        QCOMPARE(u->id, 4);                    // undo is a revision of its own
         auto u2 = st.undo(4);
         QVERIFY(u2);
         QVERIFY(st.isSaved());                 // back at the loaded state

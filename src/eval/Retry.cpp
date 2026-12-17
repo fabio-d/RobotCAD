@@ -62,7 +62,7 @@ std::vector<std::string> tokens(const std::string& text) {
     return out;
 }
 
-// Unknown-path prefixes the failing items read [START-7]; `all` when unknown.
+// Unknown-path prefixes the failing items read; `all` when unknown.
 void seeds(const Component& comp, const std::vector<Problem>& failures, std::set<std::string>& out, bool& all) {
     std::function<void(const geom::FaceSelector&)> fromSelector = [&](const geom::FaceSelector& s) {
         if (s.instance) {
@@ -238,7 +238,7 @@ RetryResult retryBranches(const Project& project, const std::string& qn, const s
         return s;
     };
     if (parts.empty()) {
-        res.summary = "no constraint with two branches can affect it, so no other branch was tried [START-7]";
+        res.summary = "no constraint with two branches can affect it, so no other branch was tried";
         return res;
     }
 
@@ -305,7 +305,7 @@ RetryResult retryBranches(const Project& project, const std::string& qn, const s
         res.valid.push_back(c);
     };
 
-    // [START-8] Single flips: solve them all, then validate the ones that move the design least first.
+    // Single flips: solve them all, then validate the ones that move the design least first.
     struct Solved {
         std::vector<int> combo;
         ResolvedValues values;

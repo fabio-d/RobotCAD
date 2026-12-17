@@ -1,9 +1,9 @@
-// Revisions and undo/redo [REV-*].
+// Revisions and undo/redo.
 //
 // A revision is an immutable snapshot of the whole project, resolved values
-// included [REV-3]. Each successful edit, each undo and each redo produces
-// exactly one revision [REV-2]. All revisions stay viewable for the session
-// [REV-6]; nothing here is ever written to disk [REV-7].
+// included. Each successful edit, each undo and each redo produces
+// exactly one revision. All revisions stay viewable for the session;
+// nothing here is ever written to disk.
 #pragma once
 
 #include "core/Model.h"
@@ -19,7 +19,7 @@ namespace rc {
 struct Revision {
     int id = 0;                                // 1, 2, 3 ... in order of creation
     std::string label;                         // "edit", "undo to #3", "load", ...
-    int callId = 0;                            // the MCP call that produced it [REV-5]; 0 for load
+    int callId = 0;                            // the MCP call that produced it; 0 for load
     std::shared_ptr<const Project> project;
 };
 
@@ -31,7 +31,7 @@ public:
     std::optional<Revision> get(int id) const;
     std::vector<Revision> all() const;
 
-    // A new edit: discards the redo sequence [REV-6].
+    // A new edit: discards the redo sequence.
     Revision pushEdit(Project p, std::string label, int callId);
     // Returns nullopt when there is nothing to undo / redo.
     std::optional<Revision> undo(int callId);

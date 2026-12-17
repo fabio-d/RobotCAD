@@ -93,7 +93,7 @@ wrong: in a left-right mirror, front/back and top/bottom stay true. Put the side
 `bracket_l`, `bracket_r`. Do this from the start in any Component that may be mirrored later.
 
 ## A different part
-A mirrored instance is a different manufactured part from its Component [MIR-1]. export_mesh marks it "(mirrored)"
+A mirrored instance is a different manufactured part from its Component. export_mesh marks it "(mirrored)"
 and writes the mirrored solid (an STL of the right-hand part is the right-hand part). Count it separately in a parts
 list.
 

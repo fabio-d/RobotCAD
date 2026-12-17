@@ -8,8 +8,8 @@ one circle per wire, on a plane normal to its X axis (`origin.yz`): the cable ru
 Y. `define_cable(component, section, wires)` names the sketch and gives each wire (a circle) a material, whose colour
 the wire is drawn in. A ribbon of three wires at 1.27 mm pitch is three circles at sketch x = -1.27, 0 and 1.27 mm.
 
-A wire may also be any other **closed loop** of the section, named by any of its entities (as extrude's `profile`)
-[CAB-8]. Draw a jacketed cable as its jacket alone: one body, not a row of overlapping circles.
+A wire may also be any other **closed loop** of the section, named by any of its entities (as extrude's `profile`).
+Draw a jacketed cable as its jacket alone: one body, not a row of overlapping circles.
 - A flat oval mains cord or a flat telephone cord: two lines and two arcs (a stadium).
 - A flat flex cable (FFC/FPC): a thin rectangle or rounded rectangle.
 Lines and arcs are swept exactly; other curves as a polyline. The bend limits and the checks below work the same; a
@@ -52,7 +52,7 @@ so the route follows (no unexpose, remove and expose).
 - **Corner**: between frames the cable runs straight; at a corner it follows an arc of the given bend radius (of the
   centre line), tangent to both runs. The corner's origin is where the two straight runs would meet; the arc cuts
   inside it. A larger radius needs more straight run on both sides.
-- **Through frame** [CAB-7]: the cable passes through the origin along the frame's +X. Between a through frame and its
+- **Through frame**: the cable passes through the origin along the frame's +X. Between a through frame and its
   neighbour, when that neighbour is `from`, `to` or another through frame (not a corner), the cable is a **curve**: it
   leaves the first frame along its X and arrives at the second along its X, smoothly (a cubic Bezier, its handles a
   third of the distance between the frames). When the frames move with a pose, the curve follows. Next to a corner, the
@@ -84,7 +84,7 @@ body (select one with `{body: "instance/route.wire"}`). get_bounding_box leaves 
 the layer.
 
 ## Checks
-check_design (and the Problems pane) checks every route at the pose, as **warnings** (the edit is applied) [CAB-6]:
+check_design (and the Problems pane) checks every route at the pose, as **warnings** (the edit is applied):
 - `cable_bend_too_tight`: a corner or curve whose innermost wire bends tighter than the cable's min_bend_radius;
 - `cable_twist_too_fast`: a twist faster than max_twist;
 - `cable_too_short`: the path needs more than the route's length;

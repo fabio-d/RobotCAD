@@ -1,13 +1,13 @@
-// Running one script in a fresh, closed interpreter [SCR-*, SBX-*].
+// Running one script in a fresh, closed interpreter.
 //
-// - Only the registered functions and the maths helpers exist [SBX-1].
-//   `query` scripts see only read functions [SCR-11].
-// - No clock, no randomness, no files, no network, no modules [SCR-7, SBX-4].
+// - Only the registered functions and the maths helpers exist.
+//   `query` scripts see only read functions.
+// - No clock, no randomness, no files, no network, no modules.
 // - A watchdog thread interrupts the engine on timeout or excessive memory
-//   growth [SBX-2, SBX-3].
-// - Each call starts a fresh interpreter: nothing survives between calls [SCR-8].
+//   growth.
+// - Each call starts a fresh interpreter: nothing survives between calls.
 // - An `edit` script is one transaction: full validation at the end; on any
-//   failure nothing is applied [SCR-3, SCR-4].
+//   failure nothing is applied.
 #pragma once
 
 #include <map>
@@ -23,7 +23,7 @@
 namespace rc::script {
 
 struct Limits {
-    // [SCR-T1] The script's own run time; the rebuild and checks after it are not counted. The query and
+    // The script's own run time; the rebuild and checks after it are not counted. The query and
     // edit tools take time_limit (seconds) to change it for one call, up to kMaxTimeLimitS.
     static constexpr int kMaxTimeLimitS = 900;
     int timeoutMs = 120000;
@@ -42,14 +42,14 @@ struct ScriptResult {
     double scriptSeconds = 0;         // the script itself (what the time limit covers)
     std::vector<std::string> flags;
     int line = 0;                     // script line of the failure
-    std::optional<ShowRequest> show;  // [Q-8] for the user's window, when ok
+    std::optional<ShowRequest> show;  // for the user's window, when ok
 };
 
 ScriptResult runScript(const std::string& source, bool edit, const Project& start, const RevisionStack* revisions,
                        const Limits& limits = {}, const bom::Store* bomStore = nullptr);
 
 // JavaScript features that do not work in this interpreter (recorded for the
-// server instructions [SBX-5, O-11]).
+// server instructions).
 const char* unsupportedJavaScript();
 
 } // namespace rc::script

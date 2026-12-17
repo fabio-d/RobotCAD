@@ -1,4 +1,4 @@
-// RobotCAD HTML export: a route's path at any pose [CAB-3, CAB-4, CAB-7], and its wires' display mesh [CAB-5, CAB-8].
+// RobotCAD HTML export: a route's path at any pose, and its wires' display mesh.
 // No DOM: the WebGL test (tests/sandbox) runs this file in QJSEngine against the C++ code. Uses kinematics.js.
 //
 // Keep in sync with geom::routePath and the quick meshes of geom::routeBodies (src/geom/Cables.cpp): this is a
@@ -191,7 +191,7 @@ function routeAtPose(route, D) {
     return path;
 }
 
-// One wire's display mesh in the world: rings of its outline (a circle of 12 sides, or [CAB-8] its loop's ring)
+// One wire's display mesh in the world: rings of its outline (a circle of 12 sides, or its loop's ring)
 // at the path's samples, joined by quads, flat caps. {positions, normals, indices} as plain arrays.
 function wireMesh(path, w) {
     var A = path.owner, ring = [], normal = [], k;

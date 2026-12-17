@@ -1,4 +1,4 @@
-// [START-6..12] Retry over branches when the nearest solution is rejected
+// Retry over branches when the nearest solution is rejected
 // after building: a vanished or split reference, a kernel failure, a failed
 // check. Constraints with two branches, at any level of the Component's
 // instance tree, are flipped: single flips first, then pairs, then triples,
@@ -18,7 +18,7 @@
 
 namespace rc::eval {
 
-inline constexpr int kRetryBudget = 64;   // [START-9] combinations tried at most
+inline constexpr int kRetryBudget = 64;   // combinations tried at most
 
 // Problems a different branch might cure (geometry, references, checks).
 bool retryable(const Problem& p);
@@ -29,7 +29,7 @@ struct RetryResult {
     int tried = 0;                         // combinations solved
     bool exhaustive = false;               // every combination of the participants was tried
     int completeSize = 0;                  // all combinations up to this many flips were tried
-    std::string summary;                   // what was searched, for the reply [START-10]
+    std::string summary;                   // what was searched, for the reply
 };
 
 // Searches for a valid alternative to the stored solution of `component`,

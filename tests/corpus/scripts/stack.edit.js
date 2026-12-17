@@ -1,4 +1,4 @@
-// DESIGN_DOC 16.1, edit 2: the stack.
+// The stack: cylinder and cone assembled with fixed mates.
 const S = "shapes::Stack";
 create_component(S, "A cylinder with a cone on top, sharing one radius.", {supply_method: "manufactured", manufacturing_process: "fdm"});
 add_instance(S, "cyl",  "shapes::Cylinder", {doc: "Lower section"});

@@ -1,4 +1,4 @@
-// A small maths library for custom analyses in scripts [SCR-9].
+// A small maths library for custom analyses in scripts.
 // Vectors are arrays [x, y, z] (or [x, y]); lengths in mm.
 #include "api/Common.h"
 

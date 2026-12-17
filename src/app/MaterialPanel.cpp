@@ -59,7 +59,7 @@ Scene materialPreviewScene(const QColor& colour, const std::string& label) {
     return scene;
 }
 
-// [UI-MAT1] The preview on the top 60%, the properties in a scroll area below (both directions).
+// The preview on the top 60%, the properties in a scroll area below (both directions).
 MaterialPanel::MaterialPanel(QWidget* parent) : QWidget(parent) {
     auto* l = new QVBoxLayout(this);
     l->setContentsMargins(4, 4, 4, 4);

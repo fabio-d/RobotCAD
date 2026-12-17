@@ -1,7 +1,7 @@
-// The abstract syntax tree of the expression language [EXPR-*].
-// Expressions are stored in the design as text [XML-4]; this tree is what the
+// The abstract syntax tree of the expression language.
+// Expressions are stored in the design as text; this tree is what the
 // text parses into. toText() prints the canonical form, so the same expression
-// always serializes identically [XML-2].
+// always serializes identically.
 #pragma once
 
 #include <functional>
@@ -41,8 +41,8 @@ struct Node {
 
 // A top-level statement:
 //   Expression  - a value or a test ("a < b"), used for checks and defaults
-//   Equation    - "lhs = rhs", two-way, removes one DOF [EXPR-5]
-//   Definition  - "name := rhs", one-way, defines `name` [EXPR-5]
+//   Equation    - "lhs = rhs", two-way, removes one DOF
+//   Definition  - "name := rhs", one-way, defines `name`
 struct Statement {
     enum class Kind { Expression, Equation, Definition };
     Kind kind = Kind::Expression;

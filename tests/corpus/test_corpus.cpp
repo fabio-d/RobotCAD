@@ -1,6 +1,5 @@
-// Regression corpus [TEST-1, TEST-2, TEST-5]: complete scripts (tests/corpus/scripts)
+// Regression corpus: complete scripts (tests/corpus/scripts)
 // run from a starting project, asserting on DOF reports, problems, measurements and XML.
-// Milestone 1 covers the single-Component parts of the worked examples.
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -62,7 +61,7 @@ double builtVolume(script::Session& s, const char* comp, std::string* problems =
 class TestCorpus : public QObject {
     Q_OBJECT
 private slots:
-    // DESIGN_DOC 16.1, edit 1: shapes::Cylinder.
+    // Founding example, edit 1: shapes::Cylinder.
     void foundingExampleCylinder() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
@@ -72,7 +71,7 @@ private slots:
         QVERIFY(txt(r).contains("`height` is unconstrained"));
         QVERIFY(txt(r).contains("`radius (shared with section.outline.radius)` is unconstrained"));
         auto& rv = ses.revisions().current().project->resolvedFor("shapes::Cylinder").values;
-        QCOMPARE(rv.at("radius"), rv.at("section.outline.radius"));   // bit-identical [DIM-4]
+        QCOMPARE(rv.at("radius"), rv.at("section.outline.radius"));   // bit-identical
 
         r = runFile(ses, "query", "founding_cylinder_verify.query.js");
         QCOMPARE(txt(r), QString("0,1,20"));
@@ -82,19 +81,19 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         r = run(ses, "query", "return String(list_anchors(\"shapes::Cylinder\").find(a => a.name === \"top_frame\").origin[2]);");
         QCOMPARE(txt(r), QString("35"));
-        // Undo restores the stored values exactly [US-48].
+        // Undo restores the stored values exactly.
         ses.call("undo", {});
         r = run(ses, "query", "return String(list_anchors(\"shapes::Cylinder\").find(a => a.name === \"top_frame\").origin[2]);");
         QCOMPARE(txt(r), QString("20"));
 
-        // Same script from the same start: identical files [TEST-2].
+        // Same script from the same start: identical files.
         script::Session again(Project::newProject(""), {});
         runFile(again, "edit", "founding_cylinder.edit.js");
         QVERIFY(io::projectFiles(*again.revisions().current().project) ==
                 io::projectFiles(*ses.revisions().current().project));
     }
 
-    // DESIGN_DOC 16.3, the shell's outer block (the cavity cut needs modifiers, milestone 3).
+    // The shell's outer block (without the cavity cut modifier).
     void uselessBoxShellOuterBlock() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "shell_outer_block.edit.js");
@@ -103,13 +102,13 @@ private slots:
         QVERIFY2(txt(r).startsWith("4\n"), r.text.c_str());
         r = runFile(ses, "query", "shell_verify.query.js");
         QCOMPARE(txt(r), QString("60,40"));
-        // A check that would be violated rejects the edit with the measured value [CHK-2].
+        // A check that would be violated rejects the edit with the measured value.
         r = run(ses, "edit", "set_start_value(\"box::Shell\", \"wall\", 0.8);");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("wall_printable") && txt(r).contains("measured"), r.text.c_str());
     }
 
-    // DESIGN_DOC 16.3, the arm's tangent: an aborted script with candidates, then the choice written in.
+    // The arm's tangent: an aborted script with candidates, then the choice written in.
     void uselessBoxArmTangent() {
         script::Session ses(Project::newProject(""), {});
         QString first = scriptFile("arm_tangent.edit.js");
@@ -124,7 +123,7 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
     }
 
-    // DESIGN_DOC 16.1, edit 2: three Components, free dimensions carried up, the redundancy rule and the spin.
+    // Founding example, edit 2: three Components, free dimensions carried up, the redundancy rule and the spin.
     void foundingExampleStack() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "founding_cylinder.edit.js");
@@ -134,7 +133,7 @@ private slots:
         QVERIFY2(txt(r).startsWith("2\n"), r.text.c_str());
         r = runFile(ses, "edit", "stack.edit.js");
         QVERIFY2(!r.isError, r.text.c_str());
-        // Three design DOF: the shared radius once, and both heights, by full path [DIAG-2, SOL-3].
+        // Three design DOF: the shared radius once, and both heights, by full path.
         QVERIFY2(txt(r).contains("\"design_dof\": 3"), r.text.c_str());
         QVERIFY2(txt(r).contains("`cyl.radius (shared with cone.radius "), r.text.c_str());
         QVERIFY2(txt(r).contains("`cyl.height` is unconstrained"), r.text.c_str());
@@ -143,7 +142,7 @@ private slots:
         // The cone sits on the cylinder: its apex at 20 + 15 mm.
         r = run(ses, "query", "const m = measure(\"shapes::Stack\", \"origin\", \"cone.apex_point\"); return String(m.distance);");
         QCOMPARE(txt(r), QString("35"));
-        // Bit-identical shared radius [DIM-4], and the child values are not duplicated in the parent [INS-6].
+        // Bit-identical shared radius, and the child values are not duplicated in the parent.
         r = run(ses, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.radius = 12mm\")); return 0;");
         QVERIFY2(!r.isError, r.text.c_str());
         project = ses.revisions().current().project;
@@ -151,7 +150,7 @@ private slots:
         QCOMPARE(sv.at("cyl.radius"), sv.at("cone.radius"));
         QCOMPARE(sv.at("cyl.radius"), 12.0);
         QVERIFY(!sv.count("cyl.height"));   // unchanged from the Cylinder's own value
-        // A parent constraint on a private child member is rejected with a hint to expose it [EXP-6].
+        // A parent constraint on a private child member is rejected with a hint to expose it.
         r = run(ses, "edit", "add_constraint(\"shapes::Stack\", equation(\"cyl.section.outline.radius = 5mm\"));");
         QVERIFY(r.isError);
         r = run(ses, "edit", "add_instance(\"shapes::Stack\", \"extra\", \"shapes::Cylinder\", {doc: \"x\"}); add_constraint(\"shapes::Stack\", mate_fixed(\"extra.missing_frame\", \"origin\"));");
@@ -161,7 +160,7 @@ private slots:
         r = run(ses, "query", "return measure(\"shapes::Stack\", \"origin\", \"apex_point\");");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("public name") && txt(r).contains("`cone.apex_point`"), r.text.c_str());
-        // A Component cycle is rejected at edit time [CMP-3].
+        // A Component cycle is rejected at edit time.
         r = run(ses, "edit", "add_instance(\"shapes::Cylinder\", \"loop\", \"shapes::Stack\", {doc: \"x\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("cycle") || txt(r).contains("cannot contain"), r.text.c_str());
@@ -170,7 +169,7 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         QCOMPARE(txt(r), QString("35,35"));
         QCOMPARE(int(r.images.size()), 1);
-        // Same scripts, same files [TEST-2].
+        // Same scripts, same files.
         script::Session again(Project::newProject(""), {});
         runFile(again, "edit", "founding_cylinder.edit.js");
         runFile(again, "edit", "stack_shapes.edit.js");
@@ -181,7 +180,7 @@ private slots:
         QVERIFY2(!r.isError && txt(r).startsWith("15"), r.text.c_str());
     }
 
-    // DESIGN_DOC 16.1: the fine-grained mates, the "removes 1 of 3" rejection and the spin DOF [RED-2, NOAUTO-2].
+    // Founding example: the fine-grained mates, the "removes 1 of 3" rejection and the spin DOF.
     void foundingExampleFineMates() {
         script::Session ses(Project::newProject(""), {});
         runFile(ses, "edit", "founding_cylinder.edit.js");
@@ -239,7 +238,7 @@ private slots:
         QVERIFY2(txt(r).contains("x axes"), r.text.c_str());
     }
 
-    // Milestone 3, the hollow shell: a through cavity cut out of the walls.
+    // The hollow shell: a through cavity cut out of the walls.
     void hollowShell() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "shell_hollow.edit.js");
@@ -255,7 +254,7 @@ private slots:
         QVERIFY2(!r.isError && txt(r).startsWith("28"), r.text.c_str());
     }
 
-    // Milestone 3, shared clearance volumes: a cut into one instance only [MOD-5].
+    // Shared clearance volumes: a cut into one instance only.
     void sharedClearanceVolumes() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "clearance.edit.js");
@@ -272,17 +271,17 @@ private slots:
         // The right plate is untouched: a point at the same place on it is inside metal.
         r = run(ses, "query", "return String(measure(\"demo::Mount\", \"translate(origin, 95mm, 20mm, 2.5mm)\", {instance: \"right_plate\"}).min_distance);");
         QCOMPARE(txt(r), QString("0"));
-        // A keep-out volume entered by another part is reported [LAY-5].
+        // A keep-out volume entered by another part is reported.
         r = runFile(ses, "edit", "keep_out.edit.js");
         QVERIFY2(!r.isError, r.text.c_str());
         QVERIFY2(txt(r).contains("keep_out_violated") && txt(r).contains("cover/solid") && txt(r).contains("servo/horn_space"), r.text.c_str());
-        // A private layer of a child cannot be cut from above [MOD-8].
+        // A private layer of a child cannot be cut from above.
         r = run(ses, "edit", "add_modifier(\"demo::Mount\", \"bad\", \"cut\", \"servo.case\", [\"left_plate.solid\"], \"x\");");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("private"), r.text.c_str());
     }
 
-    // Milestone 3: the stack merged into one body [LAY-6].
+    // The stack merged into one body.
     void mergedStack() {
         script::Session ses(Project::newProject(""), {});
         runFile(ses, "edit", "founding_cylinder.edit.js");
@@ -329,7 +328,7 @@ private slots:
         }
     }
 
-    // [LBL-3, LBL-6] Labels survive each supported operation.
+    // Labels survive each supported operation.
     void labelsSurviveEachOperation() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "labels_ops.edit.js");
@@ -355,7 +354,7 @@ private slots:
         QVERIFY(!plate.contains("slab:outline.left") && !plate.contains("slab:outline.right"));
     }
 
-    // [LBL-4, QRY-3] A face split by a cut: exactly one is rejected, "any" passes.
+    // A face split by a cut: exactly one is rejected, "any" passes.
     void splitFaceAndCounts() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "labels_ops.edit.js");
@@ -375,7 +374,7 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
     }
 
-    // [REF-1, REF-2, REF-5] A parent's query on a child's face: an edit to the child that
+    // A parent's query on a child's face: an edit to the child that
     // makes the face vanish is rejected, naming the parent.
     void referenceBrokenInDependent() {
         script::Session ses(Project::newProject(""), {});
@@ -391,7 +390,7 @@ private slots:
                  r.text.c_str());
     }
 
-    // [QRY-6, QRY-7] Query anchors in measure and render_view highlight.
+    // Query anchors in measure and render_view highlight.
     void queriesInMeasureAndViews() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "labels_ops.edit.js");
@@ -411,13 +410,13 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
         QCOMPARE(txt(r), QString("A=plate_top:1,rim=top_rim:13"));
         QCOMPARE(int(r.images.size()), 1);
-        // A query anchor cannot place anything [ORD-3].
+        // A query anchor cannot place anything.
         r = run(ses, "edit", "create_sketch(\"lab::Plate\", \"on_top\", \"plate_top\");");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("is a query anchor"), r.text.c_str());
     }
 
-    // [START-6, START-10, START-11] A failed check: the retry proposes the other branch; confirming applies it.
+    // A failed check: the retry proposes the other branch; confirming applies it.
     void retryAfterFailedCheck() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "retry_side.edit.js");
@@ -441,7 +440,7 @@ private slots:
         QVERIFY2(txt(r).contains("no valid alternative exists among these branches"), r.text.c_str());
     }
 
-    // [START-6, START-7] A query that vanishes: the retry flips the constraint that placed the hole.
+    // A query that vanishes: the retry flips the constraint that placed the hole.
     void retryAfterVanishedQuery() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "retry_hole.edit.js");
@@ -458,7 +457,7 @@ private slots:
         QCOMPARE(txt(r), QString("1"));
     }
 
-    // [START-9, START-10] The bound is a count: with 7 independent branches and an impossible
+    // The bound is a count: with 7 independent branches and an impossible
     // check, the search stops after 64 combinations and says what it covered.
     void retryBudget() {
         script::Session ses(Project::newProject(""), {});
@@ -484,7 +483,7 @@ private slots:
         QCOMPARE(txt(again), txt(r));
     }
 
-    // [START-7] A constraint inside an instance takes part, flipped in the parent's solve.
+    // A constraint inside an instance takes part, flipped in the parent's solve.
     void retryInsideInstance() {
         script::Session ses(Project::newProject(""), {});
         QString arm = scriptFile("retry_side.edit.js").replace("const C = \"Main\";", "const C = \"lab::Arm\";\ncreate_component(C, \"Arm\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});")
@@ -502,7 +501,7 @@ private slots:
         QVERIFY2(txt(r).contains("A: flips `arm/p_off_base`"), r.text.c_str());
     }
 
-    // [FT-1, FT-7, FT-8] Tapered extrude (with holes, symmetric), loft (from a point, round to rectangle), bevel.
+    // Tapered extrude (with holes, symmetric), loft (from a point, round to rectangle), bevel.
     void taperLoftBevel() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "taper_loft_bevel.edit.js");
@@ -554,7 +553,7 @@ private slots:
         QVERIFY2(txt(r).contains("a point may only be the first or the last section"), r.text.c_str());
     }
 
-    // [FT-4, LBL-5, LBL-6] Chamfer and fillet: labels of the new faces, survival of the others, strict counts.
+    // Chamfer and fillet: labels of the new faces, survival of the others, strict counts.
     void filletAndChamfer() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "rounding.edit.js");
@@ -568,7 +567,7 @@ private slots:
                                  "top_round:[block:end | block:outline.right:side]:fillet, "
                                  "top_round:[block:end | block:outline.top:side]:fillet, "
                                  "top_round:[block:end | corner_bevel:[block:outline.bottom:side | block:outline.left:side]:chamfer]:fillet"));
-        // [QRY-11] The rim the fillet rounded is highlighted as found at the fillet's step, not as 0 edges.
+        // The rim the fillet rounded is highlighted as found at the fillet's step, not as 0 edges.
         r = run(ses, "query", "var v = render_view(\"Main\", {highlight: [{query: \"top_rim\", colour: \"#E07000\"}]});\n"
                               "return JSON.stringify(v.highlights);");
         QVERIFY2(txt(r).contains("\"found\":5") && txt(r).contains("\"at_step\":\"top_round\""), r.text.c_str());
@@ -588,7 +587,7 @@ private slots:
                  r.text.c_str());
     }
 
-    // [FT-2, FT-3, LBL-6] Sweep and revolve about an axis anchor: labels; the profile checks.
+    // Sweep and revolve about an axis anchor: labels; the profile checks.
     void sweepAndRevolveAboutAnchor() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "sweep_handle.edit.js");
@@ -623,7 +622,7 @@ private slots:
         QVERIFY2(txt(r).contains("the loops through `a_disc` and `b_disc` overlap"), r.text.c_str());
     }
 
-    // DESIGN_DOC 17.4 step 2: the snap-fit enclosure (fillets, many features, labels, referential integrity).
+    // The snap-fit enclosure (fillets, many features, labels, referential integrity).
     void snapFitEnclosure() {
         script::Session ses(Project::newProject(""), {});
         for (const char* f : {"enclosure_base.edit.js", "enclosure_lid.edit.js", "enclosure_assembly.edit.js"}) {
@@ -633,14 +632,14 @@ private slots:
         }
         auto r = run(ses, "query", "return list_anchors(\"enclosure::Enclosure\").filter(a => a.type == \"faces\").map(a => a.name + \":\" + a.found).join(\",\");");
         QCOMPARE(txt(r), QString("base_pilot_walls:4,lid_hole_walls:4"));
-        // [REF-5, REF-6] Removing a clearance hole from the lid breaks the assembly, which is named.
+        // Removing a clearance hole from the lid breaks the assembly, which is named.
         r = run(ses, "edit", "remove_member(\"enclosure::Lid\", \"feature\", \"clearance_holes\");\n"
                              "add_feature(\"enclosure::Lid\", extrude(\"clearance_holes\", {sketch: \"clearance_sketch\", "
                              "profile: [\"hole_front_left\", \"hole_front_right\", \"hole_back_right\"], extent: \"through\", symmetric: true, layer: \"clearance\"}), {before: \"drill_clearance\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("this edit breaks enclosure::Enclosure") && txt(r).contains("`lid_hole_walls` expects exactly 4 faces but finds 3"),
                  r.text.c_str());
-        // [CD-1] A hook taller than its window collides with the base's wall.
+        // A hook taller than its window collides with the base's wall.
         r = run(ses, "edit", "remove_member(\"enclosure::Lid\", \"constraint\", \"fix_hook_height\");\n"
                              "add_constraint(\"enclosure::Lid\", equation(\"hook_height = 3.4mm\"), {name: \"fix_hook_height\"});");
         QVERIFY2(!r.isError, r.text.c_str());
@@ -648,7 +647,7 @@ private slots:
         QCOMPARE(txt(r), QString("base/shell x lid/plate"));
     }
 
-    // [BLD-1] Features and modifiers in one build order.
+    // Features and modifiers in one build order.
     void fixingDimensions() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "fixing_dimensions.edit.js");
@@ -673,7 +672,7 @@ private slots:
         QVERIFY2(!r.isError, r.text.c_str());
     }
 
-    // [GM-*, JX-3] A joint a child declares itself (path "h.shaft", no slash) is seen from the parent by the child's
+    // A joint a child declares itself (path "h.shaft", no slash) is seen from the parent by the child's
     // exposed name, with the exposure's narrowed range: get_mechanism (the window's sliders) and list_poses alike.
     void childOwnJointSeenByExposedName() {
         script::Session ses(Project::newProject(""), {});
@@ -703,12 +702,12 @@ private slots:
         QCOMPARE(txt(r), QString("[{\"h.swing\":25}]"));
     }
 
-    // Milestone 5 reference model: DESIGN_DOC 16.4.
+    // Pan-tilt camera head reference model.
     void panTiltHead() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "pan_tilt.edit.js");
         QVERIFY2(!r.isError, r.text.c_str());
-        // [GM-*] Three links, two joints, in the design document's form.
+        // Three links, two joints, in the design document's form.
         QVERIFY2(txt(r).contains("L0 (fixed to origin): base/plate pan_servo/body/case") &&
                      txt(r).contains("L1: pan_bracket/bracket pan_servo/horn/horn tilt_servo/body/case") &&
                      txt(r).contains("L2: cradle/cradle cradle/field_of_view tilt_servo/horn/horn") &&
@@ -718,29 +717,29 @@ private slots:
         const char* H = "\"pantilt::PanTiltHead\"";
         r = run(ses, "query", QString("var m = get_mechanism(%1); return [m.links.length, m.joints.length, m.mechanism_dof, m.drivers.join(\",\")].join(\" \");").arg(H));
         QCOMPARE(txt(r), QString("3 2 2 pan,tilt"));
-        // [JX-2] The remap: tilt 0 is shaft 90; list_poses reports by exposed name.
+        // The remap: tilt 0 is shaft 90; list_poses reports by exposed name.
         r = run(ses, "query", QString("return JSON.stringify(list_poses(%1).map(p => [p.name, p.values]));").arg(H));
         QCOMPARE(txt(r), QString("[[\"home\",{\"pan\":0,\"tilt\":0}],[\"look_left_up\",{\"pan\":60,\"tilt\":40}],"
                                  "[\"pan_servo.home\",{\"pan\":0,\"tilt\":0}],[\"tilt_servo.home\",{\"pan\":0,\"tilt\":0}]]"));
-        // [CM-2] Grid: the field of view is blocked when the camera tilts down; clear above.
+        // Grid: the field of view is blocked when the camera tilts down; clear above.
         r = run(ses, "query", QString("var m = check_motion(%1, {grid: {pan: 5, tilt: 8}}); return JSON.stringify(m.effective_ranges);").arg(H));
         QCOMPARE(txt(r), QString("{\"pan\":[-90,90],\"tilt\":[-20,60]}"));
         // Path: per segment, order matters.
         r = run(ses, "query", QString("return JSON.stringify(check_motion(%1, {path: [\"home\", \"look_left_up\", {tilt: -80}], steps: 4}).segments.map(s => s.clear));").arg(H));
         QCOMPARE(txt(r), QString("[true,false]"));
-        // [IK-*] Back from a measured point to the joint values, least travel first.
+        // Back from a measured point to the joint values, least travel first.
         r = run(ses, "query", QString("var t = measure(%1, \"origin\", \"frame_at(cradle.lens_point, origin)\", {pose: \"look_left_up\"}).transform.translation;\n"
                                       "var s = solve_pose(%1, {goals: [\"cradle.lens_point = (\" + t.map(v => v + \"mm\").join(\", \") + \")\"], free: [\"pan\", \"tilt\"]});\n"
                                       "return JSON.stringify([s.reached, s.values, s.near_singular]);").arg(H));
         QCOMPARE(txt(r), QString("[true,{\"pan\":60,\"tilt\":40},false]"));
-        // [POSE-6] Out of range; [JX-3] no widening; [JNT-6] a joint inside one link.
+        // Out of range; no widening; a joint inside one link.
         r = run(ses, "edit", QString("define_pose(%1, \"too_far\", {tilt: 70}, \"Beyond the range\");").arg(H));
         QVERIFY2(r.isError && txt(r).contains("outside its range"), r.text.c_str());
         r = run(ses, "edit", QString("expose_joint(%1, \"pan_servo.shaft\", {as: \"pan_wide\", remap: \"pan_wide = shaft - 90deg\", range: [-100, 90]});").arg(H));
         QVERIFY2(r.isError && txt(r).contains("only narrow"), r.text.c_str());
         r = run(ses, "edit", QString("add_joint(%1, \"bad\", \"revolute\", \"base.bottom_frame\", \"pan_servo.mount_frame\", {range: [0, 10], doc: \"Base to servo body\"});").arg(H));
         QVERIFY2(r.isError && txt(r).contains("already rigidly connected"), r.text.c_str());
-        // [JNT-10] Joints and poses are saved; joint values are not stored as resolved values.
+        // Joints and poses are saved; joint values are not stored as resolved values.
         auto files = io::projectFiles(*ses.revisions().current().project);
         std::string servo = files["pantilt/Servo.component.xml"];
         QVERIFY2(servo.find("<joint name=\"shaft\" type=\"revolute\"") != std::string::npos && servo.find("<pose name=\"home\"") != std::string::npos,
@@ -756,7 +755,7 @@ private slots:
             c->qualifiedName = std::string(f).find("Servo") != std::string::npos ? "pantilt::Servo" : "pantilt::PanTiltHead";
             QCOMPARE(QString::fromStdString(io::componentToXml(*c)), QString::fromStdString(files[f]));
         }
-        // [JX-3] From a parent, random samples stay inside the head's narrowed ranges and are named as the
+        // From a parent, random samples stay inside the head's narrowed ranges and are named as the
         // parent sees them (head.pan, head.tilt), not by the servo's inner shaft.
         r = run(ses, "edit", "expose_anchor(\"pantilt::PanTiltHead\", \"origin\", {as: \"base_frame\"});\n"
                              "create_component(\"Rig\", \"Test rig carrying the head\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
@@ -767,7 +766,7 @@ private slots:
                               "return JSON.stringify(m.sampled_ranges) + \" | \" + JSON.stringify(m.problems.map(p => p.at));");
         QVERIFY2(txt(r).startsWith("{\"head.pan\":[-90,90],\"head.tilt\":[-80,60]}"), r.text.c_str());
         QVERIFY2(!txt(r).contains("shaft"), r.text.c_str());
-        // [POSE-7] The head's poses are usable in the rig as "head.pose"; a bare name points there.
+        // The head's poses are usable in the rig as "head.pose"; a bare name points there.
         r = run(ses, "query", "return list_poses(\"Rig\").map(p => p.name + \"=\" + JSON.stringify(p.values)).join(\" \");");
         QVERIFY2(txt(r).contains("head.look_left_up={\"head.pan\":60,\"head.tilt\":40}") && txt(r).contains("head.home="),
                  r.text.c_str());
@@ -781,7 +780,7 @@ private slots:
                              "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {pose: \"look_left_upp\", doc: \"Spare\"});");
         QVERIFY(r.isError);
         QVERIFY2(txt(r).contains("did you mean `look_left_up`"), r.text.c_str());
-        // [SBX-8] A long motion check stops at the time limit, within one sample of it.
+        // A long motion check stops at the time limit, within one sample of it.
         {
             const int saved = ses.limits().timeoutMs;
             ses.limits().timeoutMs = 1500;
@@ -793,7 +792,7 @@ private slots:
             QVERIFY2(txt(r).contains("exceeded the time limit"), r.text.c_str());
             QVERIFY2(clock.elapsed() < 6000, QByteArray::number(clock.elapsed()).constData());
         }
-        // [DIAG-4] An instance with no mate: one group, in words.
+        // An instance with no mate: one group, in words.
         r = run(ses, "edit", "add_instance(\"Rig\", \"spare\", \"pantilt::PanTiltHead\", {doc: \"A loose spare head\"});");
         QVERIFY2(!r.isError, r.text.c_str());
         r = run(ses, "query", "return get_dof_report(\"Rig\").free.join(\"; \");");
@@ -809,7 +808,7 @@ private slots:
         r = run(ses, "query", "var m = check_motion(\"Rig\", {grid: {\"head.pan\": 5, \"head.tilt\": 1}});\n"
                               "return m.not_checked.split(\" \")[2];");
         QVERIFY2(txt(r) == "5", r.text.c_str());
-        // [Q-8] show_pose: combined instance poses in one call; ranges enforced unless allowed; query only.
+        // show_pose: combined instance poses in one call; ranges enforced unless allowed; query only.
         r = run(ses, "query", "var s = show_pose(\"Rig\", {head: \"look_left_up\"}, {note: \"Look here\"});\n"
                               "return JSON.stringify([s.shown, s.values]);");
         QVERIFY2(txt(r) == "[false,{\"head.pan\":60,\"head.tilt\":40}]", r.text.c_str());
@@ -832,7 +831,7 @@ private slots:
         QVERIFY2(comp.contains("Zero is mid travel") && !comp.contains("old note"), comp.toUtf8().constData());
     }
 
-    // [EXM-1..6] Mesh export: a direct tool. STL one file per part; OBJ one file, named objects, materials.
+    // Mesh export: a direct tool. STL one file per part; OBJ one file, named objects, materials.
     void meshExport() {
         script::Session ses(Project::newProject(""), {});
         auto r = runFile(ses, "edit", "pan_tilt.edit.js");
@@ -864,7 +863,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains(".stl, .obj or .html"), r.text.c_str());
         r = ses.call("export_mesh", {{"component", "pantilt::PanTiltHead"}, {"file", obj}, {"pose", "nope"}});
         QVERIFY2(r.isError && txt(r).contains("no pose"), r.text.c_str());
-        // [EXM-2] Not fully constrained: written, with a warning naming the free DOF.
+        // Not fully constrained: written, with a warning naming the free DOF.
         r = ses.call("edit", {{"script", "create_component(\"Loose\", \"A head not placed yet\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
                                          "add_instance(\"Loose\", \"head\", \"pantilt::PanTiltHead\", {doc: \"Head\"});\n"
                                          "return 1;"}});
@@ -876,7 +875,7 @@ private slots:
     }
 
 
-    // [SDF-*] Gazebo export: refused while a mass is unknown; then model.config, model.sdf, meshes/ and _example/demo.world,
+    // Gazebo export: refused while a mass is unknown; then model.config, model.sdf, meshes/ and _example/demo.world,
     // the joints moving the parts as the solver does (exposed names, signs and ranges), and `gz sdf -k` when Gazebo is here.
     void sdfExport() {
         script::Session ses(Project::newProject(""), {});
@@ -898,7 +897,7 @@ private slots:
         QVERIFY2(!r.isError && txt(r).contains("as the Gazebo model `pan_tilt_head`") && txt(r).contains("2 joints") &&
                      txt(r).contains("motor joints without a torque") && txt(r).contains("pan tilt"),
                  r.text.c_str());
-        // [JNT-11] The servo's torque: saved with the joint, the joints' effort and their controllers' limit.
+        // The servo's torque: saved with the joint, the joints' effort and their controllers' limit.
         r = run(ses, "edit", "set_joint_motor(\"pantilt::Servo\", \"shaft\", {torque: 0.2});");
         QVERIFY2(!r.isError, r.text.c_str());
         r = run(ses, "edit", "set_joint_motor(\"pantilt::Servo\", \"shaft\", {torque: -1});");
@@ -1013,7 +1012,7 @@ private slots:
         QVERIFY2(pr.exitCode() == 0 && out.contains("Valid"), qPrintable(out));
     }
 
-    // [BP-*] Blueprints: members added by the add_blueprint tool, listed with their placement, drawn
+    // Blueprints: members added by the add_blueprint tool, listed with their placement, drawn
     // behind the Component in the orthographic view looking straight at them, saved with the project.
     void blueprints() {
         QTemporaryDir dir;
@@ -1063,16 +1062,16 @@ private slots:
         QVERIFY2(ghost.green() < body.green() - 50, qPrintable(body.name() + " " + ghost.name()));
         QColor faint = pixelAt("{view: \"front\", blueprints: {opacity: 0.2}}", 0.2, 0.5, &rep);
         QVERIFY2(faint.green() > 150, qPrintable(faint.name()));
-        // [BP-7] region zooms on part of the image: its top-left corner holds only the drawing, no cylinder.
+        // region zooms on part of the image: its top-left corner holds only the drawing, no cylinder.
         c = pixelAt("{view: \"blueprint:front_drawing\", region: [0, 0, 0.1, 0.1]}", 0.5, 0.5, &rep);
         QVERIFY2(c.red() > 180 && c.green() < 60, qPrintable(rep + " " + c.name()));
-        // [RV-11] Any view: region zooms on part of the image as framed without it (blueprints off: the scene only).
+        // Any view: region zooms on part of the image as framed without it (blueprints off: the scene only).
         auto isBody = [&](const QColor& x) { return std::abs(x.red() - body.red()) < 40 && std::abs(x.green() - body.green()) < 40; };
         c = pixelAt("{view: \"front\", blueprints: false, region: [0, 0, 0.1, 0.1]}", 0.5, 0.5, &rep);
         QVERIFY2(!isBody(c) && c.green() > 200, qPrintable(rep + " " + c.name()));
         c = pixelAt("{view: \"front\", blueprints: false, region: [0.45, 0.45, 0.55, 0.55]}", 0.05, 0.05, &rep);
         QVERIFY2(isBody(c), qPrintable(rep + " " + c.name()));
-        // [RV-10] A camera at an eye point looking at a point: the cylinder at the centre, or not.
+        // A camera at an eye point looking at a point: the cylinder at the centre, or not.
         c = pixelAt("{cameras: [{eye: [0, -300, 10], look_at: [0, 0, 10], fov: 10}], blueprints: false}", 0.5, 0.5, &rep);
         QVERIFY2(c.green() < 200, qPrintable(rep + " " + c.name()));
         c = pixelAt("{cameras: [{eye: [0, -300, 10], look_at: [300, 0, 10], fov: 10}], blueprints: false}", 0.5, 0.5, &rep);
@@ -1119,7 +1118,7 @@ private slots:
         const Blueprint* lb = back.component("shapes::Cylinder")->blueprint("side_photo");
         QVERIFY(lb && lb->bytes && lb->pixelWidth == 200 && std::abs(lb->width - 100) < 1e-9 && std::abs(lb->opacity - 0.3) < 1e-9 &&
                 lb->crop[0] == 0.25);
-        // Removed with remove_member; the next save lists the file for the window to ask [SAVE-7], and it goes
+        // Removed with remove_member; the next save lists the file for the window to ask, and it goes
         // when the user says delete.
         r = run(ses, "edit", "remove_member(\"shapes::Cylinder\", \"blueprint\", \"front_drawing\");");
         QVERIFY2(!r.isError, r.text.c_str());
@@ -1147,19 +1146,19 @@ private slots:
     }
 
 
-    // [MOT-5] Large levers: a pose step that cannot converge is split, so far poses are reached
+    // Large levers: a pose step that cannot converge is split, so far poses are reached
     // without intermediate poses (the traced wheel loader's lift failed past 6 degrees).
-    // [MIR-1..4] A mirrored instance: the exact mirror image; its frames are left-handed and mate only to
+    // A mirrored instance: the exact mirror image; its frames are left-handed and mate only to
     // mirrored frames (mirror(F, plane)); its joint turns the other way; its STL is a proper solid.
     void mirroredInstance() {
-        QTemporaryDir projectDir;   // [PLAN-8] the print plan goes into the project's folder
+        QTemporaryDir projectDir;   // the print plan goes into the project's folder
         script::Session ses(Project::newProject(projectDir.path().toStdString()), {});
         auto r = runFile(ses, "edit", "mirror_bracket.edit.js");
         QVERIFY2(!r.isError && txt(r).contains("left-handed") && txt(r).contains("arm::Bracket (mirrored)"), qPrintable(txt(r)));
-        // An ordinary frame and a mirrored one: refused, with the options [MIR-2a].
+        // An ordinary frame and a mirrored one: refused, with the options.
         r = run(ses, "edit", "add_constraint(\"Main\", mate_fixed(\"bracket_r.mount_frame\", \"origin\"));");
         QVERIFY2(r.isError && txt(r).contains("differ in handedness") && txt(r).contains("mirror("), qPrintable(txt(r)));
-        // Mirror to mirror: the right mount is the left one mirrored about Main's XZ plane [MIR-2b, MIR-2c].
+        // Mirror to mirror: the right mount is the left one mirrored about Main's XZ plane.
         r = run(ses, "edit",
                 "declare_anchor(\"Main\", \"right_mount_frame\", \"frame\", \"mirror(left_mount_frame, origin.xz)\", "
                 "\"Right mount: the left mount mirrored about the mid-plane (left-handed)\");\n"
@@ -1189,11 +1188,11 @@ private slots:
         r = run(ses, "query", "return [measure(\"Main\", \"translate(origin, 12mm, -35mm, 2mm)\", {body: \"bracket_r/plate\"}).inside === true, "
                               "measure(\"Main\", \"translate(origin, 12mm, -25mm, 2mm)\", {body: \"bracket_r/plate\"}).inside === true];");
         QVERIFY2(txt(r).simplified().remove(' ') == "[false,true]", qPrintable(txt(r)));   // the hole is on the mirrored side
-        // The joint inside turns the other way, and says so [MIR-3, MIR-4].
+        // The joint inside turns the other way, and says so.
         r = run(ses, "query", "return get_mechanism(\"Main\", {brief: true}).text;");
         QVERIFY2(txt(r).contains("bracket_r.fold") && txt(r).contains("mirrored: positive turns clockwise"), qPrintable(txt(r)));
         QVERIFY2(!txt(r).contains("bracket_l.fold revolute, L0-L1, axis +Y (mirrored"), qPrintable(txt(r)));
-        // [PERF-11] check_motion moves the home bodies instead of rebuilding: the same as a rebuild at the
+        // check_motion moves the home bodies instead of rebuilding: the same as a rebuild at the
         // pose, also inside a mirrored instance (verify mode compares every sample and aborts on a difference).
         {
             eval::ComponentSystem home(p, *p.component("Main"), p.resolvedFor("Main"));
@@ -1212,13 +1211,13 @@ private slots:
             QVERIFY2(diff.empty(), diff.c_str());
             QVERIFY(geom::compareMovedBuild(atHome, geom::build(p, posed, {.tessellate = false})) != "");   // the flaps did move
         }
-        // [PERF-12] Samples where one bracket's fold keeps its value: the pairs inside that bracket kept their
+        // Samples where one bracket's fold keeps its value: the pairs inside that bracket kept their
         // relative placement, so their results come from the cache (verify mode recomputes each hit and compares).
         const auto hitsBefore = geom::interferenceCacheHits();
         r = run(ses, "query", "return check_motion(\"Main\", {grid: {\"bracket_l.fold\": 3, \"bracket_r.fold\": 3}}).samples;");
         QVERIFY2(!r.isError && txt(r).trimmed() == "9", qPrintable(txt(r)));
         QVERIFY2(geom::interferenceCacheHits() > hitsBefore, "no pair came from the cache");
-        // [BOM-6, MIR-1, BOM-10] In a bill of materials the mirror image is its own part (same volume and moments), as
+        // In a bill of materials the mirror image is its own part (same volume and moments), as
         // the blind hole leaves the plate with no mirror symmetry (with a through hole it would be the same part).
         r = run(ses, "edit", "set_supply_method(\"Main\", \"none\");\nset_will_generate_bom(\"Main\", true);");
         QVERIFY2(!r.isError, qPrintable(txt(r)));
@@ -1247,7 +1246,7 @@ private slots:
         };
         double vl = stlVolume(dir.filePath("b_bracket_l_plate.stl")), vr = stlVolume(dir.filePath("b_bracket_r_plate.stl"));
         QVERIFY2(vr > 0 && std::abs(vl - vr) < 0.01 * vl, qPrintable(QString("stl volumes %1 %2").arg(vl).arg(vr)));
-        // [PLAN-5] Exported for printing, the mirror image also lies on a face (its normals come from the geometry,
+        // Exported for printing, the mirror image also lies on a face (its normals come from the geometry,
         // not from the face orientation a mirroring location leaves inverted).
         r = ses.call("edit_print_plan", {{"root", "Main"}, {"operations", QJsonArray{QJsonObject{{"op", "add_group"}, {"name", "All"}}}}});
         QVERIFY2(!r.isError, qPrintable(txt(r)));

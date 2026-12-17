@@ -1,4 +1,4 @@
-// Chamfer then fillet on a block, edges found by query anchors [FT-4, LBL-5].
+// Chamfer then fillet on a block, edges found by query anchors.
 const C = "Main";
 create_material("materials::PLA", "#E0C060", "PLA");
 declare_layer(C, "solid", "material", "materials::PLA", "The body");

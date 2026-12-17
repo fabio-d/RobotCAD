@@ -1,8 +1,8 @@
 // A numeric constraint system: unknowns, residual blocks, solving and rank
 // analysis. Knows nothing about sketches or Components; eval/ builds Systems.
 //
-// [SOL-5] Iterative and numeric. [RED-4] Redundancy by rank before/after.
-// [DIAG-6] Ranks are estimates; unreliability is detected by re-measuring the
+// Iterative and numeric. Redundancy by rank before/after.
+// Ranks are estimates; unreliability is detected by re-measuring the
 // rank at nearby perturbed points.
 #pragma once
 
@@ -22,7 +22,7 @@ struct Unknown {
     UnknownRole role = UnknownRole::Geometry;
     std::string owner;     // the member it belongs to, for grouped reporting ("section.outline")
     bool angle = false;    // radians, for display
-    // [INS-6] An unknown of a child instance: `fallback` is the value it would
+    // An unknown of a child instance: `fallback` is the value it would
     // have from the child's own stored values (or default). The parent stores
     // the value only when it differs, so subtrees are not duplicated.
     bool inherited = false;
@@ -36,13 +36,13 @@ struct Block {
     std::vector<int> rows;       // graph nodes, one per scalar equation
     int aux = 0;                 // auxiliary unknowns it introduced (curve parameters)
     int nominal = 0;             // DOF it nominally removes = rows - aux
-    std::vector<std::pair<int, int>> merges; // plain equalities a = b, represented as one unknown [DIM-4]
+    std::vector<std::pair<int, int>> merges; // plain equalities a = b, represented as one unknown
     bool temporary = false;      // pins used for "moving" an element; never reported as constraints
     bool internal = false;       // bookkeeping rows (unit quaternions); never named in reports
-    // [MOT-2] Holds a joint variable at the current pose. With these, the design DOF are
+    // Holds a joint variable at the current pose. With these, the design DOF are
     // counted as before; without them, what is left over is the joint DOF.
     bool posePin = false;
-    bool pinnedByParent = false; // [JX-4] the instance is pinned to a pose: rigid, not a joint DOF
+    bool pinnedByParent = false; // the instance is pinned to a pose: rigid, not a joint DOF
 };
 
 struct SolveOptions {
@@ -87,7 +87,7 @@ public:
     // Smallest singular value above the rank tolerance, relative to the largest
     // (1 when well conditioned). Small values mean "near a special configuration".
     double conditioning(const std::vector<double>& x, const std::vector<int>& blockIds) const;
-    // [PERF-3] conditioning(x, blockIds) < threshold, decided cheaply when a bound settles it.
+    // conditioning(x, blockIds) < threshold, decided cheaply when a bound settles it.
     bool nearSingular(const std::vector<double>& x, const std::vector<int>& blockIds, double threshold) const;
     void equilibrate(Eigen::MatrixXd& J) const;          // placement columns and all rows to unit length
     double conditioningOf(const Eigen::MatrixXd& J) const;   // of an equilibrated Jacobian

@@ -1,6 +1,6 @@
 // Type checking and evaluation of expressions.
 //
-// Phases [EXPR-2..4]:
+// Phases:
 //   Parameter - only parameters; full language (floor, round, mod, conditionals).
 //   Solve     - over dimensions and sketch geometry: arithmetic, powers, roots,
 //               trigonometry, distances and angles. min/max/abs are accepted with
@@ -37,7 +37,7 @@ class SymbolTable {
 public:
     virtual ~SymbolTable() = default;
     virtual std::optional<Symbol> lookup(const std::string& path) const = 0;
-    // All names visible here, for "did you mean" suggestions [REP-5].
+    // All names visible here, for "did you mean" suggestions.
     virtual std::vector<std::string> visibleNames() const { return {}; }
     // Optional extra explanation for an unknown name (e.g. "member is private").
     virtual std::optional<std::string> explainUnknown(const std::string&) const { return std::nullopt; }
@@ -63,7 +63,7 @@ CheckResult typeCheck(const NodePtr& n, const SymbolTable& symbols, Phase phase)
 // Definition: right side scalar; the defined name's unit must match if it exists.
 CheckResult typeCheck(const Statement& s, const SymbolTable& symbols, Phase phase);
 
-// Closest names for "did you mean" [REP-5].
+// Closest names for "did you mean".
 std::vector<std::string> suggestNames(const std::string& wrong, const std::vector<std::string>& candidates, size_t max = 3);
 
 // ---------------------------------------------------------------------------
@@ -142,7 +142,7 @@ Value<T> evaluate(const NodePtr& n, const EvalContext<T>& ctx) {
             return scalar(powi(a.v[0], ie));
         }
         case BinOp::Lt: return boolean(ctx.toDouble(a.v[0]) < ctx.toDouble(b.v[0]));
-        // [CHK-1] Solved values carry the solver's tiny error, so ==, !=, <= and >= compare within a
+        // Solved values carry the solver's tiny error, so ==, !=, <= and >= compare within a
         // tolerance (1e-6 of the larger value, at least 1e-6 mm or rad): 45deg == 0.78539816339 holds.
         case BinOp::Le: return boolean(ctx.toDouble(a.v[0]) <= ctx.toDouble(b.v[0]) + compareTolerance(ctx.toDouble(a.v[0]), ctx.toDouble(b.v[0])));
         case BinOp::Gt: return boolean(ctx.toDouble(a.v[0]) > ctx.toDouble(b.v[0]));

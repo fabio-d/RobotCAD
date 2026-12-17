@@ -27,7 +27,7 @@ private slots:
         QVERIFY(r["result"].toObject()["instructions"].toString().contains("VOCABULARY"));
         r = wait(srv.handle(req(2, "tools/list")));
         auto tools = r["result"].toObject()["tools"].toArray();
-        QCOMPARE(tools.size(), 15);   // ... export_mesh [EXM-1], update_bom [BOM-8], edit_print_plan, set_part_note [PLAN-2], export_print_plan [PLAN-5], export_laser [LASER-1]
+        QCOMPARE(tools.size(), 15);   // ... export_mesh, update_bom, edit_print_plan, set_part_note, export_print_plan, export_laser
         for (auto t : tools) {
             auto o = t.toObject();
             QVERIFY(!o["description"].toString().isEmpty());
@@ -58,20 +58,20 @@ private slots:
         QVERIFY(r["result"].toObject()["isError"].toBool());
         r = wait(srv.handle(req(4, "tools/call", {{"name", "commit_revision"}, {"arguments", QJsonObject{}}})));
         QCOMPARE(r["error"].toObject()["code"].toInt(), -32602);
-        // Every call is in the monitor [MCP-3].
+        // Every call is in the monitor.
         QCOMPARE(int(ses.monitor().size()), 3);
         QCOMPARE(ses.monitor()[0].revisionId, 2);
     }
 
     void parallelCallsAreSerial() {
-        // [MCP-2] Calls sent together are applied one at a time.
+        // Calls sent together are applied one at a time.
         script::Session ses(Project::newProject(""), {});
         mcp::McpServer srv(&ses);
         QList<QFuture<QJsonObject>> fs;
         for (int i = 0; i < 6; ++i)
             fs.push_back(srv.handle(req(i, "tools/call", {{"name", "edit"}, {"arguments", QJsonObject{{"script",
                 QString("declare_dimension(\"Main\", \"d%1\", \"mm\", 1, \"Test %1\");").arg(i)}}}})));
-        // [MCP-5] Only two are taken (one running, one waiting); the rest are refused at once.
+        // Only two are taken (one running, one waiting); the rest are refused at once.
         int applied = 0, busy = 0;
         for (auto& f : fs) {
             QJsonObject r = wait(f)["result"].toObject();
@@ -85,7 +85,7 @@ private slots:
     }
 
     void cancellation() {
-        // [MCP-4] A cancellation that arrives after an edit was applied is reported in
+        // A cancellation that arrives after an edit was applied is reported in
         // the next reply, with the revision; a cancelled call that has not run is skipped.
         script::Session ses(Project::newProject(""), {});
         mcp::McpServer srv(&ses);

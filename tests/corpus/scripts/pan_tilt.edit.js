@@ -1,4 +1,4 @@
-// DESIGN_DOC 16.4: the pan-tilt camera head (milestone 5 reference model).
+// The pan-tilt camera head reference model.
 // A servo hides its own joint; the head mates parts to servo bodies and horns
 // and exposes the two shafts as `pan` and `tilt`, remapped so that 0 means
 // "looking forward, level".

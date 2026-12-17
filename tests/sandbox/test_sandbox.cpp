@@ -1,4 +1,4 @@
-// Scripts and sandbox [SCR-*, SBX-*], replies and documentation tools.
+// Scripts and sandbox, replies and documentation tools.
 #include "eval/ComponentSystem.h"
 #include "geom/Build.h"
 #include "api/Registry.h"
@@ -42,7 +42,7 @@ std::map<std::string, std::string> files(Session& ses) { return io::projectFiles
 
 QString txt(const ToolReply& r) { return QString::fromStdString(r.text); }
 
-// [EXM-7] The HTML page's scripts (kinematics.js, cables.js, run in QJSEngine) against the C++ at `target`: every body's
+// The HTML page's scripts (kinematics.js, cables.js, run in QJSEngine) against the C++ at `target`: every body's
 // placement, and every route's samples. "ok ..." with the largest differences, else what differs.
 QString compareHtmlWithSolver(const Project& project, const std::string& name, const std::map<std::string, double>& target, int* meshCount) {
     const Component& comp = *project.component(name);
@@ -242,7 +242,7 @@ private slots:
     }
 
     void interferenceVersusTouching() {
-        // [CD-1] Two parts sharing volume are reported; touching parts are not.
+        // Two parts sharing volume are reported; touching parts are not.
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
             "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
@@ -277,7 +277,7 @@ private slots:
         QCOMPARE(txt(r), QString("0"));
     }
 
-    // [CAB-6, CAB-7] Cable checks: limits, length, kinks and interference (touching allowed); through frames and curves.
+    // Cable checks: limits, length, kinks and interference (touching allowed); through frames and curves.
     void cableChecks() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
@@ -350,7 +350,7 @@ private slots:
                  qPrintable(txt(r)));
     }
 
-    // [CAB-8] A wire may be any closed loop (a flat oval jacket); [ANC-8] an anchor replaced in place keeps its exposure.
+    // A wire may be any closed loop (a flat oval jacket); an anchor replaced in place keeps its exposure.
     void flatCableAndAnchorReplace() {
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
@@ -387,7 +387,7 @@ private slots:
         r = ses.call("query", s("define_cable(\"Cord\", \"section\", [{entity: \"top\", material: \"materials::jacket\"}, "
                                 "{entity: \"left_end\", material: \"materials::jacket\"}]);"));
         QVERIFY2(r.isError && txt(r).contains("same loop"), qPrintable(txt(r)));
-        // [ANC-8] Replace moves the exposed end; the route follows. Without replace: refused, pointing to it.
+        // Replace moves the exposed end; the route follows. Without replace: refused, pointing to it.
         r = ses.call("edit", s("declare_anchor(\"Main\", \"e\", \"frame\", analytic(\"translate(origin, 60mm, 0mm, 10mm)\"), \"end, further\", {replace: true});\n"
                                "return get_bounding_box(\"Main\", {layer: \"cord\"}).max[0];"));
         QVERIFY2(!r.isError && txt(r).startsWith("60"), qPrintable(txt(r)));
@@ -401,7 +401,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("to replace"), qPrintable(txt(r)));
     }
 
-    // [EXM-7] The HTML export: one page, placeholders filled, copies sharing a mesh; its scripts (run here in QJSEngine)
+    // The HTML export: one page, placeholders filled, copies sharing a mesh; its scripts (run here in QJSEngine)
     // move the links as the solver does and lay the cable as routePath does, at another pose.
     void htmlExportMatchesTheSolver() {
         Session ses(Project::newProject(""), {});
@@ -476,7 +476,7 @@ private slots:
         qInfo("%s", qPrintable(cmp));
     }
 
-    // [SCR-11] A query may change its own copy to try a what-if; nothing is kept, and the reply says so.
+    // A query may change its own copy to try a what-if; nothing is kept, and the reply says so.
     void queryChangesOnlyItsOwnCopy() {
         Session ses(Project::newProject(""), {});
         const int rev = ses.revisions().current().id;
@@ -496,7 +496,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("cannot show a query's own changes"), qPrintable(txt(r)));
     }
 
-    // [REP-6] A failed edit still returns what it attached: the state it reached, not applied.
+    // A failed edit still returns what it attached: the state it reached, not applied.
     void failedEditReturnsItsImages() {
         Session ses(Project::newProject(""), {});
         const int rev = ses.revisions().current().id;
@@ -518,7 +518,7 @@ private slots:
         auto r = ses.call("query", s("return [typeof Date, typeof Math.random, typeof require, typeof Qt, typeof print,"
                                      " typeof XMLHttpRequest, typeof console, typeof __host, typeof gc].join(',');"));
         QCOMPARE(txt(r), QString("undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"));
-        // Every form of import [SBX-4].
+        // Every form of import.
         for (const char* src : {"import x from '/etc/passwd'; return 1;", "return import('/etc/passwd');",
                                 "import('/etc/passwd').then(x => 1); return 1;", "export const a = 1;"}) {
             r = ses.call("query", s(src));
@@ -577,7 +577,7 @@ private slots:
     }
 
     void removeMembersInAnyOrder() {
-        // [SCR-4] References are checked at the end of the script, not at each removal.
+        // References are checked at the end of the script, not at each removal.
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s("declare_dimension(\"Main\", \"a\", \"mm\", 1, \"A\");\n"
                                     "declare_dimension(\"Main\", \"b\", \"mm\", 2, \"B\");\n"
@@ -601,7 +601,7 @@ private slots:
         QVERIFY2(!r.isError, qPrintable(txt(r)));
     }
 
-    // [BOM-1, BOM-2, BOM-4] How Components are obtained: required in create_component, setters with their rules,
+    // How Components are obtained: required in create_component, setters with their rules,
     // list_elements fields, design problems (not edit rejections) in check_design, a product's children.
     void supplyMethods() {
         Session ses(Project::newProject(""), {});
@@ -658,7 +658,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("not a faces anchor"), qPrintable(txt(r)));
     }
 
-    // [BOM-10] A parameter that puts a feature on the other side makes the mirror image: the same volume, area and
+    // A parameter that puts a feature on the other side makes the mirror image: the same volume, area and
     // principal moments, but another part to make. Copies turned around are still one part.
     void bomMirrorByParameter() {
         Session ses(Project::newProject(""), {});
@@ -691,7 +691,7 @@ private slots:
                  qPrintable(txt(r)));
     }
 
-    // [BOM-10] A part split in two (its copies found to differ) follows the new part with its first copy: the shape
+    // A part split in two (its copies found to differ) follows the new part with its first copy: the shape
     // it was exported with. The other half is a new part.
     void bomSplitFollowsFirstCopy() {
         auto part = [](std::string id, std::vector<std::string> copies) {
@@ -713,7 +713,7 @@ private slots:
         QCOMPARE(QString::fromStdString(r["printed::Thigh.thigh"]), QString("printed::Thigh.thigh@fl.thigh"));
     }
 
-    // [PLAN-5] 3MF export: one file per group, a named object per part on its print face (default: the largest
+    // 3MF export: one file per group, a named object per part on its print face (default: the largest
     // face it stands on), its copies as build items on the bed, the template's settings; refused when stale.
     void printExport() {
         QTemporaryDir dir;
@@ -745,7 +745,7 @@ private slots:
             QVERIFY(zip_file_add(z, "Metadata/Slic3r_PE.config", src, ZIP_FL_OVERWRITE) >= 0);
             QCOMPARE(zip_close(z), 0);
         }
-        {   // [SLC-4] The user's template (Preferences): the default, used for files written anew.
+        {   // The user's template (Preferences): the default, used for files written anew.
             std::string why;
             QVERIFY2(slicer::addTemplate("prusa-slicer", tpl.toStdString(), "PLA test", why), why.c_str());
         }
@@ -778,7 +778,7 @@ private slots:
         QVERIFY2(!r.isError && txt(r).contains("Open as project") && txt(r).contains("largest planar face") &&
                      txt(r).contains("settings from `PLA test`"),
                  qPrintable(txt(r)));
-        const QString file = dir.filePath("print_plan/Main/Plate 1.3mf");   // [PLAN-8] the fixed folder
+        const QString file = dir.filePath("print_plan/Main/Plate 1.3mf");   // the fixed folder
         QVERIFY(QFileInfo::exists(file));
         std::vector<std::array<double, 3>> sizes;
         std::vector<std::string> names;
@@ -790,7 +790,7 @@ private slots:
         std::string config;
         QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE.config", config));
         QVERIFY(QString::fromStdString(config).contains("fill_density = 37%"));
-        {   // [SLC-15] In PrusaSlicer's own form: its format version, and each object's name and copies.
+        {   // In PrusaSlicer's own form: its format version, and each object's name and copies.
             std::string model, objects;
             QVERIFY(bom::readZipEntry(file.toStdString(), "3D/3dmodel.model", model));
             QVERIFY(QString::fromStdString(model).contains("<metadata name=\"slic3rpe:Version3mf\">1</metadata>"));
@@ -817,7 +817,7 @@ private slots:
         config.clear();
         QVERIFY(bom::readZipEntry(file.toStdString(), "Metadata/Slic3r_PE.config", config));   // the settings stay
         QVERIFY(QString::fromStdString(config).contains("fill_density = 37%"));
-        // [SLC-15] Saved again by PrusaSlicer, the part keeps its name: one object, its copies its instances, and
+        // Saved again by PrusaSlicer, the part keeps its name: one object, its copies its instances, and
         // with a single copy (PrusaSlicer names the one object of another program's 3MF after the file). The file
         // saved so is up to date: the part is not added a second time.
         if (const slicer::Command cmd = slicer::command("prusa-slicer"); !cmd.empty()) {
@@ -861,7 +861,7 @@ private slots:
         QVERIFY(ses.monitor().size() > 0);
     }
 
-    // [PLAN-7] A group's file saved from PrusaSlicer (tests/sandbox/data: our export of three blocks and two pins,
+    // A group's file saved from PrusaSlicer (tests/sandbox/data: our export of three blocks and two pins,
     // arranged in PrusaSlicer, infill 40%) is updated in place: unchanged, it is left alone; a changed part's mesh
     // is replaced where it lies, a copy taken away, everything else in the file kept byte for byte.
     void printExportUpdatesInPlace() {
@@ -950,7 +950,7 @@ private slots:
         QCOMPARE(blocks, 3);
         const QString cfg = QString::fromStdString(entry(file, "Metadata/Slic3r_PE_model.config"));
         QVERIFY(cfg.contains("p::Block.body") && !cfg.contains("<object id=\"5\""));
-        // [PLAN-9] A renamed part keeps its objects (and their placements): renamed in the file in place.
+        // A renamed part keeps its objects (and their placements): renamed in the file in place.
         r = ses.call("edit", s("rename(\"p::Block\", \"p::Brick\");"));
         QVERIFY2(!r.isError, qPrintable(txt(r)));
         r = ses.call("update_bom", {{"root", "Main"}});
@@ -968,7 +968,7 @@ private slots:
         }
         r = ses.call("export_print_plan", {{"root", "Main"}, {"check", true}});
         QVERIFY2(!r.isError && txt(r).contains("already up to date"), qPrintable(txt(r)));
-        // [PLAN-8] Group names are file names; renaming a group renames its files and the names inside.
+        // Group names are file names; renaming a group renames its files and the names inside.
         QFile g(dir.filePath("print_plan/Main/Plate 1.gcode"));
         QVERIFY(g.open(QIODevice::WriteOnly));
         g.write("; G-code\n");
@@ -997,7 +997,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("reserved"), qPrintable(txt(r)));
     }
 
-    // [SLC-16] An object named like a part that is not one of the design's (the pins of the file saved from
+    // An object named like a part that is not one of the design's (the pins of the file saved from
     // PrusaSlicer, in a design without them) is kept, and said.
     void printExportWarnsOfDeletedParts() {
         QTemporaryDir dir;
@@ -1032,7 +1032,7 @@ private slots:
         QVERIFY(QString::fromStdString(cfg).contains("p::Pin.body"));   // kept
     }
 
-    // [PLAN-12] As printed: PrusaSlicer's toolpaths (sliced for real) mapped back into the part's own frame: every
+    // As printed: PrusaSlicer's toolpaths (sliced for real) mapped back into the part's own frame: every
     // point of the block's toolpaths lies in its own box, whatever face it was printed on and wherever its copies
     // are. And the print face for agents. Skipped where PrusaSlicer is not installed.
     void asPrinted() {
@@ -1103,7 +1103,7 @@ private slots:
         r = ses.call("query", s("const p = bom(\"Main\", {print_faces: true}).parts.find(x => x.id == \"p::Block.body\");"
                                "return p.print_face.face + \" \" + p.print_face.down.map(v => Math.round(v) + 0).join(\",\") + \" \" + Math.round(p.print_face.area_mm2);"));
         QVERIFY2(!r.isError && txt(r).trimmed() == "base_face 0,0,-1 200", qPrintable(txt(r)));
-        // [BOM-10] Only what was sliced is shown or weighed as printed: a copy changed since (the bill of materials
+        // Only what was sliced is shown or weighed as printed: a copy changed since (the bill of materials
         // not updated) is refused, with a note; the other copies keep their toolpaths.
         QCOMPARE(pp.copies, (std::vector<std::string>{"b0", "b1"}));
         r = ses.call("edit", s("declare_layer(\"Main\", \"notch\", \"construction\", {role: \"operand\"}, \"A notch\");\n"
@@ -1144,7 +1144,7 @@ private slots:
         QVERIFY2(said, qPrintable(all));
     }
 
-    // [MASS-2] The G-code numbers a part's copies in the order it prints them, not in the 3MF's item order: the
+    // The G-code numbers a part's copies in the order it prints them, not in the 3MF's item order: the
     // toolpaths (and so the centre of mass) are those of the copy printed where the mapped item is. G-code written
     // here, printing the copies in the reverse of the 3MF's order; no slicer needed.
     void asPrintedCopyOrder() {
@@ -1222,7 +1222,7 @@ private slots:
         QVERIFY2(!r.isError && txt(r).trimmed() == "b0 0,0,8; b1 40,-25,8; b2 80,-50,8", qPrintable(txt(r)));
     }
 
-    // [LASER-1] Laser parts as DXF and SVG: the outline of the face a part lies on, holes included; arcs as ARC
+    // Laser parts as DXF and SVG: the outline of the face a part lies on, holes included; arcs as ARC
     // (counter-clockwise, bulging the right way), a stepped part reported.
     void laserExport() {
         QTemporaryDir dir;
@@ -1320,7 +1320,7 @@ private slots:
         QVERIFY(r.isError);
     }
 
-    // [BOM-5..8] The bill of materials: identical copies grouped, a copy cut by a containing Component is a
+    // The bill of materials: identical copies grouped, a copy cut by a containing Component is a
     // variant (named by the modifier, with the @instance id), purchased items counted and not looked into;
     // update_bom reports changes; bom() says when the design changed since.
     void billOfMaterials() {
@@ -1379,7 +1379,7 @@ private slots:
         QVERIFY2(r.isError && txt(r).contains("not a product"), qPrintable(txt(r)));
     }
 
-    // [PLAN-1..6] Print plans: operations all or none, ungrouped / spares / missing parts, kept apart from undo,
+    // Print plans: operations all or none, ungrouped / spares / missing parts, kept apart from undo,
     // the unsaved marker, written with save next to the product and read back at load.
     void printPlans() {
         QTemporaryDir dir;
@@ -1669,7 +1669,7 @@ private slots:
     }
 
     void meshToleranceForBigBodies() {
-        // [MESH-1, MESH-2] A 2 m disc (a curved face 2 m across) at the default 0.05 mm is refused, with
+        // A 2 m disc (a curved face 2 m across) at the default 0.05 mm is refused, with
         // the tolerance to set; a flat 1 m plate is fine (holesDrawnEitherWay).
         Session ses(Project::newProject(""), {});
         const char* block =
@@ -1702,7 +1702,7 @@ private slots:
     }
 
     void docEditsRebuildNothing() {
-        // [BLD-C1] Docs and notes are not in the cache key: editing one rebuilds no geometry.
+        // Docs and notes are not in the cache key: editing one rebuilds no geometry.
         Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", s(
             "create_material(\"materials::PLA\", \"#E0C060\", \"PLA\");\n"
@@ -1718,7 +1718,7 @@ private slots:
     }
 
     void busyRefusesExtraMcpCalls() {
-        // [MCP-5] One MCP call running and one waiting: a third is refused at once, nothing done.
+        // One MCP call running and one waiting: a third is refused at once, nothing done.
         Session ses(Project::newProject(""), {});
         auto slow = ses.submit("query", s("let x = 0; for (let i = 0; i < 1.5e8; ++i) x += i % 7; return x;"));
         auto waiting = ses.submit("query", s("return 1;"));
@@ -1739,7 +1739,7 @@ private slots:
     }
 
     void cutRunsMatchOneByOne() {
-        // [PERF-18] Consecutive cuts of one target are one boolean; the result is the one the cuts give one by one
+        // Consecutive cuts of one target are one boolean; the result is the one the cuts give one by one
         // (same volume, same faces, same problems). Order holds: a feature between cuts ends a run (the bore
         // cut after the boss goes through the boss); screw holes starting on a pocket's floor leave no split faces;
         // a cut that misses still reports it (that run is applied one by one).
@@ -1809,7 +1809,7 @@ private slots:
     }
 
     void stepNodesReuseEarlierSteps() {
-        // [BLD-C8] An edit that adds a step at the end restores the earlier steps; one that changes an
+        // An edit that adds a step at the end restores the earlier steps; one that changes an
         // early step reuses nothing after it, and the result follows the change (verify mode, which the
         // tests run in, also rebuilds every restored node from scratch and compares).
         Session ses(Project::newProject(""), {});
@@ -1845,7 +1845,7 @@ private slots:
     }
 
     void timeLimitPerCall() {
-        // [SCR-T1] time_limit (seconds) on query and edit; out of range refused; the message says what it covers.
+        // time_limit (seconds) on query and edit; out of range refused; the message says what it covers.
         Session ses(Project::newProject(""), {});
         QJsonObject slow{{"script", "let x = 0; for (let i = 0; i < 5e9; ++i) x += i % 7; return x;"}, {"time_limit", 1}};
         auto r = ses.call("query", slow);
@@ -1889,7 +1889,7 @@ private slots:
     }
 
     void javascriptFeatureMatrix() {
-        // [SBX-5] What works is recorded in the server instructions.
+        // What works is recorded in the server instructions.
         Session ses(Project::newProject(""), {});
         auto ok = [&](const char* src, const char* expect) {
             auto r = ses.call("query", s(src));
@@ -1937,7 +1937,7 @@ private slots:
         QVERIFY(r.images[0].png.startsWith("\x89PNG"));
         r = ses.call("query", s("const h = render_sketch(\"Main\", \"p\"); for (let i = 0; i < 9; i++) attach(h, 'x');"));
         QVERIFY(r.isError);
-        QVERIFY(txt(r).contains("REP-7"));
+        QVERIFY(txt(r).contains("at most 8 images"));
         r = ses.call("query", s("render_sketch(\"Main\", \"p\", {width: 5000});"));
         QVERIFY(r.isError);
     }
@@ -1984,7 +1984,7 @@ private slots:
         for (auto& f : api::Registry::instance().all())
             for (auto& g : f.guides)
                 QVERIFY2(std::find(topics.begin(), topics.end(), g) != topics.end(), (f.name + " -> " + g).c_str());
-        // Server instructions carry the required points [INSTR-*].
+        // Server instructions carry the required points.
         QString instr = QString::fromStdString(Session::serverInstructions());
         for (auto key : {"NOT a physical part", "WILL GET TERMS WRONG", "LABELS ARE YOUR MOST IMPORTANT", "ALWAYS VERIFY",
                          "Nothing is confirmed for you", "Nothing is saved automatically", "Images come back only",
@@ -2014,7 +2014,7 @@ private slots:
         }
     }
 
-    // [PRJ-9, UI-X5] Folders: an empty one is kept and saved; renaming rewrites references; removing needs empty.
+    // Folders: an empty one is kept and saved; renaming rewrites references; removing needs empty.
     void folders() {
         QTemporaryDir dir;
         Project p = io::loadProject(dir.path().toStdString(), *new std::vector<Problem>());
@@ -2037,7 +2037,7 @@ private slots:
         r = ses.call("edit", s("remove_folder(\"hardware::fasteners\");"));
         QVERIFY2(!r.isError, r.text.c_str());
         ses.call("save", {});
-        // [SAVE-7] The old files are listed, not deleted; the window deletes them when the user says so.
+        // The old files are listed, not deleted; the window deletes them when the user says so.
         auto stale = ses.takeStaleFiles();
         QVERIFY(std::count(stale.begin(), stale.end(), "parts/Plate.component.xml") == 1);
         QVERIFY(QFile::exists(dir.filePath("parts/Plate.component.xml")));

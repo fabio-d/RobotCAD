@@ -97,7 +97,7 @@ void registerProjectFunctions(Registry& r) {
            .reply = "array of { name: qualified name, type: \"component\" | \"material\", template: true when the "
                     "Component has parameters (Components only), supply_method: \"purchased\" | \"manufactured\" | "
                     "\"none\" | \"\" (not declared), manufacturing_process: \"fdm\" ... (manufactured), "
-                    "will_generate_bom: a product (Components only) [BOM-1, BOM-2], doc: the element's doc }, sorted by "
+                    "will_generate_bom: a product (Components only), doc: the element's doc }, sorted by "
                     "name. The products: list_elements().filter(e => e.will_generate_bom).",
            .errors = {},
            .guides = {"glossary"},
@@ -115,7 +115,7 @@ void registerProjectFunctions(Registry& r) {
                        m["supply_method"] = QString::fromStdString(c->supplyMethod);
                        if (!c->manufacturingProcess.empty()) m["manufacturing_process"] = QString::fromStdString(c->manufacturingProcess);
                        m["will_generate_bom"] = c->willGenerateBom;
-                       if (c->mass > 0) m["mass_g"] = c->mass;   // [MASS-1]
+                       if (c->mass > 0) m["mass_g"] = c->mass;
                        m["doc"] = QString::fromStdString(c->doc);
                    } else if (auto mt = ctx.project.material(n)) {
                        m["type"] = "material";
@@ -192,7 +192,7 @@ void registerProjectFunctions(Registry& r) {
            .returns = "string[]",
            .summary = "Project-level notes (read these first)",
            .description = "Returns the notes attached to the project itself. Earlier sessions leave decisions and "
-                          "conventions here; read them at the start of a session [INSTR-8].",
+                          "conventions here; read them at the start of a session.",
            .reply = "array of note texts, oldest first.",
            .errors = {},
            .guides = {"scripts"},
@@ -208,7 +208,7 @@ void registerProjectFunctions(Registry& r) {
            .returns = "{ ok: true }",
            .summary = "Attach a searchable note to the project, an element or a member",
            .description = "Notes are free text attached to anything and found by search(). Use them for decisions "
-                          "that are not obvious from the design, and to describe a series of repeated items [PAT-5].",
+                          "that are not obvious from the design, and to describe a series of repeated items.",
            .reply = "{ ok: true }.",
            .errors = {"unknown target"},
            .guides = {"glossary", "repetition"},
@@ -290,8 +290,8 @@ void registerProjectFunctions(Registry& r) {
                     {"doc", "string", "what the material is", false}},
            .returns = "{ ok: true }",
            .summary = "Create a material element (a name and a colour)",
-           .description = "A material is an element in its own file, with exactly two properties: a name and a colour "
-                          "[LAY-4a]. It has no density or other physical data. Material layers refer to it by qualified name.",
+           .description = "A material is an element in its own file, with exactly two properties: a name and a colour. "
+                          "It has no density or other physical data. Material layers refer to it by qualified name.",
            .reply = "{ ok: true }.",
            .errors = {"name already used", "invalid colour"},
            .guides = {"layers"},
@@ -318,7 +318,7 @@ void registerProjectFunctions(Registry& r) {
            .returns = "{ ok: true }",
            .summary = "Change a material's colour (no geometry is rebuilt)",
            .description = "Changes the display colour of every body in layers of this material. It is an edit and a "
-                          "revision, but changes no geometry and triggers no solving [LAY-4d].",
+                          "revision, but changes no geometry and triggers no solving.",
            .reply = "{ ok: true }.",
            .errors = {"unknown material", "invalid colour"},
            .guides = {"layers"},
@@ -388,12 +388,12 @@ void registerProjectFunctions(Registry& r) {
                    for (auto& in : c->instances)
                        if (in.component == qn) users.push_back(cn + "." + in.name);
                    for (auto& rt : c->routes)
-                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);   // [CAB-2]
+                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);
                }
                return ctx.toJS(toVariant(users));
            }});
 
-    // [PRJ-9] Folders: made, renamed and removed explicitly. A folder that holds elements exists anyway
+    // Folders: made, renamed and removed explicitly. A folder that holds elements exists anyway
     // (it is part of their names); create_folder keeps an empty one.
     auto isFolder = [](const Project& p, const std::string& f) {
         if (std::find(p.folders.begin(), p.folders.end(), f) != p.folders.end()) return true;
@@ -521,7 +521,7 @@ void registerProjectFunctions(Registry& r) {
                                                      "dimension, anchor, layer, sketch, feature, constraint, check", true}},
            .returns = "{ ok: true, rewritten: string[] }",
            .summary = "Rename an element or member and rewrite every reference",
-           .description = "Renames and rewrites every reference in the same revision [NAME-5]: expressions, constraint "
+           .description = "Renames and rewrites every reference in the same revision: expressions, constraint "
                           "references, profiles, sketch planes, anchor definitions, exposures, layers' materials, and "
                           "the stored resolved values. Moving an element to another folder is a rename of its "
                           "qualified name.",
@@ -563,11 +563,11 @@ void registerProjectFunctions(Registry& r) {
                        ctx.project.editResolved(to) = rv;
                        ctx.touched.erase(target);
                        ctx.touched.insert(to);
-                       // Instances of the Component follow the new name [NAME-5].
+                       // Instances of the Component follow the new name.
                        for (auto& [cn, cc] : ctx.project.components) {
                            bool uses = false;
                            for (auto& in : cc->instances) uses |= in.component == target;
-                           for (auto& rt : cc->routes) uses |= rt.cable == target;   // [CAB-2]
+                           for (auto& rt : cc->routes) uses |= rt.cable == target;
                            if (!uses) continue;
                            Component& ec = ctx.editComponent(cn);
                            for (auto& in : ec.instances)
@@ -631,8 +631,8 @@ void registerProjectFunctions(Registry& r) {
            .args = {},
            .returns = "{ id: number, label: string, call: number, current: boolean }[]",
            .summary = "Revisions of this session (undo history)",
-           .description = "Every successful edit, undo and redo is a revision [REV-2]. Revisions live in memory only "
-                          "and are lost when the project is closed [REV-7].",
+           .description = "Every successful edit, undo and redo is a revision. Revisions live in memory only "
+                          "and are lost when the project is closed.",
            .reply = "array of { id, label (\"edit\", \"undo to #3\", ...), call: the MCP call that produced it (0 = "
                     "load), current: true for the revision the project is at }.",
            .errors = {},

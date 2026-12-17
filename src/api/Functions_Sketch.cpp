@@ -114,7 +114,7 @@ QJSValue shortReport(script::CallContext& ctx, const std::string& comp) {
         eval::ComponentSystem cs(ctx.project, *ctx.project.component(comp), ctx.project.resolvedFor(comp));
         m["design_dof"] = cs.dofReport().designDof;
     } catch (const Rejection&) {
-        // Intermediate states may be invalid inside a script [SCR-4]; the final validation decides.
+        // Intermediate states may be invalid inside a script; the final validation decides.
     }
     return reply(ctx, m);
 }
@@ -133,7 +133,7 @@ void registerSketchFunctions(Registry& r) {
                     {"options", "{ doc?: string, requires?: string }", "optional doc and condition", true}},
            .returns = "{ ok: true }",
            .summary = "Create a planar sketch on a plane anchor",
-           .description = "A sketch is a planar drawing on a plane anchor [SK-1]. Sketch coordinates (x, y) follow the "
+           .description = "A sketch is a planar drawing on a plane anchor. Sketch coordinates (x, y) follow the "
                           "plane's axes: origin.xy uses X and Y (normal +Z); origin.xz uses X and Z (normal -Y); "
                           "origin.yz uses Y and Z (normal +X). In the sketch, `origin` is the plane's origin and "
                           "`x_axis`, `y_axis` are fixed reference lines.",
@@ -221,7 +221,7 @@ void registerSketchFunctions(Registry& r) {
            .returns = "EntityDescription",
            .summary = "Describe a Bezier curve",
            .description = "A Bezier curve of any degree. Its control points are sketch points `name.p0`, `name.p1`, "
-                          "... (also `name.start`, `name.end`) and can be constrained like any other point [SK-3]. "
+                          "... (also `name.start`, `name.end`) and can be constrained like any other point. "
                           "Note: a Bezier control point is not an anchor.",
            .reply = kEntityReply, .errors = {}, .guides = {"sketches"},
            .example = "return bezier(\"finger_top\", [[8, 2], [20, 6], [35, 6], [50, 4]]);",
@@ -232,7 +232,7 @@ void registerSketchFunctions(Registry& r) {
                      "x(t), y(t) in the expression language (lengths); t is unitless; tolerance of the approximation", false}},
            .returns = "EntityDescription",
            .summary = "Describe a curve given by expressions x(t), y(t)",
-           .description = "A curve such as an involute gear flank [SK-2], sampled to the stated tolerance. It may use "
+           .description = "A curve such as an involute gear flank, sampled to the stated tolerance. It may use "
                           "dimensions and parameters; it has no unknowns of its own. Members: start, end.",
            .reply = kEntityReply, .errors = {"unparsable expressions"}, .guides = {"sketches", "expressions"},
            .example = "return expression_curve(\"flank\", {x: \"10mm * cos(t * 1rad)\", y: \"10mm * sin(t * 1rad)\", t_from: \"0\", t_to: \"1\"});",
@@ -247,7 +247,7 @@ void registerSketchFunctions(Registry& r) {
            .returns = "{ ok: true, design_dof?: number }",
            .summary = "Add a sketch entity",
            .description = "Adds an entity to a sketch. Every sketch entity has a name, because face labels are "
-                          "derived from it [SK-6]. Each new entity adds design DOF (a point 2, a line 4, a circle 3, "
+                          "derived from it. Each new entity adds design DOF (a point 2, a line 4, a circle 3, "
                           "an arc 5, a Bezier 2 per control point) until constrained. Finish a sketch (constrain it) "
                           "before adding the feature that uses it.",
            .reply = "{ ok: true, design_dof: the Component's design DOF afterwards (omitted while the script's "
@@ -283,7 +283,7 @@ void registerSketchFunctions(Registry& r) {
                      "draft angle in deg (positive narrows away from the sketch, holes widen; negative widens)", false}},
            .returns = "FeatureDescription",
            .summary = "Describe an extrusion of a sketch profile",
-           .description = "Extrudes the selected closed loops of a sketch along the sketch normal [FT-1]. Selected "
+           .description = "Extrudes the selected closed loops of a sketch along the sketch normal. Selected "
                           "loops nested inside other selected loops become holes. `symmetric` extends half the "
                           "distance to each side; `reverse` extrudes against the normal. `taper` slopes every side face "
                           "by that angle, the profile exact at the sketch plane (both ways when symmetric): a "
@@ -312,7 +312,7 @@ void registerSketchFunctions(Registry& r) {
                      "anchor (\"origin.z\", \"spindle_axis\"); angle in deg or an expression (default a full turn)", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a revolution of a sketch profile about an axis",
-           .description = "Turns the selected closed loops about an axis [FT-2]: a sketch line, the sketch's x_axis or "
+           .description = "Turns the selected closed loops about an axis: a sketch line, the sketch's x_axis or "
                           "y_axis, or any axis anchor. The profile must lie on one side of the axis (it may touch it); "
                           "a profile that crosses the axis is rejected with where it crosses. The angle turns "
                           "counter-clockwise seen from the axis' tip. A cone is a triangle revolved about one of its "
@@ -340,7 +340,7 @@ void registerSketchFunctions(Registry& r) {
            .returns = "FeatureDescription",
            .summary = "Describe a path sweep: a profile carried along a path",
            .description = "Carries the selected closed loops of a sketch along a path made of curves of another "
-                          "sketch [FT-3] (a pipe, a rail, a handle). The profile's plane must pass through the path's "
+                          "sketch (a pipe, a rail, a handle). The profile's plane must pass through the path's "
                           "start and be perpendicular to it there: put the profile sketch on a plane anchor at the "
                           "path's start. The profile is not moved for you. \"Sweep\" means only this; the volume a "
                           "moving part passes through is an envelope.",
@@ -366,10 +366,10 @@ void registerSketchFunctions(Registry& r) {
                      "whose body has those edges", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a fillet: round the edges an edges query selects",
-           .description = "Rounds edges with a radius [FT-4]. The edges are given by query anchors, evaluated on the "
+           .description = "Rounds edges with a radius. The edges are given by query anchors, evaluated on the "
                           "layer's body as built by the features before this one (not after merges and modifiers), "
-                          "with their expected counts. The new faces are labelled `<fillet>:<edge label>:fillet` "
-                          "[LBL-5]. A radius too large for the neighbouring faces is a design error, named with the "
+                          "with their expected counts. The new faces are labelled `<fillet>:<edge label>:fillet`. "
+                          "A radius too large for the neighbouring faces is a design error, named with the "
                           "shortest neighbouring edge.",
            .reply = "a description to pass to add_feature.",
            .errors = {},
@@ -392,8 +392,8 @@ void registerSketchFunctions(Registry& r) {
                      "edges: edges query anchors; distance: the setback on both faces, mm or an expression", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a chamfer: bevel the edges an edges query selects",
-           .description = "Bevels edges with an equal setback on both faces [FT-4]. Edges come from query anchors as for "
-                          "fillet. New faces are labelled `<chamfer>:<edge label>:chamfer` [LBL-5].",
+           .description = "Bevels edges with an equal setback on both faces. Edges come from query anchors as for "
+                          "fillet. New faces are labelled `<chamfer>:<edge label>:chamfer`.",
            .reply = "a description to pass to add_feature.",
            .errors = {},
            .guides = {"labels"},
@@ -417,7 +417,7 @@ void registerSketchFunctions(Registry& r) {
                      "faces between consecutive sections instead of a smooth skin", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a loft: a solid skinned through outlines on different planes",
-           .description = "Makes a solid through two or more sections [FT-7]: closed outlines in sketches on separate "
+           .description = "Makes a solid through two or more sections: closed outlines in sketches on separate "
                           "planes (often parallel planes, but any planes), or a point anchor at either end. Corresponding "
                           "curves are matched in loop order, starting from each loop's first entity: give the sections "
                           "the same number of curves for a predictable skin. Each section is one outline; cut holes "
@@ -447,7 +447,7 @@ void registerSketchFunctions(Registry& r) {
                      "how far each face tilts from where it is (positive removes material)", false}},
            .returns = "FeatureDescription",
            .summary = "Describe a bevel: slope whole faces about a hinge plane",
-           .description = "Tilts each selected face about the line where it meets the hinge plane [FT-8], so that the "
+           .description = "Tilts each selected face about the line where it meets the hinge plane, so that the "
                           "whole face slopes (a chamfer only cuts off a strip along an edge). Typical: the side faces of "
                           "a plate, hinged on its top face, sloped 30deg to make a bevelled edge; or a cylinder's side "
                           "hinged on its base, which becomes a cone. Neighbouring faces are extended or trimmed to meet "
@@ -477,8 +477,8 @@ void registerSketchFunctions(Registry& r) {
                      "of that name in place", true}},
            .returns = "{ ok: true }",
            .summary = "Add a feature (makes geometry in a layer)",
-           .description = "Adds a feature. Its result goes into the named layer [FT-6] and fuses with what that layer "
-                          "holds at this step. Features and modifiers form one build order [BLD-1]: each works on the "
+           .description = "Adds a feature. Its result goes into the named layer and fuses with what that layer "
+                          "holds at this step. Features and modifiers form one build order: each works on the "
                           "geometry left by the steps before it (a boss added after a cavity cut stays; one added "
                           "before is cut away). The geometry is built and validated when the script ends; problems are named "
                           "then (open profiles, missing layers or materials, kernel failures).\n\n"
@@ -508,7 +508,7 @@ void registerSketchFunctions(Registry& r) {
                f.type = type;
                f.name = field(o, "name").value_or("");
                requireIdentifier(ctx, f.name, "a feature");
-               // {replace: true} [BLD-1]: the feature of that name is replaced in place; it keeps its step in
+               // {replace: true}: the feature of that name is replaced in place; it keeps its step in
                // the build order (unless before / after is given), its doc, condition and notes (unless given).
                const bool replace = boolField(opts, "replace");
                int oldIndex = -1;
@@ -548,7 +548,7 @@ void registerSketchFunctions(Registry& r) {
                if (!c.layer(f.layer)) throw reject("unknown_layer", "add_feature: " + q(comp) + " has no layer " + q(f.layer),
                                                    "declare it with declare_layer", "layers");
                if (type == "fillet" || type == "chamfer") {
-                   // [FT-4] Edges from query anchors; checked against the geometry when the script ends.
+                   // Edges from query anchors; checked against the geometry when the script ends.
                    QJSValue e = o.property("edges");
                    if (e.isString()) f.edges = {e.toString().toStdString()};
                    else f.edges = stringListField(ctx, o, "edges");
@@ -566,7 +566,7 @@ void registerSketchFunctions(Registry& r) {
                    return commit(f);
                }
                if (type == "bevel") {
-                   // [FT-8] Faces from query anchors, a hinge plane; checked against the geometry when the script ends.
+                   // Faces from query anchors, a hinge plane; checked against the geometry when the script ends.
                    QJSValue fv = o.property("faces");
                    if (fv.isString()) f.faces = {fv.toString().toStdString()};
                    else f.faces = stringListField(ctx, o, "faces");
@@ -586,7 +586,7 @@ void registerSketchFunctions(Registry& r) {
                    return commit(f);
                }
                if (type == "loft") {
-                   // [FT-7] Sections: sketch names, {sketch, profile}, or {point} at either end.
+                   // Sections: sketch names, {sketch, profile}, or {point} at either end.
                    QJSValue secs = o.property("sections");
                    const int n = secs.isArray() ? secs.property("length").toInt() : 0;
                    if (n < 2) throw badArgument(ctx, "a loft needs `sections`: at least two, in order");

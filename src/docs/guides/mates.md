@@ -40,7 +40,7 @@ digit written as `_`: `mate_fixed("servo.bottom_frame", "seat")` is `mate_fixed_
 add_constraint gives it. If you will change or remove the mate later, name it yourself: `{name: "servo_on_seat"}`.
 
 ## Redundancy
-Each mate must remove exactly its count, or it is rejected [RED-2]. After `mate_coaxial` (4), a `mate_coincident` of
+Each mate must remove exactly its count, or it is rejected. After `mate_coaxial` (4), a `mate_coincident` of
 two points on the axis removes only 1 of 3: "removes 1 of 3; 2 already fixed by `coaxial_...`". Use
 `mate_point_on_plane` or `mate_distance_along_axis`, which remove exactly the 1 that is missing.
 

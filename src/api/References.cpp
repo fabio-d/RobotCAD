@@ -57,7 +57,7 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
     for (auto& k : c.constraints) { f(k.value, "", "constraint `" + k.name + "`"); f(k.requires_, "", "constraint `" + k.name + "`"); }
     for (auto& ch : c.checks) { f(ch.expression, "", "check `" + ch.name + "`"); f(ch.requires_, "", "check `" + ch.name + "`"); }
     for (auto& e : c.exposures) f(e.requires_, "", "exposure `" + e.as + "`");
-    // [CAB-2] A route's frames are anchor expressions, its bend radii expressions.
+    // A route's frames are anchor expressions, its bend radii expressions.
     for (auto& r : c.routes) {
         const std::string owner = "route `" + r.name + "`";
         f(r.from, "", owner);
@@ -65,7 +65,7 @@ void forEachExpression(Component& c, const std::function<void(std::string&, cons
         for (auto& v : r.via) { f(v.anchor, "", owner); f(v.bendRadius, "", owner); }
         f(r.requires_, "", owner);
     }
-    // [BP-1] A blueprint's plane: a standard view name, or an anchor (expression).
+    // A blueprint's plane: a standard view name, or an anchor (expression).
     static const std::set<std::string> sides = {"front", "back", "left", "right", "top", "bottom"};
     for (auto& b : c.blueprints) {
         if (!sides.count(b.on)) f(b.on, "", "blueprint `" + b.name + "` (its plane)");

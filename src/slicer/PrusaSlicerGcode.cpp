@@ -1,4 +1,4 @@
-// [SLC-13] Reading PrusaSlicer's ASCII G-code back: extrusion moves (G1, and G2/G3 arcs split into short pieces) by
+// Reading PrusaSlicer's ASCII G-code back: extrusion moves (G1, and G2/G3 arcs split into short pieces) by
 // object (M486 labels) and feature (;TYPE: comments), absolute XYZ, relative or absolute E.
 #include "slicer/PrusaSlicer.h"
 

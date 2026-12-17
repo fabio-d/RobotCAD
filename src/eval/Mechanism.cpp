@@ -42,7 +42,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
     std::iota(uf.begin(), uf.end(), 0);
     std::function<int(int)> find = [&](int a) { return uf[size_t(a)] == a ? a : uf[size_t(a)] = find(uf[size_t(a)]); };
     auto nodeIdx = [&](const std::string& n) { auto it = idx.find(n); return it == idx.end() ? -1 : it->second; };
-    // [LNK-1] Mates make one link.
+    // Mates make one link.
     for (auto* l : levels)
         for (auto& bc : l->constraints()) {
             if (!bc.mate) continue;
@@ -75,7 +75,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
         linkIndex[g] = int(m.links.size());
         m.links.push_back(L);
     }
-    // Joints between links; one relation per pair, no loops (open chains) [JNT-6].
+    // Joints between links; one relation per pair, no loops (open chains).
     std::vector<int> luf(m.links.size());
     std::iota(luf.begin(), luf.end(), 0);
     std::function<int(int)> lfind = [&](int a) { return luf[size_t(a)] == a ? a : luf[size_t(a)] = lfind(luf[size_t(a)]); };
@@ -124,7 +124,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
             problem("joint_within_link",
                     "both of its anchors ride on link " + m.links[size_t(mj.link[0])].name + " (" +
                         nodeName(j->rider[0]) + " and " + nodeName(j->rider[1]) +
-                        " are already rigidly connected by mates), so it cannot move [JNT-6]",
+                        " are already rigidly connected by mates), so it cannot move",
                     "remove the mate that joins them, or the joint");
         } else if (mj.link[0] >= 0 && mj.link[1] >= 0) {
             int la = lfind(mj.link[0]), lb = lfind(mj.link[1]);
@@ -132,7 +132,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
                 problem("closed_loop",
                         "it closes a loop: links " + m.links[size_t(mj.link[0])].name + " and " +
                             m.links[size_t(mj.link[1])].name + " are already connected through other joints. Closed "
-                            "loops arrive in a later milestone; this version supports open chains [LNK-5]",
+                            "loops arrive in a later milestone; this version supports open chains",
                         "connect each link to the chain once");
             else luf[size_t(la)] = lb;
         }
@@ -149,7 +149,7 @@ Mechanism analyzeMechanism(ComponentSystem& root) {
         if (!anyMotor || mj.joint->decl.motor)
             for (auto& v : mj.variables) m.drivers.push_back(v);
         if (anyMotor && !mj.joint->decl.motor)
-            m.flags.push_back("passive joint " + q(mj.path) + " (no motor): it moves only when something moves it [LOOP-11]");
+            m.flags.push_back("passive joint " + q(mj.path) + " (no motor): it moves only when something moves it");
     }
     return m;
 }

@@ -112,7 +112,7 @@ SymPlacement AnchorEvaluator::symAnchor(const std::string& name) {
     if (a->type == "faces" || a->type == "edges")
         throw reject("query_anchor_here",
                      q(name) + " is a query anchor: it is found on built geometry, so it cannot be used in an anchor "
-                               "expression, a sketch plane or a mate [ORD-3]",
+                               "expression, a sketch plane or a mate",
                      "use it in measure, render_view highlight, fillet or chamfer; for placing things, use an analytic "
                      "anchor computed from the same dimensions",
                      "anchors", {name});
@@ -214,7 +214,7 @@ SymPlacement AnchorEvaluator::nameRef(const std::string& path, const std::string
             std::string why;
             auto local = child->anchors().symExposed(rest, &why);
             if (!local) throw reject("private_member", what + ": " + why, {}, "anchors", {path});
-            // [MIR-1, MIR-2] A mirrored instance: the anchor's mirror image in the child's frame, then placed.
+            // A mirrored instance: the anchor's mirror image in the child's frame, then placed.
             if (int ax = mirrorAxis(comp.instance(inst)->mirror); ax >= 0) local = reflectedLocal(*local, ax);
             const PlacementVars* pv = cs_.placement(inst);
             auto& s = cs_.system();
@@ -272,7 +272,7 @@ std::optional<SymPlacement> AnchorEvaluator::symExposed(const std::string& publi
         std::string base = tail.empty() ? publicName : name;
         if (comp.anchor(base) || !comp.kindsOf(base).empty()) {
             *why = q(base) + " of " + inst + " (" + comp.qualifiedName + ") is private; expose it with expose_anchor(\"" +
-                   comp.qualifiedName + "\", \"" + base + "\") [EXP-6]";
+                   comp.qualifiedName + "\", \"" + base + "\")";
         } else {
             std::vector<std::string> names;
             for (auto& x : comp.exposures)
@@ -386,7 +386,7 @@ SymPlacement AnchorEvaluator::eval(const expr::NodePtr& n, const std::string& wh
             return a;
         }
         if (f == "mirror") {
-            // [MIR-2c] The mirror image of an anchor about a plane: a frame becomes a mirrored
+            // The mirror image of an anchor about a plane: a frame becomes a mirrored
             // (left-handed) frame, so that it can be mated to a mirrored instance's frame.
             arity(2);
             SymPlacement p = eval(n->args[0], what);

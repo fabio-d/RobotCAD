@@ -1,12 +1,12 @@
 // Builds the constraint system of one Component and reports on it.
 //
-// Two-phase evaluation [EVAL-1]: parameters are bound first (structure is then
+// Two-phase evaluation: parameters are bound first (structure is then
 // fixed), then dimensions and sketch geometry are solved.
 //
-// Branches [AMB-*, START-*]: a constraint with discrete alternatives (tangent
+// Branches: a constraint with discrete alternatives (tangent
 // side, signed distance side, ...) is formulated with an explicit sign. The
 // sign is read from the starting values at every solve, so the stored resolved
-// values carry the chosen branch and no hidden constraint is stored [AMB-8].
+// values carry the chosen branch and no hidden constraint is stored.
 #pragma once
 
 #include <cstdint>
@@ -25,7 +25,7 @@
 
 namespace rc::eval {
 
-// [EVAL-1] Bound parameter values.
+// Bound parameter values.
 struct ParamValues {
     std::map<std::string, double> numbers;            // number and boolean (0/1), internal units
     std::map<std::string, std::string> enums;         // enum
@@ -51,8 +51,8 @@ struct BuiltConstraint {
     int branchCount = 1;
     int branch = 0;                 // 0: sign +1, 1: sign -1
     // Mates: both branches satisfy the same rows (an axis aligned or opposed);
-    // the branch is the sign of the indicator, kept by the stored values [AMB-8].
-    // A forced branch is reached by turning the moving instance's start [START-4].
+    // the branch is the sign of the indicator, kept by the stored values.
+    // A forced branch is reached by turning the moving instance's start.
     bool startBranch = false;
     std::string moving;             // instance that is turned to reach a branch
     std::vector<int> rowsByBranch[2];
@@ -60,12 +60,12 @@ struct BuiltConstraint {
     std::string branchText[2];      // human description of each branch
     std::string branchName[2];      // stable name to choose a branch up front ({branch: "..."}); empty: letters only
     std::vector<std::string> warnings;
-    // [LNK-1] Mates: the instance node each anchor rides on (instance path from the root, "" = root).
+    // Mates: the instance node each anchor rides on (instance path from the root, "" = root).
     bool mate = false;
     std::string rider[2];
 };
 
-// [JNT-1] A joint as built: its variables (unknowns, canonical paths) and the pins
+// A joint as built: its variables (unknowns, canonical paths) and the pins
 // that hold them at the current pose.
 struct BuiltJoint {
     std::string name;                   // as declared
@@ -74,16 +74,16 @@ struct BuiltJoint {
     std::vector<int> vars;              // unknown indices, in jointVariables() order
     std::vector<int> pins;              // pose pin blocks, same order
     std::string rider[2];               // nodes of anchors a and b
-    bool pinnedByParent = false;        // [JX-4]
+    bool pinnedByParent = false;
     ad::Var axisO[3], axisZ[3];         // a's origin and Z axis, in the declaring level's frame
     ad::Var axisX[3], axisY[3];         // a's X and Y axes (the whole frame: what the HTML export composes joints in)
-    bool mirroredFrames = false;        // [MIR-3] the joint relates two mirrored (left-handed) frames
+    bool mirroredFrames = false;        // the joint relates two mirrored (left-handed) frames
     std::string path(size_t var) const; // canonical path of a variable
 };
 
 struct DofGroup {
     int dof = 0;
-    std::vector<std::string> members;   // primitive paths [DIAG-2]
+    std::vector<std::string> members;   // primitive paths
     std::string text;                   // e.g. "`section.p` is free to move (2 DOF)"
 };
 
@@ -91,7 +91,7 @@ struct DofReport {
     int designDof = 0;
     int jointDof = 0;
     std::vector<DofGroup> groups;
-    bool unreliable = false;            // [DIAG-6]
+    bool unreliable = false;
     std::string unreliableReason;
     std::string text(const std::string& component) const;
 };
@@ -109,17 +109,17 @@ struct EntityGeometry {
 };
 
 struct BuildOptions {
-    // constraint name -> branch; "inst/sub/name" forces a constraint inside an instance [START-7]
+    // constraint name -> branch; "inst/sub/name" forces a constraint inside an instance
     std::map<std::string, int> forcedBranch;
     std::set<std::string> skipConstraints;            // constraint names left out
     std::map<std::string, std::string> parameterOverrides;
-    // [POSE-2] Joint values (canonical path -> internal value); unset: the `home` pose.
+    // Joint values (canonical path -> internal value); unset: the `home` pose.
     std::optional<std::map<std::string, double>> jointValues;
     // A mate being added: its moving instance's start orientation may be turned
     // so that the local solver starts on the requested branch.
     std::string alignStartFor;
     // Names the change being made refers to. When set, solving first keeps every
-    // dimension it does not name exactly where it is [AMB-6].
+    // dimension it does not name exactly where it is.
     std::optional<std::set<std::string>> targets;
 };
 
@@ -134,10 +134,10 @@ struct PlacementVars {
 };
 
 // The constraint system of one Component, including the subtree of its
-// instances [SOL-1]: every instance's unknowns join this system with paths
+// instances: every instance's unknowns join this system with paths
 // prefixed by the instance path ("cyl.radius", "stack/cyl.radius"), so that
-// free exposed dimensions are determined by whoever constrains them [SOL-3]
-// and private free ones are reported by full path [SOL-4, DIAG-2].
+// free exposed dimensions are determined by whoever constrains them
+// and private free ones are reported by full path.
 class ComponentSystem {
 public:
     ComponentSystem(const Project& project, const Component& component, const ResolvedValues& stored,
@@ -157,7 +157,7 @@ public:
     // World (root frame) transform of this system's own frame, numeric.
     void worldTransform(Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
     // Transform of a child's frame in this system's frame, numeric.
-    // [MIR-1] For a mirrored instance R includes the reflection (determinant -1).
+    // For a mirrored instance R includes the reflection (determinant -1).
     void childTransform(const std::string& instance, Eigen::Matrix3d& R, Eigen::Vector3d& t) const;
     Eigen::Matrix3d mirrorMatrix(const std::string& instance) const;
     bool mirroredInRoot() const;
@@ -185,8 +185,8 @@ public:
 
     // Analysis at the current values.
     DofReport dofReport() const;
-    DofReport computeDofReport() const;   // without the cache [PERF-4]
-    // [PERF-4] A hash of everything the system is: unknowns (exact values), blocks, the expression
+    DofReport computeDofReport() const;   // without the cache
+    // A hash of everything the system is: unknowns (exact values), blocks, the expression
     // graph, and the definitions of every Component in the tree. Equal keys, equal systems.
     std::pair<std::uint64_t, std::uint64_t> contentKey() const;
     std::vector<int> blocks() const { return sys_.allBlocks(); }
@@ -212,7 +212,7 @@ public:
 
     // Orientation of each closed loop (sign of signed area) and the side of each
     // mate with branches, at the current values; a change between two solves is
-    // a branch change [START-3]. Keys: "sketch:entity" or "mate:name".
+    // a branch change. Keys: "sketch:entity" or "mate:name".
     std::map<std::string, int> loopOrientations() const;
 
     // Warnings collected while building (min/max use, etc.).
@@ -240,11 +240,11 @@ public:
 
     // The system of a descendant instance by instance path ("stack/cyl"), or nullptr.
     const ComponentSystem* systemAt(const std::string& instancePath) const;
-    // [DIAG-4] Free placement directions of one instance, in words.
+    // Free placement directions of one instance, in words.
     std::string describePlacementFreedom(const std::string& instancePath, const std::vector<Eigen::VectorXd>& dirs) const;
 
     // Public namespace of this Component (seen from its parent): an exposed
-    // dimension as a reference, or a reason why the name is not usable [EXP-6].
+    // dimension as a reference, or a reason why the name is not usable.
     std::optional<std::string> exposedMember(const std::string& kind, const std::string& as, std::string* why) const;
 
 private:
@@ -288,7 +288,7 @@ private:
     ComponentSystem* parent_ = nullptr;
     std::string instancePath_, instanceName_, prefix_;
     std::vector<std::string> chain_;            // qualified names from the root, for cycle detection
-    ResolvedValues stored_, fallback_;          // [INS-6] cascade of stored values
+    ResolvedValues stored_, fallback_;          // cascade of stored values
     bool inherited_ = false;                    // unknowns belong to an instance (fallback applies)
     std::map<std::string, std::unique_ptr<ComponentSystem>> children_;
     std::vector<std::string> childOrder_;

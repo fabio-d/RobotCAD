@@ -106,7 +106,7 @@ public:
             }
             if (phase == Phase::Parameter && s->solved)
                 fail(n, "`" + n.name + "` is a solved value (a dimension or sketch geometry); a parameter may depend "
-                        "only on other parameters [EVAL-2] (see guide \"expressions\")");
+                        "only on other parameters (see guide \"expressions\")");
             return {s->kind, s->dim, s->solved};
         }
         case NodeKind::Unary: {
@@ -247,7 +247,7 @@ public:
             if (args.size() == 2 && args[0].dim != args[1].dim) fail(n, "both arguments of `" + f + "` must have the same unit");
             if (phase == Phase::Solve && solved)
                 warnings.push_back("`" + f + "` over solved values has a kink where the solver can stall and DOF "
-                                   "counts become unreliable; prefer a smooth formulation [EXPR-3]");
+                                   "counts become unreliable; prefer a smooth formulation");
             return scalar(args[0].dim, solved);
         }
         if (f == "floor" || f == "ceil" || f == "round" || f == "mod") {

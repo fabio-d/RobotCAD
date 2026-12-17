@@ -109,7 +109,7 @@ std::string componentToXml(const Component& c) {
     x.attr("supply", c.supplyMethod);
     x.attr("process", c.manufacturingProcess);
     if (c.willGenerateBom) x.attr("bom", "true");
-    if (c.mass > 0) x.attr("mass", expr::formatNumber(c.mass));   // [MASS-1] grams
+    if (c.mass > 0) x.attr("mass", expr::formatNumber(c.mass));   // grams
     x.attr("mass-centre", c.massCentre);
     if (!c.doc.empty()) x.w.writeTextElement("doc", q(c.doc));
     x.notes(c.notes);
@@ -197,7 +197,7 @@ std::string componentToXml(const Component& c) {
         x.notes(in.notes);
         x.w.writeEndElement();
     }
-    // [BLD-1] Features and modifiers interleaved, in build order.
+    // Features and modifiers interleaved, in build order.
     {
         std::vector<std::pair<int, std::pair<const Feature*, const Modifier*>>> ops;
         for (auto& f : c.features) ops.push_back({f.step, {&f, nullptr}});
@@ -296,7 +296,7 @@ std::string componentToXml(const Component& c) {
         x.w.writeEndElement();
     }
     for (auto& b : c.blueprints) {
-        // [BP-1] The image itself is a file of its own (blueprintPath), written by saveProject.
+        // The image itself is a file of its own (blueprintPath), written by saveProject.
         x.w.writeStartElement("blueprint");
         x.member(b);
         x.attr("on", b.on, true);
@@ -312,7 +312,7 @@ std::string componentToXml(const Component& c) {
         x.notes(b.notes);
         x.w.writeEndElement();
     }
-    if (c.cable) {   // [CAB-1]
+    if (c.cable) {
         x.w.writeStartElement("cable");
         x.attr("section", c.cable->section, true);
         x.attr("min_bend_flat", c.cable->minBendFlat);
@@ -325,7 +325,7 @@ std::string componentToXml(const Component& c) {
         }
         x.w.writeEndElement();
     }
-    for (auto& r : c.routes) {   // [CAB-2]
+    for (auto& r : c.routes) {
         x.w.writeStartElement("route");
         x.member(r);
         x.attr("cable", r.cable, true);
@@ -359,7 +359,7 @@ std::string componentToXml(const Component& c) {
     return x.finish();
 }
 
-// [BLD-C1] What decides geometry and solving: the definition without docs, notes and blueprints, so
+// What decides geometry and solving: the definition without docs, notes and blueprints, so
 // editing a doc or a note rebuilds and re-solves nothing.
 std::string componentGeometryText(const Component& c) {
     Component g = c;
@@ -371,7 +371,7 @@ std::string componentGeometryText(const Component& c) {
     };
     g.doc.clear();
     g.notes.clear();
-    // [BOM-1] How a thing is obtained and how it lies on the bed change no geometry.
+    // How a thing is obtained and how it lies on the bed change no geometry.
     g.supplyMethod.clear();
     g.manufacturingProcess.clear();
     g.willGenerateBom = false;
@@ -595,7 +595,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
         x.problem("supply `" + c.supplyMethod + "` is not one of purchased, manufactured, none");
     if (!c.manufacturingProcess.empty() && !isManufacturingProcess(c.manufacturingProcess))
         x.problem("process `" + c.manufacturingProcess + "` is not one of fdm, resin, laser, cnc, other");
-    if (!x.get("mass").empty()) {   // [MASS-1]
+    if (!x.get("mass").empty()) {
         auto m = x.numbers(x.get("mass"));
         if (m.size() == 1 && m[0] > 0) c.mass = m[0];
         else x.problem("mass is one number above 0 (grams)");
@@ -752,7 +752,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                     x.r.skipCurrentElement();
                 } else x.unknownElement("feature");
             }
-            f.step = ++buildStep;   // [BLD-1] file order is build order
+            f.step = ++buildStep;   // file order is build order
             c.features.push_back(f);
         } else if (el == "modifier") {
             Modifier m;
@@ -857,7 +857,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
             }
             x.readNotes(b.notes, "blueprint");
             c.blueprints.push_back(b);
-        } else if (el == "cable") {   // [CAB-1]
+        } else if (el == "cable") {
             if (c.cable) x.problem("a Component defines at most one cable");
             CableDef d;
             x.attrs({"section"}, {"min_bend_flat", "min_bend_edgewise", "max_twist"});
@@ -873,7 +873,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                 } else x.unknownElement("cable");
             }
             c.cable = d;
-        } else if (el == "route") {   // [CAB-2]
+        } else if (el == "route") {
             Route r;
             x.attrs({"name", "cable", "from", "to"}, {"requires", "doc", "length"});
             x.readMemberCommon(r);
@@ -885,7 +885,7 @@ std::optional<Component> componentFromXml(const std::string& text, const std::st
                 if (x.r.name() == QLatin1String("via")) {
                     x.attrs({"anchor"}, {"bend_radius", "through"});
                     RouteVia v{x.get("anchor"), x.get("bend_radius"), isTrue(x.get("through"))};
-                    // [CAB-7] A via is a corner (bend_radius) or a through frame, never both.
+                    // A via is a corner (bend_radius) or a through frame, never both.
                     if (v.through == !v.bendRadius.empty())
                         x.problem("a route's via has either a bend_radius (a corner) or through=\"true\"");
                     r.via.push_back(v);
@@ -1032,14 +1032,14 @@ void writeFileAtomic(const std::string& path, const std::string& content) {
 }
 
 namespace {
-// A blueprint image: <Component path>.blueprint.<name>.<format> [BP-1].
+// A blueprint image: <Component path>.blueprint.<name>.<format>.
 bool isBlueprintFile(const QString& rel) {
     static const QRegularExpression re(QStringLiteral("\\.blueprint\\.[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z0-9]+$"));
     return re.match(rel).hasMatch();
 }
 
 bool isOwnedFile(const QString& rel) {
-    // [PLAN-8] In the print plan folder only the plan files are ours; the rest belongs to the print plan screen.
+    // In the print plan folder only the plan files are ours; the rest belongs to the print plan screen.
     if (rel.startsWith(QString::fromStdString(bom::kPrintPlanFolder) + "/")) return !bom::planFileRoot(rel.toStdString()).empty();
     return rel == "project.xml" || rel.endsWith(".component.xml") || rel.endsWith(".resolved.xml") ||
            rel.endsWith(".material.xml") || isBlueprintFile(rel);
@@ -1083,7 +1083,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
         return f.readAll().toStdString();
     };
     if (!dir.exists() || !QFileInfo(dir.absolutePath()).isReadable()) unreadable(dirPath, "the project directory");
-    {   // [PRJ-10] A directory that cannot be listed would hide its files.
+    {   // A directory that cannot be listed would hide its files.
         QDirIterator di(dir.absolutePath(), QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
         while (di.hasNext()) {
             QString abs = di.next();
@@ -1108,7 +1108,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
     for (auto& rel : rels) {
         if (rel.startsWith(".git/") || rel == ".git" || rel == ".gitignore") continue;
         if (rel == "favourites.json") continue;   // the UI's favourites (view state, not design)
-        // [PLAN-8] The groups' 3MF and G-code files: the print plan screen's, not elements or unknown files.
+        // The groups' 3MF and G-code files: the print plan screen's, not elements or unknown files.
         if (rel.startsWith(QString::fromStdString(bom::kPrintPlanFolder) + "/") && bom::planFileRoot(rel.toStdString()).empty()) continue;
         std::string relS = rel.toStdString();
         if (!isOwnedFile(rel)) {
@@ -1150,7 +1150,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             if (auto rv = resolvedFromXml(text, relS, problems))
                 p.resolved[qn] = std::make_shared<ResolvedValues>(std::move(*rv));
         } else if (!bom::planFileRoot(relS).empty()) {
-            // [PLAN-6] A product's bill of materials, notes and print plan: checked now, taken by the session.
+            // A product's bill of materials, notes and print plan: checked now, taken by the session.
             std::string why;
             if (!bom::fromJson(text, &why)) {
                 Problem pr;
@@ -1188,7 +1188,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             p.materials[qn] = std::make_shared<Material>(std::move(*m));
         }
     }
-    // [BP-1] Blueprint images, next to their Component.
+    // Blueprint images, next to their Component.
     for (auto& [qn, cp] : p.components) {
         if (cp->blueprints.empty()) continue;
         auto c = std::make_shared<Component>(*cp);
@@ -1238,7 +1238,7 @@ Project loadProject(const std::string& dirPath, std::vector<Problem>& problems) 
             it2 = p.resolved.erase(it2);
         } else ++it2;
     }
-    // [PRJ-9] Explicit folders (as "a::b"): empty directories, i.e. folders made with create_folder that
+    // Explicit folders (as "a::b"): empty directories, i.e. folders made with create_folder that
     // hold nothing yet. Folders that hold elements follow from the elements' names. A directory holding
     // only unknown files (exports, notes) is not a folder.
     {
@@ -1279,14 +1279,14 @@ void saveProject(const Project& p, std::set<std::string>& known, const std::map<
     if (p.root.empty()) throw reject("save_failed", "the project has no directory to save to");
     QDir dir(q(p.root));
     auto files = projectFiles(p);
-    for (auto& [rel, content] : extra) files[rel] = content;   // [PLAN-6] print plans, written with the design
+    for (auto& [rel, content] : extra) files[rel] = content;   // print plans, written with the design
     for (auto& [rel, content] : files) {
         std::string path = dir.filePath(q(rel)).toStdString();
         // Skip unchanged files so that timestamps stay meaningful.
         if (readAll(q(path)) == content) continue;
         writeFileAtomic(path, content);
     }
-    // [SAVE-6] Remove the files of elements that no longer exist: only files this session read at load or
+    // Remove the files of elements that no longer exist: only files this session read at load or
     // wrote itself, never one that appeared on disk meanwhile (it was never read, so it is not ours to drop).
     for (auto& rel : known)
         if (!files.count(rel) && isOwnedFile(q(rel)) && QFile::exists(dir.filePath(q(rel)))) {
@@ -1295,7 +1295,7 @@ void saveProject(const Project& p, std::set<std::string>& known, const std::map<
         }
     known.clear();
     for (auto& [rel, content] : files) known.insert(rel);
-    // [PRJ-9] Folders: every folder exists as a directory (an empty one too); a directory left empty
+    // Folders: every folder exists as a directory (an empty one too); a directory left empty
     // that is no longer a folder goes (deepest first; never one holding other files).
     std::set<QString> keep;
     for (auto& f : p.folders) keep.insert(q(f).replace("::", "/"));

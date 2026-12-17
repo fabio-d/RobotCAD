@@ -140,7 +140,7 @@ SceneBody itemBody(const slicer::ProjectObject& o, const std::array<double, 12>&
 }
 
 // The bed: a thin plate with a 50 mm grid.
-// [SLC-14] Bed `index` (0 = the first) of several, at `offset` from the first.
+// Bed `index` (0 = the first) of several, at `offset` from the first.
 SceneBody bedBody(const std::array<double, 3>& bed, int index = 0, std::array<double, 2> offset = {0, 0}) {
     SceneBody b;
     b.id = index == 0 ? "bed" : "bed:" + std::to_string(index + 1);
@@ -202,7 +202,7 @@ PrintPlanPanel::PrintPlanPanel(script::Session* session, QWidget* parent) : QWid
     viewer_->setObjectName("viewer");
     viewer_->setToolTip("Open the group's G-code in the slicer's own viewer, to check it");
     noteRow->addWidget(viewer_);
-    viewerRow_ = noteRow;   // [SLC-14] one more button per other bed, added by showBed
+    viewerRow_ = noteRow;   // one more button per other bed, added by showBed
     bv->addLayout(noteRow);
     vsplit->addWidget(bedBox);
 
@@ -450,7 +450,7 @@ void PrintPlanPanel::recheck() {
             const bom::RootData d = *data_;
             job_->request([project, d, r, quick] { return bom::checkStatus(*project, d, r, quick); });
         }
-        // [PLAN-10] Thumbnails missing (they live in memory only: after a start): drawn in the background.
+        // Thumbnails missing (they live in memory only: after a start): drawn in the background.
         if (data_->snapshot) {
             bool missing = false;
             for (auto& p : data_->snapshot->parts) missing |= bom::isPrinted(p) && p.thumbnail.empty();
@@ -730,10 +730,10 @@ void PrintPlanPanel::launchSlicer(bool viewer, int bed) {
 
 void PrintPlanPanel::showBed() {
     const bom::GroupStatus* st = statusOf(selectedGroup());
-    // [SLC-11] The G-code's figures, and the viewer, when there is one.
+    // The G-code's figures, and the viewer, when there is one.
     const bool hasOutput = st && QFileInfo::exists(q(st->outputFile));
     viewer_->setVisible(hasOutput);
-    // [SLC-14] One viewer button per bed that has a G-code, when there are several.
+    // One viewer button per bed that has a G-code, when there are several.
     int sliced = 0;
     while (hasOutput && sliced < 64 && QFileInfo::exists(q(slicer::bedOutputFile(st->outputFile, sliced)))) ++sliced;
     viewer_->setText(sliced > 1 ? "Bed 1 in G-code viewer" : "Show in G-code viewer");
@@ -748,7 +748,7 @@ void PrintPlanPanel::showBed() {
     }
     for (size_t i = 0; i < bedViewers_.size(); ++i) bedViewers_[i]->setVisible(int(i) + 1 < sliced);
     std::string figures;
-    for (int b = 0; hasOutput && b < 64; ++b) {   // [SLC-14] every bed's G-code
+    for (int b = 0; hasOutput && b < 64; ++b) {   // every bed's G-code
         const std::string out = slicer::bedOutputFile(st->outputFile, b);
         if (!QFileInfo::exists(q(out))) break;
         if (auto sum = slicer::current().readSummary(out)) figures += (figures.empty() ? "" : "; ") + (b ? "bed " + std::to_string(b + 1) + ": " : std::string()) + sum->text();
@@ -767,7 +767,7 @@ void PrintPlanPanel::showBed() {
     shownBedTime_ = time;
     Scene scene;
     std::array<double, 3> bed = data_ ? data_->plan.bed : std::array<double, 3>{250, 210, 220};
-    std::vector<std::array<double, 2>> plates{{0, 0}};   // [SLC-14] where each bed is
+    std::vector<std::array<double, 2>> plates{{0, 0}};   // where each bed is
     std::map<std::string, int> bedOfBody;
     if (!file.empty() || preview) {
         std::string why;
@@ -802,8 +802,8 @@ void PrintPlanPanel::showBed() {
                                                                             : QString());
     }
     for (int i = int(plates.size()) - 1; i >= 0; --i) scene.bodies.insert(scene.bodies.begin(), bedBody(bed, i, plates[size_t(i)]));
-    // [PLAN-12] As printed: the G-code's toolpaths on the bed (the parts themselves, no supports, skirt or wipe tower);
-    // [SLC-14] each bed's own G-code, moved to where that bed is. Only the items of a bed that has one are replaced.
+    // As printed: the G-code's toolpaths on the bed (the parts themselves, no supports, skirt or wipe tower);
+    // each bed's own G-code, moved to where that bed is. Only the items of a bed that has one are replaced.
     std::set<std::string> replaced;
     if (asPrinted_ && hasOutput) {
         std::set<int> sliced;
@@ -877,7 +877,7 @@ std::vector<Problem> PrintPlanPanel::problems() const {
             p.guide = "bom";
             out.push_back(p);
         }
-    for (auto& [g, ms] : sliceMessages_)   // [SLC-10] every line the slicer printed besides its progress
+    for (auto& [g, ms] : sliceMessages_)   // every line the slicer printed besides its progress
         for (auto& [error, line] : ms) {
             Problem p;
             p.severity = error ? Severity::Error : Severity::Warning;
@@ -1088,7 +1088,7 @@ void PrintPlanPanel::slice(const std::string& group) {
         QMessageBox::warning(this, "Slice", q(sl.name() + " was not found: set where it is in Edit > Preferences."));
         return;
     }
-    // [SLC-14] One G-code per bed: the slicer's command line slices the first bed only, so each other bed is sliced
+    // One G-code per bed: the slicer's command line slices the first bed only, so each other bed is sliced
     // from a copy of the project where only its items are printed, moved onto the first bed.
     std::string why;
     auto pc = sl.readProject(st->projectFile, why);

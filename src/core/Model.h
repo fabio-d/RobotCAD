@@ -1,8 +1,8 @@
-// The design model: plain, explicit data [PRI-6]. No executable code, no
-// generated identifiers [XML-1]; everything is identified by name.
+// The design model: plain, explicit data. No executable code, no
+// generated identifiers; everything is identified by name.
 //
 // Values are stored in internal units (mm, rad) where they are numbers, and as
-// expression text where they are expressions [XML-4].
+// expression text where they are expressions.
 #pragma once
 
 #include <map>
@@ -21,11 +21,11 @@ namespace rc {
 struct MemberBase {
     std::string name;
     std::string doc;
-    std::string requires_;           // `requires` condition over parameters [PAR-3]; empty = always
-    std::vector<std::string> notes;  // free text, searchable [NAME-4]
+    std::string requires_;           // `requires` condition over parameters; empty = always
+    std::vector<std::string> notes;  // free text, searchable
 };
 
-// [PAR-1] A template value bound at instantiation. Flows down.
+// A template value bound at instantiation. Flows down.
 struct Parameter : MemberBase {
     std::string type = "number";     // number | boolean | enum | enum_set
     std::string unit;                // number only
@@ -33,7 +33,7 @@ struct Parameter : MemberBase {
     std::string defaultText;         // number/boolean: expression; enum: a value; enum_set: comma list
 };
 
-// [DIM-1] A continuous value with a unit, found by solving.
+// A continuous value with a unit, found by solving.
 struct Dimension : MemberBase {
     std::string unit = "mm";
     double defaultValue = 0.0;       // internal units (mm, rad)
@@ -43,7 +43,7 @@ enum class EntityKind { Point, Line, Circle, Arc, Bezier, ExpressionCurve, Recta
 const char* entityKindName(EntityKind k);
 std::optional<EntityKind> entityKindFromName(const std::string& s);
 
-// [SK-2] A sketch entity. `start` holds the starting geometry (sketch coordinates,
+// A sketch entity. `start` holds the starting geometry (sketch coordinates,
 // internal units); the solver moves from there. Layouts:
 //   Point  [x, y]            Line [x1, y1, x2, y2]      Circle [cx, cy, r]
 //   Arc    [cx, cy, r, a0, a1] (counter-clockwise from a0 to a1)
@@ -69,14 +69,14 @@ struct Constraint : MemberBase {
 };
 
 struct Sketch : MemberBase {
-    std::string plane = "origin.xy";  // a plane anchor [SK-1]
+    std::string plane = "origin.xy";  // a plane anchor
     std::vector<SketchEntity> entities;   // kept sorted by name
     std::vector<Constraint> constraints;  // in order of addition
     const SketchEntity* entity(const std::string& n) const;
     SketchEntity* entity(const std::string& n);
 };
 
-// [FT-7] One section of a loft: a closed loop of a sketch, or a point anchor (first or last only).
+// One section of a loft: a closed loop of a sketch, or a point anchor (first or last only).
 struct LoftSection {
     std::string sketch;
     std::string profile;               // an entity of the loop; empty = the sketch's only loop
@@ -84,11 +84,11 @@ struct LoftSection {
     auto operator<=>(const LoftSection&) const = default;
 };
 
-// [FT-*] A feature: extrude, revolve, sweep (a profile along a path), loft, fillet, chamfer, bevel.
+// A feature: extrude, revolve, sweep (a profile along a path), loft, fillet, chamfer, bevel.
 struct Feature : MemberBase {
     std::string type = "extrude";
     std::string sketch;                // the profile's sketch (none for fillet and chamfer)
-    std::vector<std::string> profile;  // loops used, each named by one of its entities [SK-5]
+    std::vector<std::string> profile;  // loops used, each named by one of its entities
     std::string distance;              // expression
     bool symmetric = false;
     bool reverse = false;
@@ -96,19 +96,18 @@ struct Feature : MemberBase {
     std::string layer;
     std::string axis;                  // revolve: a sketch line, x_axis / y_axis of the sketch, or an axis anchor
     std::string angle;                 // revolve: expression, empty = a full turn; bevel: the tilt
-    std::string taper;                 // extrude: draft angle expression, empty = straight [FT-1]
-    std::vector<LoftSection> sections; // loft: in order [FT-7]
+    std::string taper;                 // extrude: draft angle expression, empty = straight
+    std::vector<LoftSection> sections; // loft: in order
     bool ruled = false;                // loft: flat faces between sections
-    std::vector<std::string> faces;    // bevel: faces query anchors [FT-8]
+    std::vector<std::string> faces;    // bevel: faces query anchors
     std::string hinge;                 // bevel: a faces query (one planar face) or a plane anchor
-    std::vector<std::string> edges;    // fillet, chamfer: edges query anchors [FT-4]
+    std::vector<std::string> edges;    // fillet, chamfer: edges query anchors
     std::string radius;                // fillet: radius expression
     std::string pathSketch;            // sweep: the sketch holding the path
-    std::vector<std::string> path;     // sweep: the path's entities, in order from its start [FT-3]
-    int step = 0;                      // [BLD-1] position in the build order, shared with modifiers
+    std::vector<std::string> path;     // sweep: the path's entities, in order from its start
+    int step = 0;                      // position in the build order, shared with modifiers
 };
 
-// [LAY-*]
 struct Layer : MemberBase {
     std::string kind = "material";     // material | construction
     std::string material;              // qualified name of a material element
@@ -116,35 +115,35 @@ struct Layer : MemberBase {
     // Child layers this layer collects and fuses with its own geometry, e.g.
     // "cyl.solid" (an instance's exposed layer). Nothing fuses unless listed here.
     std::vector<std::string> merge;
-    double meshTolerance = 0;          // [MESH-1] mm; 0 = the Component's
-    // [BOM-4] The face its printed parts lie on the bed with: a faces anchor of the Component (one planar
+    double meshTolerance = 0;          // mm; 0 = the Component's
+    // The face its printed parts lie on the bed with: a faces anchor of the Component (one planar
     // face); empty = the largest planar face the part can stand on.
     std::string printFace;
 };
 
-// [MOD-*] A modifier: cuts (or intersects) target layers with an operand.
+// A modifier: cuts (or intersects) target layers with an operand.
 // Modifiers apply in file order, after features and layer merges.
 struct Modifier : MemberBase {
     std::string op = "cut";            // cut | intersect
     std::string operand;               // own layer, or an instance's exposed layer ("servo.screw_clearance")
     std::vector<std::string> targets;  // own layers or instances' exposed layers
-    int step = 0;                      // [BLD-1] position in the build order, shared with features
+    int step = 0;                      // position in the build order, shared with features
 };
 
-// [ANC-*] An anchor. The definition is text in the anchor vocabulary (guide "anchors").
+// An anchor. The definition is text in the anchor vocabulary (guide "anchors").
 struct Anchor : MemberBase {
     std::string type = "frame";        // point | axis | plane | frame | curve | surface
     std::string definition;
 };
 
-// [CHK-1] A declared check.
+// A declared check.
 struct Check : MemberBase {
     std::string expression;
 };
 
-// [INS-*] An instance of another Component: an object of that class. Its
+// An instance of another Component: an object of that class. Its
 // placement (six unknowns) is solved in this Component from the mates.
-// [PAR-*] An instance's parameter values, in the template's declaration order (as the template lists
+// An instance's parameter values, in the template's declaration order (as the template lists
 // its parameters: Bolt<length, diameter>), so they read the same everywhere.
 class Bindings {
 public:
@@ -187,16 +186,16 @@ private:
 struct Instance : MemberBase {
     std::string component;                         // qualified name of the instantiated Component
     Bindings bindings;                             // parameter -> expression over this Component's parameters
-    bool reference = false;                        // [INS-4] shown and measurable, never part of the product
-    std::string pose;                              // [JX-4] pinned to this pose of the child: rigid here
-    // [MIR-1] Mirrored across this plane of the child's own origin frame ("origin.xy", "origin.xz" or
-    // "origin.yz"); empty = not mirrored. Its frames are left-handed mirrored frames [MIR-2].
+    bool reference = false;                        // shown and measurable, never part of the product
+    std::string pose;                              // pinned to this pose of the child: rigid here
+    // Mirrored across this plane of the child's own origin frame ("origin.xy", "origin.xz" or
+    // "origin.yz"); empty = not mirrored. Its frames are left-handed mirrored frames.
     std::string mirror;
 };
 
-// [JNT-1] A joint: a relation between the links that carry anchors a and b
+// A joint: a relation between the links that carry anchors a and b
 // (two frames). b's frame is a's frame moved by the joint variables. It creates
-// no geometry. Values are runtime state, never stored [JNT-10].
+// no geometry. Values are runtime state, never stored.
 struct JointRange {
     bool bounded = true;
     double lo = 0.0, hi = 0.0;       // internal units (rad, mm)
@@ -204,8 +203,8 @@ struct JointRange {
 struct Joint : MemberBase {
     std::string type = "revolute";   // revolute | prismatic | cylindrical | spherical | universal | planar | free
     std::string a, b;                // frame anchors
-    bool motor = false;              // [JNT-5] a flag only
-    double torque = 0;               // [JNT-11] a motor's limit: N m (angles) or N (slides), per variable; 0 = not known
+    bool motor = false;              // a flag only
+    double torque = 0;               // a motor's limit: N m (angles) or N (slides), per variable; 0 = not known
     std::map<std::string, JointRange> ranges;   // by variable ("" for one-variable joints)
 };
 
@@ -218,8 +217,8 @@ struct JointVariable {
 const std::vector<JointVariable>* jointVariables(const std::string& type);   // nullptr: unknown type
 const std::vector<std::string>& jointTypes();
 
-// [POSE-1] A named set of joint values. An entry sets a joint (by own name,
-// exposed name or "instance.exposed_joint"), or names a pose of a child instance [POSE-5].
+// A named set of joint values. An entry sets a joint (by own name,
+// exposed name or "instance.exposed_joint"), or names a pose of a child instance.
 struct PoseEntry {
     std::string joint;               // joint reference, or empty
     double value = 0.0;              // internal units
@@ -229,7 +228,7 @@ struct Pose : MemberBase {
     std::vector<PoseEntry> entries;
 };
 
-// [BP-1] A blueprint: a reference image (a technical drawing) the Component carries, to trace
+// A blueprint: a reference image (a technical drawing) the Component carries, to trace
 // geometry over. Not geometry: never built, exported or checked. The image bytes are kept as
 // added (saved next to the Component as <Name>.blueprint.<name>.<format>). Image coordinates
 // are normalised: (0, 0) the top-left corner of the whole file, (1, 1) the bottom-right.
@@ -246,7 +245,7 @@ struct Blueprint : MemberBase {
     double mmPerPixel() const { return pixelWidth > 0 ? width / pixelWidth : 0; }
 };
 
-// [CAB-1] A cable definition: the Component that carries it is the cable's library entry. Its section is a
+// A cable definition: the Component that carries it is the cable's library entry. Its section is a
 // sketch of circles, one per wire, on a plane normal to the Component's X axis (origin.yz): the cable runs
 // along X, its ribbon is across Y. Each wire names a circle of that sketch and a material.
 struct CableWire {
@@ -257,38 +256,38 @@ struct CableWire {
 struct CableDef {
     std::string section;             // the section sketch
     std::vector<CableWire> wires;    // in declaration order
-    // [CAB-6] Limits, from the datasheet; empty = not checked. Bend radii are length expressions (the innermost
+    // Limits, from the datasheet; empty = not checked. Bend radii are length expressions (the innermost
     // wire's centre line); max twist in deg per mm.
     std::string minBendFlat, minBendEdgewise, maxTwist;
     bool operator==(const CableDef&) const = default;
 };
 
-// [CAB-2] A route: a cable laid through frames of this Component (own anchors or anchors its instances
+// A route: a cable laid through frames of this Component (own anchors or anchors its instances
 // expose). The path is straight between the frames' origins and turns at each corner `via` on an arc of the given
-// bend radius (the frame is the corner the arc rounds, not a point on the cable); [CAB-7] it passes through a
+// bend radius (the frame is the corner the arc rounds, not a point on the cable); it passes through a
 // through `via` along its X, as a curve to a neighbouring through frame or end. The frames' Y axes give the
 // ribbon's direction across; the cable twists evenly between them. A route is not part of the product (no BOM);
-// check_design tests its wires and limits [CAB-6].
+// check_design tests its wires and limits.
 struct RouteVia {
     std::string anchor;              // a frame anchor
     std::string bendRadius;          // expression (length): a corner the cable turns at (empty for a through frame)
-    bool through = false;            // [CAB-7] the cable passes through the origin along +X (no bend radius)
+    bool through = false;            // the cable passes through the origin along +X (no bend radius)
     bool operator==(const RouteVia&) const = default;
 };
 struct Route : MemberBase {
     std::string cable;               // qualified name of a Component with a cable definition
     std::string from, to;            // frame anchors: the cable's two ends
     std::vector<RouteVia> via;       // in order from `from`
-    std::string length;              // [CAB-6] expression: the physical cable's length (empty: made to measure, not checked)
+    std::string length;              // expression: the physical cable's length (empty: made to measure, not checked)
 };
 
-// [EXP-*] An exposure: makes a member (or a child's exposed member) public, optionally renamed.
+// An exposure: makes a member (or a child's exposed member) public, optionally renamed.
 struct Exposure {
     std::string kind;                  // dimension | anchor | layer | joint
     std::string member;                // path of the member inside this Component
     std::string as;                    // public name
     std::string requires_;
-    // Joints [JX-2, JX-3]: `remap` ("pan = shaft - 90deg") makes the exposed value
+    // Joints: `remap` ("pan = shaft - 90deg") makes the exposed value
     // +-inner + offset; an optional narrower range in exposed units (internal: rad, mm).
     std::string remap;
     bool narrowed = false;
@@ -299,7 +298,7 @@ struct Exposure {
 // Elements
 // ---------------------------------------------------------------------------
 
-// [BOM-1] The allowed values of Component::supplyMethod and ::manufacturingProcess.
+// The allowed values of Component::supplyMethod and ::manufacturingProcess.
 inline bool isSupplyMethod(const std::string& s) { return s == "purchased" || s == "manufactured" || s == "none"; }
 inline bool isManufacturingProcess(const std::string& s) {
     return s == "fdm" || s == "resin" || s == "laser" || s == "cnc" || s == "other";
@@ -316,25 +315,25 @@ struct Component {
     std::vector<Sketch> sketches;          // sorted by name
     std::vector<Instance> instances;       // sorted by name
     std::vector<Feature> features;         // in order
-    std::vector<Modifier> modifiers;       // in order [MOD-3]
+    std::vector<Modifier> modifiers;       // in order
     std::vector<Constraint> constraints;   // Component-level (equations), in order
     std::vector<Check> checks;             // sorted by name
     std::vector<Exposure> exposures;       // sorted by public name
     std::vector<Joint> joints;             // sorted by name
     std::vector<Pose> poses;               // sorted by name
-    std::vector<Blueprint> blueprints;     // sorted by name [BP-1]
-    std::vector<Route> routes;             // sorted by name [CAB-2]
-    std::optional<CableDef> cable;         // [CAB-1] this Component defines a cable
-    // [MESH-1] Display and export mesh tolerance (chordal deviation), mm; 0 = the default, 0.05 mm,
-    // which suits small parts only: a body much larger than its tolerance is refused [MESH-2].
+    std::vector<Blueprint> blueprints;     // sorted by name
+    std::vector<Route> routes;             // sorted by name
+    std::optional<CableDef> cable;         // this Component defines a cable
+    // Display and export mesh tolerance (chordal deviation), mm; 0 = the default, 0.05 mm,
+    // which suits small parts only: a body much larger than its tolerance is refused.
     double meshTolerance = 0;
-    // [BOM-1..3] How the thing is obtained (PLAN_BOM.md): "purchased", "manufactured" or "none" (an assembly
+    // How the thing is obtained: "purchased", "manufactured" or "none" (an assembly
     // or holder without material bodies of its own); empty = not declared yet (a design problem, not a load
     // problem, so older projects still open).
     std::string supplyMethod;
     std::string manufacturingProcess;   // manufactured: fdm | resin | laser | cnc | other
     bool willGenerateBom = false;       // a product: it gets a bill of materials and a print plan
-    // [MASS-1] Its mass in grams, as declared (purchased parts: from a datasheet); 0 = unknown. Printed parts get
+    // Its mass in grams, as declared (purchased parts: from a datasheet); 0 = unknown. Printed parts get
     // theirs from their sliced G-code instead. `massCentre`: an anchor at its centre of mass ("" = the centre of its
     // bodies' volume).
     double mass = 0;
@@ -361,12 +360,12 @@ struct Component {
     const Blueprint* blueprint(const std::string& n) const;
     const Route* route(const std::string& n) const;
 
-    // Which kinds of member a name denotes. Names are unique per kind [NAME-1].
+    // Which kinds of member a name denotes. Names are unique per kind.
     std::vector<std::string> kindsOf(const std::string& n) const;
     void sortMembers();
 };
 
-// [LAY-4a] A material: a name and a colour, nothing else.
+// A material: a name and a colour, nothing else.
 struct Material {
     std::string qualifiedName;
     std::string colour = "#B0B0B0";
@@ -374,15 +373,15 @@ struct Material {
     std::vector<std::string> notes;
 };
 
-// [PRJ-3] Resolved values of one Component, by unknown path, internal units.
+// Resolved values of one Component, by unknown path, internal units.
 struct ResolvedValues {
     std::map<std::string, double> values;
     bool operator==(const ResolvedValues&) const = default;
 };
 
 struct LibraryRef {
-    std::string path;     // may contain $HOME and $ROBOTCAD_INSTALL [LIB-1]
-    std::string prefix;   // namespace prefix [LIB-4]
+    std::string path;     // may contain $HOME and $ROBOTCAD_INSTALL
+    std::string prefix;   // namespace prefix
 };
 
 struct ProjectSettings {
@@ -399,10 +398,10 @@ public:
     std::map<std::string, std::shared_ptr<const Component>> components;
     std::map<std::string, std::shared_ptr<const Material>> materials;
     std::map<std::string, std::shared_ptr<const ResolvedValues>> resolved; // by Component
-    std::vector<std::string> folders;          // [PRJ-9] explicit folders "a::b" (create_folder), kept even when empty
+    std::vector<std::string> folders;          // explicit folders "a::b" (create_folder), kept even when empty
     std::vector<std::string> unknownFiles;     // adopted unknown files, relative paths
-    std::set<std::string> loadedFiles;         // [SAVE-6] owned files read when the project was opened
-    // [PLAN-6] The print plan files read at load (product -> JSON text); the session takes them from here.
+    std::set<std::string> loadedFiles;         // owned files read when the project was opened
+    // The print plan files read at load (product -> JSON text); the session takes them from here.
     std::map<std::string, std::string> printPlanTexts;
 
     const Component* component(const std::string& qn) const;
@@ -418,13 +417,13 @@ public:
     std::vector<std::string> elementNames() const;   // components and materials
     std::string elementType(const std::string& qn) const; // "component", "material" or ""
 
-    static Project newProject(const std::string& root); // [PRJ-5] one empty Component "Main"
+    static Project newProject(const std::string& root); // one empty Component "Main"
 };
 
-// Qualified names [XML-1]: "folder::sub::Name".
+// Qualified names: "folder::sub::Name".
 bool isValidIdentifier(const std::string& s);
 bool isValidQualifiedName(const std::string& s);
-// [PLAN-8] "print_plan" is reserved as a top-level folder (the print plans live there): true for that folder and
+// "print_plan" is reserved as a top-level folder (the print plans live there): true for that folder and
 // anything in it.
 bool inReservedFolder(const std::string& qn);
 std::string folderOf(const std::string& qn);   // "a::b" for "a::b::C"

@@ -1,4 +1,4 @@
-// [Q-6, POSE-7] What the user's window shows: the open Component and the joint
+// What the user's window shows: the open Component and the joint
 // values they set with the sliders. View state, never part of the design. The
 // window writes it (GUI thread); scripts read it (worker threads).
 #pragma once
@@ -17,7 +17,7 @@ struct ViewerState {
     bool xray = false;
 };
 
-// [Q-8] A script's request to show the user a Component at a pose ("look at this now"). Handed to
+// A script's request to show the user a Component at a pose ("look at this now"). Handed to
 // the window when the script has succeeded (and an edit has been committed).
 struct ShowRequest {
     std::string component;
@@ -34,7 +34,7 @@ inline ViewerState& viewerStateStorage() {
     static ViewerState s;
     return s;
 }
-// Set by the window when it can show poses [Q-8].
+// Set by the window when it can show poses.
 inline std::atomic<bool>& showHandlerFlag() {
     static std::atomic<bool> f{false};
     return f;

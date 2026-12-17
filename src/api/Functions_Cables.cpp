@@ -1,4 +1,4 @@
-// [CAB-*] Cables: a Component defines one (its section and wires); a route lays one through frames.
+// Cables: a Component defines one (its section and wires); a route lays one through frames.
 #include "api/Common.h"
 #include "api/Convert.h"
 #include "api/Motion.h"
@@ -50,16 +50,16 @@ void registerCableFunctions(Registry& r) {
                      "innermost wire's centre line, bent flat (through the ribbon's thickness) and edgewise (across its width), "
                      "in mm or a length expression; the fastest twist in deg per mm", true}},
            .returns = "{ ok: true, wires: number }",
-           .summary = "Make a Component a cable definition: its section and wires [CAB-1]",
-           .description = "A cable is defined once, in a library Component, and laid many times by routes [CAB-2]. Its "
+           .summary = "Make a Component a cable definition: its section and wires",
+           .description = "A cable is defined once, in a library Component, and laid many times by routes. Its "
                           "section is a sketch on a plane normal to the Component's X axis, with one circle per wire: "
                           "the cable runs along X and its ribbon lies across Y (draw the circles side by side along the "
                           "sketch's x, which is the Component's Y on origin.yz). Each wire names a circle and a material; "
-                          "[CAB-8] a wire may also be any other closed loop, named by any of its entities (as extrude's "
+                          "a wire may also be any other closed loop, named by any of its entities (as extrude's "
                           "profile): a jacketed cable drawn as its jacket alone, e.g. a flat oval of two lines and two "
                           "arcs, or a rounded rectangle for a flat flex cable, is one body instead of many circles. "
                           "the wires are drawn in the material's colour. Calling it again replaces the definition. A "
-                          "cable is not part of the bill of materials. Limits [CAB-6]: min_bend_radius (flat and edgewise; a "
+                          "cable is not part of the bill of materials. Limits: min_bend_radius (flat and edgewise; a "
                           "bend between the two is held to a blend of both) and max_twist are checked on every route by "
                           "check_design and the Problems pane, as warnings (cable_bend_too_tight, cable_twist_too_fast).",
            .reply = "{ ok: true, wires: the number of wires }.",
@@ -113,7 +113,7 @@ void registerCableFunctions(Registry& r) {
                    }
                }
                c.cable = d;
-               // [CAB-8] A loop is found on the solved sketch: check now that each one closes.
+               // A loop is found on the solved sketch: check now that each one closes.
                if (loops) {
                    std::string why;
                    if (!geom::cableSection(ctx.project, comp, why))
@@ -136,19 +136,19 @@ void registerCableFunctions(Registry& r) {
                      "the physical cable's length, if it has a fixed one (checked: cable_too_short)", false},
                     {"doc", "string", "what the cable connects and which way it goes", false}},
            .returns = "{ ok: true, length: number }",
-           .summary = "Lay a cable through frames: straight runs rounded at corners, curves through through frames [CAB-2, CAB-7]",
+           .summary = "Lay a cable through frames: straight runs rounded at corners, curves through through frames",
            .description = "A route lays a cable from one frame to another. Between frames the cable runs straight; at each "
                           "via it turns on an arc of the given bend radius, so the via's origin is the corner the arc "
                           "rounds (the cable passes inside it), not a point on the cable. The frames' Y axes say which "
                           "way the ribbon lies across; the cable twists evenly from one frame to the next (at most half a "
-                          "turn between two). A through frame (through: true) is different [CAB-7]: the cable passes "
+                          "turn between two). A through frame (through: true) is different: the cable passes "
                           "through its origin, along its +X; between a through frame and its neighbour (from, to or another "
                           "through frame, not a corner) the cable is a smooth curve leaving and arriving along both frames' X "
                           "(a cubic Bezier): use them where a cable crosses a joint, so the curve follows every pose. Use "
                           "get_route for the length, the bends and curves (flat or edgewise) and the twist. The wires are "
                           "bodies (`<route>.<wire>`) shown in the views and recomputed at every pose; check_design tests "
                           "them for interference (touching allowed), and the cable's limits and the route's length as "
-                          "warnings [CAB-6]; not across motion yet, and not in the bill of materials or exports. "
+                          "warnings; not across motion yet, and not in the bill of materials or exports. "
                           "remove_member(component, \"route\", name) removes a route.",
            .reply = "{ ok: true, length: centre-line length in mm at the current values }.",
            .errors = {"duplicate name", "not a cable", "an anchor that is not a frame", "bends that do not fit between their frames",
@@ -221,13 +221,13 @@ void registerCableFunctions(Registry& r) {
                     {"options", "{ pose?: string | object, points?: boolean }",
                      "pose: a pose name or joint values (default home); points: also the centre line (points), its direction (along) and the ribbon's Y (across), in the Component's frame", true}},
            .returns = "{ cable, length, length_limit?, bends: [...], twists: [...], kinks?, min_flat_bend_radius?, min_edgewise_bend_radius?, max_twist_rate, max_twist?, start_angle, end_angle }",
-           .summary = "A route's length, bends and twist [CAB-3, CAB-4]",
+           .summary = "A route's length, bends and twist",
            .description = "Measures a laid cable at a pose. Each bend reports its radius, how far it turns and how the "
                           "ribbon lies in it: flat (bent through its thickness, the easy way), edgewise (bent across its "
                           "width, the stiff way) or mixed, with the angle between the bend's axis and the ribbon's Y. "
                           "Each twist is the turn of the ribbon about the direction of travel between two consecutive "
-                          "frames. A curve [CAB-7] (between a through frame and its neighbour) is listed among the bends with "
-                          "`to`, its tightest radius and its total turn. With the cable's limits [CAB-6], each bend has its "
+                          "frames. A curve (between a through frame and its neighbour) is listed among the bends with "
+                          "`to`, its tightest radius and its total turn. With the cable's limits, each bend has its "
                           "`limit` and `margin` (innermost - limit; negative: too tight). start_angle and end_angle compare the "
                           "first and last runs with the X axes of `from` and `to` (0 when the cable leaves and arrives along "
                           "them); kinks: through frames a straight run meets off their X. Without a route length, `length` is "

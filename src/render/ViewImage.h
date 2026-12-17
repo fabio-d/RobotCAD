@@ -1,4 +1,4 @@
-// 3D views as images [RV-*]. Bodies are drawn with OpenGL into an offscreen
+// 3D views as images. Bodies are drawn with OpenGL into an offscreen
 // framebuffer on the GUI thread (GlSurface); anchors, rulers and labels are
 // painted on top with QPainter. Needs a display; scripts on the worker thread
 // hand the drawing to the GUI thread.
@@ -19,7 +19,7 @@
 
 namespace rc::render {
 
-// [RV-3] How one item is drawn.
+// How one item is drawn.
 struct ItemStyle {
     std::optional<QColor> colour;
     std::string style = "solid";       // solid | contour
@@ -42,7 +42,7 @@ struct ViewAnchor {
     Eigen::Vector3d origin, x, y, z;
 };
 
-// [RV-6] A ruler between two points. projected/trueDistance are filled in.
+// A ruler between two points. projected/trueDistance are filled in.
 struct Ruler {
     std::string label;
     Eigen::Vector3d a, b;
@@ -58,9 +58,9 @@ struct Camera {
     Eigen::Vector3d eye = Eigen::Vector3d::Zero();   // perspective only
     double fovDeg = 50.0;
     // Orthographic only: frame exactly this window (along right: min, max; along up: min, max, in mm) instead of
-    // fitting the scene [BP-7].
+    // fitting the scene.
     std::optional<std::array<double, 4>> window;
-    // [RV-11] Zoom on part of the image as it would be framed without it: [u0, v0, u1, v1], normalised (0, 0 top left).
+    // Zoom on part of the image as it would be framed without it: [u0, v0, u1, v1], normalised (0, 0 top left).
     std::optional<std::array<double, 4>> zoom;
 };
 
@@ -72,7 +72,7 @@ struct SectionPlane {
     Eigen::Vector3d point, normal;     // geometry on the +normal side is cut away
 };
 
-// [QRY-6] A highlighted query: its edges drawn as thick lines (on top), a letter at each match.
+// A highlighted query: its edges drawn as thick lines (on top), a letter at each match.
 struct Overlay {
     std::string label;
     QColor colour;
@@ -80,7 +80,7 @@ struct Overlay {
     std::vector<Eigen::Vector3d> marks;
 };
 
-// [BP-4] A blueprint's shown image on its plane, in the plane's right/up coordinates (mm).
+// A blueprint's shown image on its plane, in the plane's right/up coordinates (mm).
 // Drawn only by an orthographic camera looking straight at it (the same right and up).
 struct BlueprintDraw {
     std::string id;                    // the blueprint's name

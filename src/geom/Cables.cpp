@@ -81,7 +81,7 @@ double CableSection::halfThickness() const {
 
 namespace {
 
-// [CAB-8] A wire that is a closed loop of the section, not one circle: its pieces, ring and centroid, in the cable's
+// A wire that is a closed loop of the section, not one circle: its pieces, ring and centroid, in the cable's
 // (Y, Z). Empty `why` when done.
 void loopWire(const eval::Loop& loop, const std::vector<eval::EntityGeometry>& entities, const eval::Placement& plane,
               CableSection::Wire& w, std::string& why) {
@@ -208,7 +208,7 @@ std::optional<CableSection> cableSection(const Project& project, const std::stri
                 sec.wires.push_back(cw);
                 continue;
             }
-            // [CAB-8] Any entity of another closed loop: that loop.
+            // Any entity of another closed loop: that loop.
             if (!loops) loops = eval::findLoops(entities);
             const eval::Loop* loop = nullptr;
             if (g)
@@ -237,7 +237,7 @@ std::optional<CableSection> cableSection(const Project& project, const std::stri
             }
             sec.wires.push_back(cw);
         }
-        // [CAB-6] The limits, in the cable's own Component (its dimensions).
+        // The limits, in the cable's own Component (its dimensions).
         if (!def.minBendFlat.empty()) sec.minBendFlat = cs.evaluateScalar(def.minBendFlat, expr::kLength, "cable " + q(cable) + " min_bend_flat");
         if (!def.minBendEdgewise.empty())
             sec.minBendEdgewise = cs.evaluateScalar(def.minBendEdgewise, expr::kLength, "cable " + q(cable) + " min_bend_edgewise");
@@ -249,7 +249,7 @@ std::optional<CableSection> cableSection(const Project& project, const std::stri
     }
 }
 
-// Keep in sync with layPath() in src/export/webgl/cables.js: the HTML export [EXM-7] lays cables with a JS copy of this
+// Keep in sync with layPath() in src/export/webgl/cables.js: the HTML export lays cables with a JS copy of this
 // function's geometry (not its checks); the WebGL test in tests/sandbox compares the two.
 std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route, const CableSection* section,
                                    std::vector<Problem>& problems) {
@@ -265,7 +265,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
         problems.push_back(p);
         return std::nullopt;
     };
-    // [CAB-7] Stations: the two ends, corners (a via with a bend radius: the cable rounds it) and through frames
+    // Stations: the two ends, corners (a via with a bend radius: the cable rounds it) and through frames
     // (the cable passes through the origin along +X).
     enum class Kind { End, Corner, Through };
     struct Station {
@@ -296,7 +296,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
                                               : e.problem.hint);
     }
     const size_t n = st.size();
-    // [CAB-7] A span between a through frame and a neighbour that is not a corner is a curve (a cubic Bezier leaving
+    // A span between a through frame and a neighbour that is not a corner is a curve (a cubic Bezier leaving
     // and arriving along both frames' X); every other span is straight.
     std::vector<bool> curve(n - 1, false);
     for (size_t i = 0; i + 1 < n; ++i)
@@ -334,7 +334,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
     if (y0.isZero()) y0 = normalPart(st[0].f.z, dir0);
     if (y0.isZero()) y0 = dir0.unitOrthogonal();
     // Untwisted samples (the ribbon carried along without turning about the direction of travel); the
-    // stations' twist targets are collected on the way. [CAB-4] A via's Y holds through its whole bend (a target
+    // stations' twist targets are collected on the way. A via's Y holds through its whole bend (a target
     // where the arc starts and one where it ends): the ribbon twists on the straight runs and curves only. Twisting
     // inside a tight bend swings the outer wires across the bend's centre, where they fold through each other.
     std::vector<Eigen::Vector3d> P, X, Y0;
@@ -370,7 +370,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
     for (size_t i = 0; i + 1 < n; ++i) {
         const size_t j = i + 1;   // the station this span arrives at
         if (curve[i]) {
-            // [CAB-7] Cubic Bezier: handles along the frames' X, a third of the chord long.
+            // Cubic Bezier: handles along the frames' X, a third of the chord long.
             const Eigen::Vector3d p0 = st[i].f.origin, p3 = st[j].f.origin;
             const double h = L[i] / 3;
             const Eigen::Vector3d p1 = p0 + h * st[i].f.x.normalized(), p2 = p3 - h * st[j].f.x.normalized();
@@ -513,14 +513,14 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
                 v -= v.dot(arc.axis) * arc.axis;
                 const double radial = v.norm();
                 bend.innermost = std::min(bend.innermost, radial);
-                double reach = w.r;   // [CAB-8] a loop: how far its outline comes towards the centre (signed)
+                double reach = w.r;   // a loop: how far its outline comes towards the centre (signed)
                 if (radial > 1e-12)
                     for (auto& o : w.ring) reach = std::max(reach, -(o.x() * y + o.y() * z).dot(v / radial));
                 if (radial - reach <= 1e-3) return folds(bend, w, radial, reach);
             }
         }
     }
-    // [CAB-7] Curves: the tightest point, how the ribbon lies there, the tightest wire anywhere along it.
+    // Curves: the tightest point, how the ribbon lies there, the tightest wire anywhere along it.
     for (const Curve& cv : curves) {
         RouteBend& bend = out.bends[cv.bend];
         size_t tight = 0;
@@ -542,7 +542,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
             for (auto& w : section->wires) {
                 const double radial = cv.r[k] - (w.y * y + w.z * z).dot(cv.normal[k]);
                 bend.innermost = std::min(bend.innermost, radial);
-                double reach = w.r;   // [CAB-8]
+                double reach = w.r;
                 for (auto& o : w.ring) reach = std::max(reach, (o.x() * y + o.y() * z).dot(cv.normal[k]));
                 if (radial - reach <= 1e-3) return folds(bend, w, radial, reach);
             }
@@ -550,7 +550,7 @@ std::optional<RoutePath> routePath(eval::ComponentSystem& cs, const Route& route
     }
     // A curve that does not bend (its frames in line) is not a bend.
     std::erase_if(out.bends, [](const RouteBend& b) { return !b.to.empty() && b.angle < 1e-3; });
-    // [CAB-7] Through frames next to a straight run: the run should follow their X.
+    // Through frames next to a straight run: the run should follow their X.
     for (size_t j = 1; j + 1 < n; ++j) {
         if (st[j].kind != Kind::Through) continue;
         const Eigen::Vector3d fx = st[j].f.x.normalized();
@@ -679,8 +679,8 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
         }
         auto path = routePath(cs, route, &*section, problems);
         if (!path) continue;
-        if (!quick) routeLimitProblems(cs, route, *section, *path, problems);   // [CAB-6]
-        if (quick) {   // [CAB-5] rings of each wire's circle at the path's samples, joined by quads
+        if (!quick) routeLimitProblems(cs, route, *section, *path, problems);
+        if (quick) {   // rings of each wire's circle at the path's samples, joined by quads
             // Keep in sync with wireMesh() in src/export/webgl/cables.js (the HTML export's copy of these rings).
             constexpr int kSides = 12;
             const bool flip = A.determinant() < 0;   // a reflection turns the triangles inside out
@@ -707,7 +707,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     m.indices.insert(m.indices.end(), {a, b2, c});
                     m.triangleFace.push_back(1);
                 };
-                // The ring in (Y, Z) about the wire's centre, and its outward normals: a circle's, or [CAB-8] a loop's.
+                // The ring in (Y, Z) about the wire's centre, and its outward normals: a circle's, or a loop's.
                 std::vector<Eigen::Vector2d> ring, normal;
                 if (w.round())
                     for (int k = 0; k < kSides; ++k) {
@@ -754,7 +754,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
             }
             continue;
         }
-        // [CAB-2] Each wire is lofted through its own circle at every sample of the path: placed exactly where
+        // Each wire is lofted through its own circle at every sample of the path: placed exactly where
         // the path puts the wire (as the quick display mesh is), facing along the wire, its start point on the
         // ribbon's Y so neighbouring circles line up; ruled between neighbours (0.5 mm apart at most).
         // (The kernel's sweeps did not hold: along each wire's own line they came out hollow on twisted runs,
@@ -771,7 +771,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     zs.push_back(A * z);
                 }
                 if (c.size() < 2) throw Standard_Failure("the route is too short");
-                // [CAB-8] A loop: its outline at every sample (scaled about its centre by `scale`), the same pieces in
+                // A loop: its outline at every sample (scaled about its centre by `scale`), the same pieces in
                 // the same order each time, so the loft's sections match edge for edge.
                 auto loopLoft = [&](double scale) {
                     BRepOffsetAPI_ThruSections loft(true, true, 1e-6);
@@ -820,7 +820,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                     if (!loft.IsDone()) throw Standard_Failure("the loft failed");
                     return loft.Shape();
                 };
-                // [CAB-8] A loop is lofted at scale 1, and its interference copy scaled by 1 - kCableTouch about its centre.
+                // A loop is lofted at scale 1, and its interference copy scaled by 1 - kCableTouch about its centre.
                 TopoDS_Shape swept = w.round() ? lofted(w.r) : loopLoft(1.0);
                 Body b;
                 b.layer = route.name;
@@ -831,7 +831,7 @@ std::vector<Body> routeBodies(const Project& project, eval::ComponentSystem& cs,
                 b.colour = w.colour;
                 b.features = {route.name};
                 b.shape = std::make_shared<TopoDS_Shape>(swept);
-                b.checkShape = std::make_shared<TopoDS_Shape>(w.round() ? lofted(w.r * (1 - kCableTouch)) : loopLoft(1 - kCableTouch));   // [CAB-6]
+                b.checkShape = std::make_shared<TopoDS_Shape>(w.round() ? lofted(w.r * (1 - kCableTouch)) : loopLoft(1 - kCableTouch));
                 Bnd_Box box;
                 BRepBndLib::Add(*b.shape, box, false);
                 box.Get(b.bboxMin[0], b.bboxMin[1], b.bboxMin[2], b.bboxMax[0], b.bboxMax[1], b.bboxMax[2]);

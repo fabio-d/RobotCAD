@@ -1,4 +1,4 @@
-// [BOM-10] Whether two solids' meshes are the same shape up to a rotation and a move (not a reflection): each is put
+// Whether two solids' meshes are the same shape up to a rotation and a move (not a reflection): each is put
 // in its principal frame (centroid, inertia axes) and one of the proper rotations between the frames must lay every
 // vertex of one onto a vertex of the other. Meshes of one shape made the same way match exactly; a mirror image needs
 // an improper map and does not. Used to tell a part from its mirror image (the BOM) and a printed part from a copy

@@ -409,7 +409,7 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
         }
         const bool exists = QFileInfo::exists(QString::fromStdString(ge.file));
         if (exists && !opt.reset) {
-            // [PLAN-7] Updated in place, keeping the user's work in the slicer.
+            // Updated in place, keeping the user's work in the slicer.
             ge.result = sl.updateProject(req, opt.dryRun);
             if (!ge.result.ok)
                 lines.push_back("group " + q(g->name) + ": " + ge.file + " could not be updated (" + ge.result.error +
@@ -469,7 +469,7 @@ PrintExportResult exportPrintGroups(const Project& project, const RootData& data
 
 
 // ---------------------------------------------------------------------------------------------------------------
-// [PLAN-12] As printed: the slicer's toolpaths mapped back onto the parts.
+// As printed: the slicer's toolpaths mapped back onto the parts.
 
 namespace {
 // Congruent; when that cannot tell (round, or meshed differently), the volumes decide.
@@ -493,7 +493,7 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
     struct Group {
         std::string name;
         slicer::ProjectContents project;
-        std::vector<std::optional<slicer::Toolpaths>> beds;   // [SLC-14] per bed, in that bed's own coordinates
+        std::vector<std::optional<slicer::Toolpaths>> beds;   // per bed, in that bed's own coordinates
         std::vector<bool> stale;                              // per bed: its G-code is older than the 3MF
     };
     std::vector<Group> groups;
@@ -654,7 +654,7 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
                 }
             if (!item || obj->vertices.empty()) continue;
             // Its toolpaths: those of the copy printed where that item is. The G-code numbers copies in the order
-            // it prints them, not in the 3MF's order, so the first copy there may be another item [MASS-2].
+            // it prints them, not in the 3MF's order, so the first copy there may be another item.
             int tpObject = -1;
             {
                 double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
@@ -677,7 +677,7 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
             if (tpObject < 0) continue;
             auto m = printMeshOf(home, p);
             if (!m) break;
-            // [BOM-10] Only what was sliced is shown as printed: the 3MF's object must still be the part as built now
+            // Only what was sliced is shown as printed: the 3MF's object must still be the part as built now
             // (else the design changed since the export), and each copy must still be that shape (else the bill of
             // materials is out of date: e.g. a copy became the mirror image). Refused copies are drawn as modelled.
             const auto sameAs = [](const geom::SolidMesh& a, const geom::SolidMesh& b) {
@@ -747,7 +747,7 @@ AsPrinted asPrinted(const Project& project, const RootData& data, const std::str
                 pp.bedZ.push_back(std::max(sgm.a[2], sgm.b[2]));
             }
             pp.grams = tp.filamentDensity > 0 ? pp.filamentMm * tp.gramsPerMm() : -1;   // the profile may not say
-            {   // [MASS-2] where its plastic is: the pieces' middles, weighted by the filament fed (no supports)
+            {   // where its plastic is: the pieces' middles, weighted by the filament fed (no supports)
                 Eigen::Vector3d c = Eigen::Vector3d::Zero();
                 double w = 0;
                 for (auto& sg : pp.segments) {
@@ -812,7 +812,7 @@ std::map<std::string, PrintFace> printFaces(const Project& project, const RootDa
 
 
 // ---------------------------------------------------------------------------------------------------------------
-// [LASER-1] Laser parts as DXF (R12: LINE, ARC, CIRCLE) and SVG: the outline of the face the part lies on.
+// Laser parts as DXF (R12: LINE, ARC, CIRCLE) and SVG: the outline of the face the part lies on.
 
 namespace {
 

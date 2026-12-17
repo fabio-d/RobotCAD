@@ -18,8 +18,8 @@ void registerQueryFunctions(Registry& r) {
            .summary = "Render a sketch to an image; returns a handle for attach()",
            .description = "Draws the solved sketch: entities with their names and direction arrows, Bezier control "
                           "polygons dotted, construction geometry dashed, sketch axes, a scale bar. The image is "
-                          "returned to you only if you pass the handle to attach() [REP-6]. Images catch gross "
-                          "errors; measure to establish correctness [PRI-5]. For 3D use render_view.",
+                          "returned to you only if you pass the handle to attach(). Images catch gross "
+                          "errors; measure to establish correctness. For 3D use render_view.",
            .reply = "an image handle such as \"image:1\".",
            .errors = {"unknown sketch", "size above the cap"},
            .guides = {"sketches"},
@@ -36,7 +36,7 @@ void registerQueryFunctions(Registry& r) {
                o.width = int(numberField(opts, "width").value_or(640));
                o.height = int(numberField(opts, "height").value_or(480));
                if (o.width < 64 || o.height < 64 || o.width > script::kMaxImageSide || o.height > script::kMaxImageSide)
-                   throw badArgument(ctx, "image size must be between 64 and " + std::to_string(script::kMaxImageSide) + " pixels per side [REP-7]");
+                   throw badArgument(ctx, "image size must be between 64 and " + std::to_string(script::kMaxImageSide) + " pixels per side");
                o.labels = boolField(opts, "labels", true);
                o.highlight = stringListField(ctx, opts, "highlight");
                o.title = comp + " / " + sketch;
@@ -58,8 +58,8 @@ void registerQueryFunctions(Registry& r) {
                     {"label", "string", "what the image shows; it is returned with the image", false}},
            .returns = "undefined",
            .summary = "Return a rendered image to the caller",
-           .description = "Only attached images are returned [REP-6], so a render inside a loop is not returned by "
-                          "accident. At most 8 images per call [REP-7]; more is an error.",
+           .description = "Only attached images are returned, so a render inside a loop is not returned by "
+                          "accident. At most 8 images per call; more is an error.",
            .reply = "nothing; the image appears in the tool result with its label.",
            .errors = {"unknown handle", "too many images"},
            .guides = {"scripts"},
@@ -75,7 +75,7 @@ void registerQueryFunctions(Registry& r) {
                    if (img.handle == h) {
                        if (int(ctx.attached.size()) >= script::kMaxImagesPerCall)
                            throw badArgument(ctx, "at most " + std::to_string(script::kMaxImagesPerCall) +
-                                                      " images can be attached per call [REP-7]");
+                                                      " images can be attached per call");
                        auto copy = img;
                        copy.label = label + (img.caption.empty() ? "" : " [" + img.caption + "]");
                        ctx.attached.push_back(copy);

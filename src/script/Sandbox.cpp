@@ -105,7 +105,7 @@ public:
             return {};
         }
         if (ctx->proposal || ctx->fatal) {
-            // A proposal or an internal error stops the script; a try/catch must not let it continue [SCR-6].
+            // A proposal or an internal error stops the script; a try/catch must not let it continue.
             ctx->engine->throwError(QJSValue::GenericError, "the script was already stopped");
             return {};
         }
@@ -131,7 +131,7 @@ public:
         if (!def->readOnly) before = ctx->project;
         try {
             QJSValue r = def->impl(*ctx, a);
-            if (!def->readOnly && !ctx->editMode) ctx->queryChanged = true;   // [SCR-11] its own copy only
+            if (!def->readOnly && !ctx->editMode) ctx->queryChanged = true;   // its own copy only
             t.result = oneLine(r);
             t.resultFull = capped(jsonOf(r));
             ctx->trace.push_back(t);
@@ -183,7 +183,7 @@ public:
     }
 
     void renderPreviews(const eval::Proposal& p) {
-        // [AMB-3] Each candidate comes with a preview image.
+        // Each candidate comes with a preview image.
         for (auto& c : p.candidates) {
             if (ctx->proposalImages.size() >= size_t(kMaxImagesPerCall)) break;
             if (c.view3d) {
@@ -227,7 +227,7 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// Watchdog [SBX-2, SBX-3]
+// Watchdog
 // ---------------------------------------------------------------------------
 
 long long residentBytes() {
@@ -447,7 +447,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
                    const Limits& limits, const bom::Store* bomStore) {
     ScriptResult res;
     const auto started = std::chrono::steady_clock::now();
-    QJSEngine engine;   // no extensions installed [SBX-1]
+    QJSEngine engine;   // no extensions installed
     ctx.engine = &engine;
     ctx.editMode = edit;
     ctx.project = start;
@@ -459,7 +459,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
     QJSValue names = engine.newArray();
     quint32 k = 0;
     for (auto& f : api::Registry::instance().all())
-        names.setProperty(k++, QString::fromStdString(f.name));   // [SCR-11] queries too: on their own copy
+        names.setProperty(k++, QString::fromStdString(f.name));   // queries too: on their own copy
     engine.globalObject().setProperty("__host", engine.newQObject(&host));
     engine.globalObject().setProperty("__names", names);
     QJSValue pre = engine.evaluate(QString::fromUtf8(kPrelude), "prelude", 1);
@@ -537,7 +537,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
         std::ostringstream o;
         o << "SCRIPT ABORTED, nothing applied.\nJavaScript error" << (line ? " at line " + std::to_string(line) : std::string())
           << ": " << (result.isError() ? msg : "uncaught exception: " + msg);
-        // [SCR-11] A mutating function in a query script is simply not defined.
+        // A mutating function in a query script is simply not defined.
         static const QRegularExpression notDefined("ReferenceError: (\\w+) is not defined");
         auto m = notDefined.match(QString::fromStdString(msg));
         if (m.hasMatch()) {
@@ -561,7 +561,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
         value = value.substr(0, 60000) + "\n... (reply truncated at 60000 characters; return a summary instead)";
 
     if (edit) {
-        // [SCR-4] Full validation of everything the script touched.
+        // Full validation of everything the script touched.
         std::vector<Problem> errors;
         for (auto& check : ctx.endChecks)
             if (auto p = check(ctx.project)) errors.push_back(*p);
@@ -574,7 +574,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
             return res;
         }
         std::vector<std::string> warnings;
-        // [REF-5] Every Component that contains a touched one is re-solved and
+        // Every Component that contains a touched one is re-solved and
         // re-validated too, children before parents.
         std::set<std::string> touchedSet(ctx.touched.begin(), ctx.touched.end());
         std::vector<std::string> order;
@@ -636,7 +636,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
             std::vector<Problem> compErrors;
             for (auto& p : problems)
                 if (p.severity == Severity::Error) compErrors.push_back(p);
-            // [START-6..11] The nearest solution was rejected after building: try other branches.
+            // The nearest solution was rejected after building: try other branches.
             if (!compErrors.empty() &&
                 std::all_of(compErrors.begin(), compErrors.end(), [](const Problem& p) { return eval::retryable(p); })) {
                 auto retry = eval::retryBranches(ctx.project, qn, compErrors);
@@ -712,7 +712,7 @@ ScriptResult runIn(CallContext& ctx, const std::string& source, bool edit, const
             res.text = o.str();
             return res;
         }
-        // Change report [REP-1, REP-2]: short.
+        // Change report: short.
         std::ostringstream o;
         if (!value.empty()) o << value << (value.back() == '\n' ? "" : "\n");
         o << "---\nApplied.";
@@ -761,14 +761,14 @@ ScriptResult runScript(const std::string& source, bool edit, const Project& star
                        const Limits& limits, const bom::Store* bomStore) {
     CallContext ctx;
     ScriptResult res = runIn(ctx, source, edit, start, revisions, limits, bomStore);
-    // [REP-6] A script that failed still returns what it attached: the views of the state it reached (not applied),
+    // A script that failed still returns what it attached: the views of the state it reached (not applied),
     // which are the ones that show what went wrong.
     if (!res.ok && !ctx.attached.empty()) {
         res.images.insert(res.images.end(), ctx.attached.begin(), ctx.attached.end());
         res.text += "\nThe attached image" + std::string(ctx.attached.size() > 1 ? "s show" : " shows") +
                     " the script's state when it was attached, which was not applied.";
     }
-    // [SCR-11] A query that changed its own copy: say that none of it was kept.
+    // A query that changed its own copy: say that none of it was kept.
     if (!edit && ctx.queryChanged) {
         const std::string rev = revisions ? " The design is still revision #" + std::to_string(revisions->current().id) + "." : "";
         const std::string notice =

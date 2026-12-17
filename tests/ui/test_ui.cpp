@@ -54,7 +54,7 @@ QPoint at(View3D& v, const QVector3D& w) { return v.toScreen(w).toPoint(); }
 class TestUi : public QObject {
     Q_OBJECT
 private slots:
-    // [SLC-5] Edit > Preferences: a tab per slicer, its executable and its templates (test settings only).
+    // Edit > Preferences: a tab per slicer, its executable and its templates (test settings only).
     void preferencesDialog() {
         // A settings folder of its own: never the user's, nor one another test running at the same time uses.
         QTemporaryDir home;
@@ -81,7 +81,7 @@ private slots:
         if (oldData.isEmpty()) qunsetenv("XDG_DATA_HOME");
     }
 
-    // [UI-V5] Rulers: vertex to vertex with components; face to vertex; Shift+click steps deeper; Ctrl+click axes.
+    // Rulers: vertex to vertex with components; face to vertex; Shift+click steps deeper; Ctrl+click axes.
     void measure() {
         View3D v;
         v.resize(800, 600);
@@ -151,7 +151,7 @@ private slots:
         QVERIFY2(v.measurement().text.contains("(world axes)"), qPrintable(v.measurement().text));
     }
 
-    // [UI-S1, UI-S2] Selecting picks bodies; inside an entered instance the rest cannot be picked.
+    // Selecting picks bodies; inside an entered instance the rest cannot be picked.
     void selectAndEnter() {
         View3D v;
         v.resize(800, 600);
@@ -178,7 +178,7 @@ private slots:
         QCOMPARE(sel.last().at(0).toString(), QString("layer:base"));
     }
 
-    // [UI-S3] Fit frames the whole box, in a wide view and in a tall one, perspective and ortho, from any
+    // Fit frames the whole box, in a wide view and in a tall one, perspective and ortho, from any
     // standard view; and frames again when the view gets its size later (until the camera moves).
     void fitFramesEverything() {
         View3D v;
@@ -214,9 +214,9 @@ private slots:
         QVERIFY(inside(0.75));
     }
 
-    // [UI-V8] Orbiting turns about the point under the cursor (it stays put on screen) and goes over
+    // Orbiting turns about the point under the cursor (it stays put on screen) and goes over
     // the top without stopping; the wheel zooms toward the cursor; ortho keeps the size at the target.
-    // [UI-SH1] Screenshot: frozen picture, drawing, copy of the visible part; any view change ends it.
+    // Screenshot: frozen picture, drawing, copy of the visible part; any view change ends it.
     void screenshot() {
         View3D v;
         v.resize(400, 300);
@@ -303,7 +303,7 @@ private slots:
         QVERIFY2(v.measurement().text.contains("distance 50.000 mm"), qPrintable(v.measurement().text));
     }
 
-    // [UI-H1] The documentation browser: every guide, search, links between guides.
+    // The documentation browser: every guide, search, links between guides.
     void help() {
         HelpWindow h;
         QVERIFY(h.currentText().contains("VOCABULARY"));
@@ -316,7 +316,7 @@ private slots:
         QVERIFY2(v.contains("sketches") && !v.contains("joints"), qPrintable(v.join(",")));
     }
 
-    // [UI-MAT1] The preview: four shapes in the material's colour; properties and use.
+    // The preview: four shapes in the material's colour; properties and use.
     void materialPanel() {
         auto p = std::make_shared<Project>(Project::newProject(""));
         auto m = std::make_shared<Material>();
@@ -337,7 +337,7 @@ private slots:
 
     // Pictures of the real views for a person to look at: ROBOTCAD_UI_SHOTS=<dir>, with
     // QT_QPA_PLATFORM=xcb (a window appears briefly). Skipped otherwise.
-    // [UI-M3, PERF-11] With its revision, a pose moves the home bodies and meshes instead of rebuilding:
+    // With its revision, a pose moves the home bodies and meshes instead of rebuilding:
     // the same triangles as at home, where a rebuild at the pose puts them (verify mode also compares the
     // geometry with a rebuild and aborts on a difference).
     void sceneAtPoseMovesTheHomeBuild() {
@@ -401,7 +401,7 @@ private slots:
         QCOMPARE(moved2.curves.size(), rebuilt2.curves.size());
     }
 
-    // [PERF-13] Children are placed by location, so an edit that leaves the parts alone reuses their meshes
+    // Children are placed by location, so an edit that leaves the parts alone reuses their meshes
     // (verify mode meshes again and compares every reused mesh).
     void meshesSurviveAnEdit() {
         script::Session ses(Project::newProject(""), {});
@@ -420,7 +420,7 @@ private slots:
         QVERIFY2(geom::meshCacheHits() > hits, "no mesh was reused");
     }
 
-    // [PRJ-11] File > New Project and Open Project: which folders each takes, and a switch in the running program
+    // File > New Project and Open Project: which folders each takes, and a switch in the running program
     // (a new session and window: nothing of the old project carries over; the MCP server answers for the new one).
     void projectSwitch() {
         QTemporaryDir root;
@@ -478,7 +478,7 @@ private slots:
         QVERIFY(elements().contains("a::Only"));
     }
 
-    // [UI-T1, UI-T2] View > Bill of Materials / Print Plan open special tabs that hide every dock; a design
+    // View > Bill of Materials / Print Plan open special tabs that hide every dock; a design
     // tab gets its docks back; a dock reopened in a special tab is remembered for special tabs.
     void specialTabsHideDocks() {
         script::Session ses(Project::newProject(""), {});
@@ -511,7 +511,7 @@ private slots:
         int bomTabs = 0;
         for (int i = 0; i < tabs->count(); ++i) bomTabs += tabs->tabText(i) == "Bill of Materials";
         QCOMPARE(bomTabs, 1);
-        // [UI-T2] The MCP Monitor hides every dock (it is a special tab: the one reopened there is closed
+        // The MCP Monitor hides every dock (it is a special tab: the one reopened there is closed
         // again first); a material tab only the outline and the motion.
         problems->hide();
         tabs->setCurrentIndex(0);
@@ -528,7 +528,7 @@ private slots:
         QVERIFY(!outline->isHidden());
     }
 
-    // [UI-S3] Find in 3D view (outline and BOM): entered down to the item, as double clicks would.
+    // Find in 3D view (outline and BOM): entered down to the item, as double clicks would.
     void findInViewEntersInstances() {
         script::Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", {{"script",
@@ -557,7 +557,7 @@ private slots:
         QCOMPARE(view->context(), std::string());
     }
 
-    // [UI-T3] Switching tabs never resizes the window (a special page's minimum size used to grow it).
+    // Switching tabs never resizes the window (a special page's minimum size used to grow it).
     void tabSwitchKeepsWindowSize() {
         script::Session ses(Project::newProject(""), {});
         mcp::McpServer server(&ses);
@@ -578,7 +578,7 @@ private slots:
         }
     }
 
-    // [BOM-9] The BOM tab shows the snapshot: a Component per row with its total, variants below; the banner
+    // The BOM tab shows the snapshot: a Component per row with its total, variants below; the banner
     // when the design changed since.
     void bomPanelShowsSnapshot() {
         script::Session ses(Project::newProject(""), {});
@@ -609,12 +609,12 @@ private slots:
             rows << tree->topLevelItem(i)->text(1) + "|" + tree->topLevelItem(i)->text(0) + "|" + tree->topLevelItem(i)->text(2);
         QVERIFY2(rows.contains("p::Plate|2|Manufactured (FDM)") && rows.contains("p::Screw|3|Purchased"), qPrintable(rows.join("; ")));
         QCOMPARE(tree->headerItem()->text(0), QString("Quantity"));
-        tree->sortByColumn(0, Qt::DescendingOrder);   // [BOM-9] sortable by a header click
+        tree->sortByColumn(0, Qt::DescendingOrder);   // sortable by a header click
         QCOMPARE(tree->topLevelItem(0)->text(1), QString("p::Screw"));
         tree->sortByColumn(1, Qt::AscendingOrder);
         QCOMPARE(tree->topLevelItem(0)->text(1), QString("p::Plate"));
         QVERIFY(panel.findChildren<QComboBox*>().size() == 1);   // the product picker, no filters
-        // [UI-J1] The window's Update is not an MCP call: nothing in the monitor.
+        // The window's Update is not an MCP call: nothing in the monitor.
         const size_t calls = ses.monitor().size();
         r = ses.submitInternal("update_bom", {{"root", "Main"}}).result();
         QVERIFY2(!r.isError, r.text.c_str());
@@ -636,7 +636,7 @@ private slots:
         QVERIFY(detail);
     }
 
-    // [PLAN-2] The Print Plan tab: a section per group plus Ungrouped; changes from the tab with its own undo.
+    // The Print Plan tab: a section per group plus Ungrouped; changes from the tab with its own undo.
     void printPlanPanelEdits() {
         script::Session ses(Project::newProject(""), {});
         auto r = ses.call("edit", {{"script",
@@ -690,7 +690,7 @@ private slots:
         QVERIFY(refused);
     }
 
-    // [SLC-10] Slicing from the Print Plan tab: PrusaSlicer's own G-code, written under a temporary name and renamed;
+    // Slicing from the Print Plan tab: PrusaSlicer's own G-code, written under a temporary name and renamed;
     // its figures read back. Skipped where PrusaSlicer is not installed.
     void printPlanSlices() {
         if (slicer::command("prusa-slicer").empty()) QSKIP("PrusaSlicer is not installed");
@@ -791,7 +791,7 @@ private slots:
         v.setSelected("instance:cradle/cradle");
         QTest::qWait(200);
         QVERIFY(v.grabFramebuffer().save(dir + "/entered.png"));
-        // [BP-2] A blueprint behind the front view (ortho), its top left marked; and render_view's.
+        // A blueprint behind the front view (ortho), its top left marked; and render_view's.
         QImage drawing(400, 300, QImage::Format_ARGB32);
         drawing.fill(Qt::white);
         {

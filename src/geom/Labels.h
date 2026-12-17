@@ -1,15 +1,14 @@
-// Provenance labels of faces and edges [LBL-*], and query anchors over them
-// [ANC-4, QRY-*].
+// Provenance labels of faces and edges, and query anchors over them.
 //
 // Every face of a built body carries the labels of where it came from: the
 // instance path, the feature, the sketch entity and the role (side, start, end;
 // fillet and chamfer faces name the edge they replaced). Labels are attached
 // when a feature creates a face and carried through every later kernel
-// operation from that operation's history (modified, deleted) [LBL-3]. A face
-// split by an operation gives several faces with the same label [LBL-4]; faces
+// operation from that operation's history (modified, deleted). A face
+// split by an operation gives several faces with the same label; faces
 // merged into one keep every label they had.
 //
-// An edge is labelled by the faces that meet there [LBL-2].
+// An edge is labelled by the faces that meet there.
 #pragma once
 
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -52,7 +51,7 @@ using FaceLabelsPtr = std::shared_ptr<const FaceLabels>;
 // Labels for a freshly made shape: `of` gives the labels of each face.
 FaceLabelsPtr labelFaces(const TopoDS_Shape& shape, const std::function<LabelSet(const TopoDS_Face&)>& of);
 
-// Carries labels through a kernel operation [LBL-3]: every face of `result`
+// Carries labels through a kernel operation: every face of `result`
 // that is an input face, or an image of one (modified), gets that face's labels.
 struct LabelledShape {
     TopoDS_Shape shape;
@@ -66,7 +65,7 @@ FaceLabelsPtr restrictLabels(const FaceLabels& all, const TopoDS_Shape& part);
 // Adds an instance level in front of every label (a child seen from its parent).
 FaceLabelsPtr prefixLabels(const FaceLabels& in, const TopoDS_Shape& placedShape, const std::string& instance);
 
-// Edges of a labelled shape with their labels [LBL-2]: the label sets of the two
+// Edges of a labelled shape with their labels: the label sets of the two
 // faces that meet there; `index` (1, 2, ...) tells apart separate edges between
 // the same two faces. Seam and degenerate edges are left out.
 struct EdgeInfo {
@@ -80,7 +79,7 @@ struct EdgeInfo {
 std::vector<EdgeInfo> labelEdges(const TopoDS_Shape& shape, const FaceLabels& labels);
 
 // ---------------------------------------------------------------------------
-// Queries [QRY-*]
+// Queries
 // ---------------------------------------------------------------------------
 
 struct FaceSelector {
@@ -134,7 +133,7 @@ using QueryLookup = std::function<std::optional<QueryDef>(const std::string& nam
 // std::invalid_argument for a reference to a query that does not exist.
 std::vector<QueryMatch> evaluateQuery(const QueryDef& q, const std::vector<QueryBody>& bodies, const QueryLookup& lookup);
 
-// One line per match: "label at (x, y, z)" for count-mismatch messages [QRY-4].
+// One line per match: "label at (x, y, z)" for count-mismatch messages.
 std::string describeMatches(const std::vector<QueryMatch>& m, size_t limit = 12);
 
 // Surface type, area and centroid of a face; type and length of an edge.

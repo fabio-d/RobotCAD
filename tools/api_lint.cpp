@@ -1,4 +1,4 @@
-// [API-3] The build fails if any registered function lacks a description or an example.
+// The build fails if any registered function lacks a description or an example.
 #include "api/Registry.h"
 
 #include <QCoreApplication>

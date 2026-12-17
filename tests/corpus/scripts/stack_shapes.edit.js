@@ -1,4 +1,4 @@
-// DESIGN_DOC 16.1, edit 1 continued: the cylinder's anchors are exposed, and shapes::Cone is a revolved triangle.
+// The cylinder's anchors are exposed, and shapes::Cone is a revolved triangle.
 const C = "shapes::Cylinder";
 for (const a of ["bottom_frame", "top_frame", "axis"]) expose_anchor(C, a);
 declare_anchor(C, "side_surface", "surface", analytic("cylinder(axis, radius)"), "The curved side, for tangent constraints");

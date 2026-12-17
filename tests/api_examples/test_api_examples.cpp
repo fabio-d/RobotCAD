@@ -1,4 +1,4 @@
-// [TEST-4] Every describe_api example runs on every build, from a fresh project.
+// Every describe_api example runs on every build, from a fresh project.
 #include "api/Registry.h"
 #include "script/Session.h"
 

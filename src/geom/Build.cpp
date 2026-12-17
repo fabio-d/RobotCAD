@@ -94,7 +94,7 @@ std::string q(const std::string& s) { return "`" + s + "`"; }
 gp_Pnt P(const Eigen::Vector3d& v) { return gp_Pnt(v.x(), v.y(), v.z()); }
 gp_Dir D(const Eigen::Vector3d& v) { return gp_Dir(v.x(), v.y(), v.z()); }
 
-// [KRN-7, KRN-8] A named, classified kernel failure.
+// A named, classified kernel failure.
 Problem kernelProblem(const std::string& component, const std::string& op, const std::string& detail,
                       bool designError, std::vector<std::string> members) {
     Problem p;
@@ -244,7 +244,7 @@ Mesh tessellate(const TopoDS_Shape& shape, const BuildOptions& opt, const FaceLa
     return m;
 }
 
-// [PERF-19] fn(0..n-1) on up to ROBOTCAD_THREADS (default: all cores) threads; the first exception is
+// fn(0..n-1) on up to ROBOTCAD_THREADS (default: all cores) threads; the first exception is
 // rethrown here after all have finished.
 void forEachInParallel(size_t n, const std::function<void(size_t)>& fn) {
     int threads = int(std::max(1u, std::thread::hardware_concurrency()));
@@ -284,7 +284,7 @@ bool validSolidUncached(const TopoDS_Shape& s, std::string& why, double& volume)
     return true;
 }
 
-// [PERF-19] The check of a shape is a function of the shape alone, and a body is checked again by every
+// The check of a shape is a function of the shape alone, and a body is checked again by every
 // modifier that takes it as a target (its volume before the cut): the answers of recent shapes are kept,
 // by identity (TShape, location, orientation). An entry holds its shape, so its TShape is not reused by
 // another while it is there; a bound keeps it small. ROBOTCAD_VERIFY recomputes and compares.
@@ -355,13 +355,13 @@ Mesh tessellateBody(const Body& b, const BuildOptions& opt) {
     BuildOptions o = opt;
     o.linearDeflection = meshToleranceOf(b, opt);
     Mesh m = tessellate(*b.shape, o, b.labels.get());
-    // [CAB-2] A wire has no outline: its lofted sections would draw as rings all along it.
+    // A wire has no outline: its lofted sections would draw as rings all along it.
     if (!b.route.empty()) m.edges.clear();
     return m;
 }
 
 namespace {
-// [PERF-13] Meshes by shape identity. A part whose shape an edit did not change keeps its TShape (build
+// Meshes by shape identity. A part whose shape an edit did not change keeps its TShape (build
 // cache, step nodes), so its display mesh is reused even when a key above it changed (any edit of the
 // Component that places it). Keyed by the shape (TShape, orientation, location), the tolerances, and
 // whether face labels number the triangles. Entries hold their shape and are dropped once nothing else
@@ -470,7 +470,7 @@ Mesh meshOfBody(const Body& b, const BuildOptions& opt) {
 
 namespace {
 
-constexpr double kFuzzy = 1e-5;   // [KRN-3] kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
+constexpr double kFuzzy = 1e-5;   // kernel fuzzy tolerance: far above the solver's, far below kMinFeatureSize
 
 // OpenCASCADE's parallel mode for booleans (its guarantee: the same result as sequential).
 // ROBOTCAD_PARALLEL_BOOLEANS=0 turns it off, to compare timings.
@@ -481,7 +481,7 @@ bool parallelBooleans() {
     }();
     return on;
 }
-// [PERF-20] Evaluating anchors, expressions and conditions changes caches of the system (graph nodes) and
+// Evaluating anchors, expressions and conditions changes caches of the system (graph nodes) and
 // of an anchor evaluator: steps that run at once take turns for it. Recursive: evaluations nest.
 std::recursive_mutex& evalMutex() {
     static std::recursive_mutex m;
@@ -501,7 +501,7 @@ void setUpBoolean(BRepAlgoAPI_BooleanOperation& op, const TopoDS_Shape& argument
     op.SetTools(tools);
     op.SetFuzzyValue(kFuzzy);
     op.SetRunParallel(parallelBooleans());
-    // [PERF-13] Children are placed by location, so their shapes are shared with the build cache (and
+    // Children are placed by location, so their shapes are shared with the build cache (and
     // between instances of one Component): a boolean must never change its inputs.
     op.SetNonDestructive(true);
 }
@@ -569,7 +569,7 @@ std::vector<TopoDS_Shape> solidsOf(const TopoDS_Shape& s) {
     return out;
 }
 
-// Which sketch entity each edge of a profile face comes from [LBL-1]. Wire
+// Which sketch entity each edge of a profile face comes from. Wire
 // building and face fixing may copy or split edges, so edges are matched to the
 // source curves by their midpoint.
 std::vector<std::pair<TopoDS_Edge, std::string>> nameProfileEdges(const TopoDS_Shape& face,
@@ -643,7 +643,7 @@ double bboxMinExtent(const TopoDS_Shape& s) {
 
 } // namespace
 
-// [MOD-4] A through operand sized to pass through `target` (beyond its far side, so
+// A through operand sized to pass through `target` (beyond its far side, so
 // that no face of the operand lies on a face of the target).
 std::optional<LabelledShape> sizeThrough(const Through& t, const Bnd_Box& target) {
     if (target.IsVoid()) return std::nullopt;
@@ -662,7 +662,7 @@ std::optional<LabelledShape> sizeThrough(const Through& t, const Bnd_Box& target
         dmax = std::max(dmax, s);
     }
     // It ends 1 mm beyond the target's far side: far above the kernel's fuzzy
-    // tolerance, so no face of the operand lies on a face of the target [KRN-3].
+    // tolerance, so no face of the operand lies on a face of the target.
     const double margin = 1.0;
     double from = t.symmetric ? std::min(0.0, dmin) - margin : 0.0;
     double to = dmax + margin;
@@ -707,7 +707,7 @@ std::optional<LabelledShape> fuseAll(const std::vector<LabelledShape>& shapes, s
 
 } // namespace
 
-// [LAY-6, KRN-2, KRN-4, KRN-5] Layers of this Component that collect child layers:
+// Layers of this Component that collect child layers:
 // the listed bodies are taken out of their instances and fused with the layer's own.
 void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult& res) {
     const Component& comp = cs.component();
@@ -744,7 +744,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
                                               (src->kind == "material" ? "material layer of " + src->material : "construction layer") +
                                               ", but this layer is " +
                                               (layer.kind == "material" ? "a material layer of " + layer.material : "a construction layer"),
-                        "a body has exactly one material [LAY-4]; merge only layers of the same material");
+                        "a body has exactly one material; merge only layers of the same material");
                 bad = true;
                 continue;
             }
@@ -762,7 +762,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
             }
             continue;
         }
-        // [KRN-4] Touching or clearly apart: a gap below the minimum feature size is ambiguous.
+        // Touching or clearly apart: a gap below the minimum feature size is ambiguous.
         std::vector<TopoDS_Shape> shapes;
         std::vector<LabelledShape> labelled;
         for (size_t i : members) {
@@ -777,7 +777,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
                     problem("ambiguous_gap", "`" + bodyKey(res.bodies[members[a]]) + "` and `" + bodyKey(res.bodies[members[b]]) +
                                                  "` are " + expr::formatNumber(d) + " mm apart, below the minimum feature size of " +
                                                  expr::formatNumber(kMinFeatureSize) + " mm",
-                            "make them touch with a mate (coincidence), or move them clearly apart [KRN-4]");
+                            "make them touch with a mate (coincidence), or move them clearly apart");
                     bad = true;
                     break;
                 }
@@ -796,7 +796,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
             continue;
         }
         auto solids = solidsOf(fused->shape);
-        // [KRN-5] Bodies that touch only along a line or at a point do not fuse into one solid.
+        // Bodies that touch only along a line or at a point do not fuse into one solid.
         if (touching && solids.size() > 1) {
             size_t separate = 0;
             for (size_t a = 0; a < shapes.size(); ++a) {
@@ -807,7 +807,7 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
             }
             if (solids.size() > separate + 1 || (solids.size() > 1 && separate == 0)) {
                 problem("degenerate_contact", "some of the merged bodies touch only along a line or at a point, so they do not form one solid",
-                        "make them overlap or share a face, or keep them in separate layers [KRN-5]");
+                        "make them overlap or share a face, or keep them in separate layers");
                 continue;
             }
         }
@@ -843,8 +843,8 @@ void applyMerges(const Project& project, eval::ComponentSystem& cs, BuildResult&
     }
 }
 
-// [MOD-*] Modifiers in file order: each cuts (or intersects) its target layers with
-// its operand. Targets in instances change for this instance only [MOD-5].
+// Modifiers in file order: each cuts (or intersects) its target layers with
+// its operand. Targets in instances change for this instance only.
 void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res, const std::string* only) {
     const Component& comp = cs.component();
     const std::string& qn = comp.qualifiedName;
@@ -864,7 +864,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
             p.members = {m.name};
             res.problems.push_back(p);
         };
-        // [BLD-1] A layer empty at this step whose own features come later in the build order: say so.
+        // A layer empty at this step whose own features come later in the build order: say so.
         auto laterFeatures = [&](const std::string& layer) -> std::string {
             std::string list;
             for (auto& f : comp.features)
@@ -1011,7 +1011,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                     for (auto& s2 : solids) {
                         std::string w2;
                         ++index;
-                        // [KRN-4] A sliver thinner than the minimum feature size is not a part. The
+                        // A sliver thinner than the minimum feature size is not a part. The
                         // box is computed once here and kept on the body (tight boxes are slow).
                         Bnd_Box sb;
                         BRepBndLib::AddOptimal(s2, sb, false, false);
@@ -1023,7 +1023,7 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
                         }
                         if (ext < kMinFeatureSize) {
                             problem("sliver", opName + " leaves a sliver thinner than " + expr::formatNumber(kMinFeatureSize) + " mm",
-                                    "make the cut coincide exactly with the face (a constraint), or keep clearly away from it [KRN-4]");
+                                    "make the cut coincide exactly with the face (a constraint), or keep clearly away from it");
                             continue;
                         }
                         if (!validSolid(s2, w2, vol)) {
@@ -1075,13 +1075,13 @@ void applyModifiers(const Project&, eval::ComponentSystem& cs, BuildResult& res,
     }
 }
 
-// [PERF-18] A run of consecutive cut modifiers with the same single target, as one boolean with all their
+// A run of consecutive cut modifiers with the same single target, as one boolean with all their
 // operands as tools: the target is intersected once instead of once per modifier (the dog's body frame takes
 // 21 cuts, a leg 16). Exactly what the modifiers do one by one when they cut disjoint places; whenever the
 // precise per-modifier answer matters (a modifier that misses, nothing left, a sliver, an invalid solid, a
 // kernel failure, an operand or target that does not resolve) it returns false and changes nothing, and the
 // caller applies them one by one, which reports that answer. ROBOTCAD_BATCH_CUTS=0 turns it off.
-// [PERF-20] Independent steps at once (ROBOTCAD_PARALLEL_STEPS=0: one after another; geom::setParallelSteps).
+// Independent steps at once (ROBOTCAD_PARALLEL_STEPS=0: one after another; geom::setParallelSteps).
 std::atomic<int>& parallelStepsSetting() {   // -1: from the environment
     static std::atomic<int> v{-1};
     return v;
@@ -1340,7 +1340,7 @@ std::string identifierFrom(const std::string& s) {
     return out;
 }
 
-// [CD-1] The modifier that makes room for the smaller part in the larger one (the larger is usually the one with
+// The modifier that makes room for the smaller part in the larger one (the larger is usually the one with
 // the pocket), written out: the operand is the smaller part's own (material) layer, which stays as it is.
 std::string roomForHint(const std::string& component, const Body& a, const Body& b) {
     auto vol = [](const Body& x) {
@@ -1461,7 +1461,7 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFram
     BuildResult out;
     out.problems = atHome.problems;
     out.bodies.reserve(atHome.bodies.size());
-    // [CAB-2] Routes are laid again at the pose: a cable runs between links, nothing moves it rigidly. An
+    // Routes are laid again at the pose: a cable runs between links, nothing moves it rigidly. An
     // route's wires are consecutive in the build; the new ones take their place, so the order stays a rebuild's.
     // A route whose path is the same in its owner's frame (all its frames on one link) just moves with the owner.
     std::set<std::string> relaid;   // "instance/route" laid again
@@ -1531,7 +1531,7 @@ std::optional<BuildResult> movedToPose(const BuildResult& atHome, const HomeFram
                 }
                 if (b.shape) {
                     // The home shape, located (not copied): the interference cache then knows pairs of links
-                    // that kept their relative placement [PERF-12]. Shared shapes are only read (the booleans
+                    // that kept their relative placement. Shared shapes are only read (the booleans
                     // run non-destructive).
                     b.shape = std::make_shared<TopoDS_Shape>(hb.shape->Moved(TopLoc_Location(m->tr)));
                     if (hb.checkShape) b.checkShape = std::make_shared<TopoDS_Shape>(hb.checkShape->Moved(TopLoc_Location(m->tr)));
@@ -1585,7 +1585,7 @@ std::string compareMovedBuild(const BuildResult& moved, const BuildResult& rebui
 }
 
 namespace {
-// [PERF-12] The common volume of two material bodies, and a cache of it. A shape the build did not redo
+// The common volume of two material bodies, and a cache of it. A shape the build did not redo
 // keeps its identity (the build cache and step nodes share shapes), so a pair whose two shapes and
 // placements are unchanged since the last check is not computed again: a second check_design, or one after
 // an edit that changed a single part, redoes only the pairs that changed. Entries hold their shapes and are
@@ -1602,7 +1602,7 @@ struct PairOverlap {
 // The common volume (world frame), and the common shape itself when it has volume (for the cache).
 std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& sb, TopoDS_Shape* commonOut = nullptr) {
     try {
-        // [PERF-10] Only the common volume is needed: no history, oriented boxes inside the
+        // Only the common volume is needed: no history, oriented boxes inside the
         // boolean, no inverted-solid check (bodies are valid solids). About 2x faster.
         BRepAlgoAPI_Common common;
         TopTools_ListOfShape args, tools;
@@ -1639,7 +1639,7 @@ std::optional<PairOverlap> commonOf(const TopoDS_Shape& sa, const TopoDS_Shape& 
     return std::nullopt;
 }
 
-// [PERF-12] A pair's identity: both shapes (TShape and orientation) and B's placement relative to A's. Moving
+// A pair's identity: both shapes (TShape and orientation) and B's placement relative to A's. Moving
 // both rigidly together (two links that keep their relative placement in a motion sample) keeps the key.
 // The relative transform is rounded (rotation to 1e-10, translation to 1e-7 mm): solver noise in a placement
 // that did not really change must not miss; a value at a rounding boundary only misses.
@@ -1747,7 +1747,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                                       bool routes) {
     solver::profile::Scope ps(solver::profile::InterferenceChecks);
     sweepOverlapCache();
-    // [CD-1] Two different material bodies must not share volume. Touching is
+    // Two different material bodies must not share volume. Touching is
     // fine (the common part has no volume); construction layers and reference
     // instances never count.
     std::vector<Problem> out;
@@ -1758,7 +1758,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
     std::vector<Item> items;
     for (auto& b : built.bodies) {
         if (b.construction || b.reference || !b.shape || b.through) continue;
-        if (!b.route.empty() && (!routes || !b.checkShape)) continue;   // [CAB-6] wires: in check_design only
+        if (!b.route.empty() && (!routes || !b.checkShape)) continue;   // wires: in check_design only
         Item it{&b, {}};
         BRepBndLib::Add(*b.shape, it.box, false);
         items.push_back(it);
@@ -1775,7 +1775,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
         for (size_t j = i + 1; j < items.size(); ++j) {
             if (items[i].box.IsOut(items[j].box)) continue;
             if (includePair && !includePair(*items[i].body, *items[j].body)) continue;
-            // [CAB-6] The wires of one route lie side by side: not tested against each other.
+            // The wires of one route lie side by side: not tested against each other.
             if (!items[i].body->route.empty() && items[i].body->route == items[j].body->route &&
                 items[i].body->instance == items[j].body->instance)
                 continue;
@@ -1796,7 +1796,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                     if (s >= 0.2) std::fprintf(stderr, "[profile] interference pair %.2f s: %s / %s\n", s, bodyKey(a).c_str(), bodyKey(b).c_str());
                 }
             } slow{a, b};
-            // [CAB-6] A wire is tested thinner (touching tolerance).
+            // A wire is tested thinner (touching tolerance).
             const TopoDS_Shape& sa = a.checkShape ? *a.checkShape : *a.shape;
             const TopoDS_Shape& sb = b.checkShape ? *b.checkShape : *b.shape;
             std::optional<PairOverlap> o = useCache ? cachedOverlap(sa, sb) : std::nullopt;
@@ -1833,7 +1833,7 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
                      "sitting in a pocket of another), cut it out with its own layer as the operand: " +
                      roomForHint(component, a, b);
             p.guide = "layers";
-            if (!a.route.empty() || !b.route.empty()) {   // [CAB-6]
+            if (!a.route.empty() || !b.route.empty()) {
                 p.code = "cable_interference";
                 p.message = std::string(!a.route.empty() && !b.route.empty() ? "cables" : "a cable and a part") + ": " +
                             p.message.substr(std::string("parts ").size());
@@ -1876,14 +1876,14 @@ std::vector<Problem> checkInterference(const std::string& component, const Build
 }
 
 namespace {
-// [BLD-C1] Identity of a Component's build: a 128-bit hash of everything the build reads.
+// Identity of a Component's build: a 128-bit hash of everything the build reads.
 struct BuildKey {
     uint64_t a = 0, b = 0;
     auto operator<=>(const BuildKey&) const = default;
 };
 using KeyMemo = std::map<const eval::ComponentSystem*, BuildKey>;
 BuildResult buildCached(const Project& project, eval::ComponentSystem& cs, const BuildOptions& opt, KeyMemo& memo);
-// [BLD-C8] Step nodes: the state after each feature or modifier, keyed by what the steps read.
+// Step nodes: the state after each feature or modifier, keyed by what the steps read.
 struct StepRef {
     int step;
     const Feature* feature;
@@ -1923,7 +1923,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     auto geometry = cs.sketchGeometry();
     auto fail = [&](Problem p) { res.problems.push_back(std::move(p)); };
 
-    // [CMP-5] Each instance's bodies, placed by its solved placement. Bodies of
+    // Each instance's bodies, placed by its solved placement. Bodies of
     // different instances never fuse unless a layer of this Component merges them.
     // Children are built without meshes: every part is meshed once, where it finally sits, at the top
     // of the build. Meshing a child in its own frame and moving the mesh gave other triangles than
@@ -1945,7 +1945,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         Eigen::Matrix3d R;
         Eigen::Vector3d t;
         cs.childTransform(name, R, t);
-        // [MIR-1] A mirrored instance: its bodies are reflected in its own frame, then placed.
+        // A mirrored instance: its bodies are reflected in its own frame, then placed.
         const Eigen::Matrix3d M = cs.mirrorMatrix(name);
         const bool mirrored = M.determinant() < 0;
         Eigen::Quaterniond qr(R * M);   // the rotation alone (M * M = I)
@@ -1984,13 +1984,13 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     b.through = t2;
                 }
                 if (b.shape) {
-                    // [PERF-13] Placed by location: the child's shape (from the build cache) keeps its
+                    // Placed by location: the child's shape (from the build cache) keeps its
                     // identity, so meshes and interference results of unchanged parts are reused after
                     // any edit above them, and instances of one Component share their geometry. A mirrored
                     // instance is copied (a location cannot reflect).
                     b.shape = std::make_shared<TopoDS_Shape>(mirrored ? BRepBuilderAPI_Transform(*b.shape, tr, true).Shape()
                                                                       : b.shape->Moved(TopLoc_Location(tr)));
-                    if (b.checkShape)   // [CAB-6]
+                    if (b.checkShape)
                         b.checkShape = std::make_shared<TopoDS_Shape>(mirrored ? BRepBuilderAPI_Transform(*b.checkShape, tr, true).Shape()
                                                                                 : b.checkShape->Moved(TopLoc_Location(tr)));
                     if (b.labels) b.labels = prefixLabels(*b.labels, *b.shape, name);
@@ -2028,19 +2028,19 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     }
     buildTimer.placing = std::chrono::duration<double>(std::chrono::steady_clock::now() - loopStart).count() - buildTimer.children;
 
-    // [LAY-6] Layers that collect child layers, before this Component's own steps:
+    // Layers that collect child layers, before this Component's own steps:
     // own features then fuse with the merged bodies, and modifiers cut them.
     const auto mergeStart = std::chrono::steady_clock::now();
     applyMerges(project, cs, res);
-    for (size_t i = 0; i < res.bodies.size(); ++i) res.bodies[i].seq = i;   // [PERF-20] before the steps
+    for (size_t i = 0; i < res.bodies.size(); ++i) res.bodies[i].seq = i;   // before the steps
     buildTimer.merges = std::chrono::duration<double>(std::chrono::steady_clock::now() - mergeStart).count();
 
-    // [BLD-1] Features and modifiers, in their declared order (step).
+    // Features and modifiers, in their declared order (step).
     std::vector<StepRef> steps;
     for (auto& f : comp.features) steps.push_back({f.step, &f, nullptr});
     for (auto& m : comp.modifiers) steps.push_back({m.step, nullptr, &m});
     std::stable_sort(steps.begin(), steps.end(), [](const StepRef& a, const StepRef& b) { return a.step < b.step; });
-    // [BLD-C8] Restore the latest cached step node and run only the steps after it. Only builds
+    // Restore the latest cached step node and run only the steps after it. Only builds
     // without meshes (an edit's validation); a node is stored only while the state has no errors.
     auto hasError = [&] {
         return std::any_of(res.problems.begin(), res.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; });
@@ -2069,7 +2069,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     auto storeNode = [&](size_t i) {
         if (useNodes && nodeKeys[i] && !hasError()) nodeStore(*nodeKeys[i], res, storedShapes, cs);
     };
-    // [PERF-20] The steps run on a state given to them: this build's, or (independent steps at once) a part
+    // The steps run on a state given to them: this build's, or (independent steps at once) a part
     // of it holding the layers a step reads and writes. Evaluating anchors and expressions changes caches
     // of the system and the evaluator: one thread at a time.
     auto& anchorsOuter = anchors;
@@ -2115,7 +2115,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
         return idx;
     };
-    // Replaces a layer's bodies by the solids of `shape` [LAY-2]: one body per solid.
+    // Replaces a layer's bodies by the solids of `shape`: one body per solid.
     auto replaceLayer = [&](const std::string& layerName, const std::vector<size_t>& old, const LabelledShape& shape,
                             const std::vector<std::string>& features) {
         const Layer* layer = comp.layer(layerName);
@@ -2167,7 +2167,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         });
         return LabelledShape{shape, labels};
     };
-    // [LAY-2] A feature's solid fuses with what its layer holds at this step.
+    // A feature's solid fuses with what its layer holds at this step.
     auto fuseIntoLayer = [&](const std::string& layerName, const std::string& featureName, const LabelledShape& part) {
         auto idx = layerBodies(layerName);
         std::vector<std::string> features;
@@ -2210,7 +2210,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         return vecText(v);
     };
 
-    // [FT-4, LBL-5] Fillet or chamfer: the layer's body so far, its edges found by query anchors.
+    // Fillet or chamfer: the layer's body so far, its edges found by query anchors.
     auto applyRounding = [&](const Feature& f, const std::string& fname) {
         auto layerIdx = layerBodies(f.layer);
         if (layerIdx.empty()) {
@@ -2222,7 +2222,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         LabelledShape current = layerShape(layerIdx, layerFeatureNames);
         TopoDS_Shape body = current.shape;
         FaceLabelsPtr labels = current.labels;
-        // The edges, with each query's expected count [QRY-3].
+        // The edges, with each query's expected count.
         std::vector<QueryBody> qb{{f.layer, body, labels}};
         std::vector<TopoDS_Edge> edges;
         std::vector<std::string> edgeLabels;
@@ -2246,7 +2246,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 p.component = qn;
                 p.message = fname + ": " + queryMismatch(name, d, found) + " (on layer " + q(f.layer) +
                             " as built by the features before " + q(f.name) + ")";
-                p.hint = "fix the selector or its count; list_labels shows the edges [REF-1]";
+                p.hint = "fix the selector or its count; list_labels shows the edges";
                 p.guide = "labels";
                 p.members = {f.name, name};
                 fail(p);
@@ -2355,7 +2355,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         replaceLayer(f.layer, layerIdx, LabelledShape{result, resultLabels}, layerFeatureNames);
     };
 
-    // A closed loop of a sketch as a wire; each edge recorded with the sketch entity it comes from [LBL-1].
+    // A closed loop of a sketch as a wire; each edge recorded with the sketch entity it comes from.
     auto loopWire = [&](const Feature& f, const std::string& fname, const std::string& sketchName, const eval::Placement& plane,
             const eval::Loop* l, TopoDS_Wire& w, std::vector<std::pair<TopoDS_Edge, std::string>>& sourceEdges) {
         BRepBuilderAPI_MakeWire mw;
@@ -2420,7 +2420,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         return true;
     };
 
-    // [FT-7] Loft: outlines of several sketches (or a tip point at either end) skinned into one solid.
+    // Loft: outlines of several sketches (or a tip point at either end) skinned into one solid.
     auto applyLoft = [&](const Feature& f, const std::string& fname) {
         BRepOffsetAPI_ThruSections mk(true, f.ruled);
         std::vector<std::pair<TopoDS_Edge, FaceLabel>> sides;   // from the first outline section
@@ -2505,7 +2505,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         fuseIntoLayer(f.layer, f.name, LabelledShape{solid, labels});
     };
 
-    // [FT-8] Bevel: whole faces sloped about the line where each meets a hinge plane.
+    // Bevel: whole faces sloped about the line where each meets a hinge plane.
     auto applyBevel = [&](const Feature& f, const std::string& fname) {
         auto layerIdx = layerBodies(f.layer);
         if (layerIdx.empty()) {
@@ -2537,7 +2537,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 p.component = qn;
                 p.message = fname + ": " + queryMismatch(name, d, found) + " (on layer " + q(f.layer) +
                             " as built by the features before " + q(f.name) + ")";
-                p.hint = "fix the selector or its count; list_labels shows the faces [REF-1]";
+                p.hint = "fix the selector or its count; list_labels shows the faces";
                 p.guide = "labels";
                 p.members = {f.name, name};
                 fail(p);
@@ -2640,7 +2640,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     for (size_t si = from; si < to; ++si) {
         if (si > from) storeNode(si - 1);   // the state after the previous step
         const StepRef& st = steps[si];
-        res.nextSeq = uint64_t(si + 1) << 32;   // [PERF-20] bodies made by this step
+        res.nextSeq = uint64_t(si + 1) << 32;   // bodies made by this step
         // ROBOTCAD_PROFILE: steps that take long are named.
         struct StepTimer {
             const StepRef& st;
@@ -2655,7 +2655,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             }
         } stepTimer{st, qn};
         if (st.modifier) {
-            // [PERF-18] Consecutive cuts of the same single target: one boolean (nodes only after the run).
+            // Consecutive cuts of the same single target: one boolean (nodes only after the run).
             std::vector<const Modifier*> run;
             if (batchCutsOn())
                 for (size_t sj = si; sj < to && steps[sj].modifier; ++sj) {
@@ -2725,7 +2725,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 continue;
             }
             auto loops = eval::findLoops(sketchGeom(f.sketch));
-            // Profile selection [SK-5].
+            // Profile selection.
             std::vector<const eval::Loop*> selected;
             if (f.profile.empty()) {
                 if (loops.loops.size() != 1) {
@@ -2778,7 +2778,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                         a0 = plane.toWorld(g->v[0], g->v[1]);
                         a1 = plane.toWorld(g->v[2], g->v[3]);
                     } else {
-                        // [FT-2] Any axis anchor.
+                        // Any axis anchor.
                         eval::Placement ax;
                         try {
                             ax = anchors.evaluate(f.axis, fname + " axis");
@@ -2906,7 +2906,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     }
                 if (overlap) continue;
             }
-            // [FT-2] A revolve profile must stay on one side of its axis.
+            // A revolve profile must stay on one side of its axis.
             std::string axisText;
             if (revolve) {
                 Eigen::Vector3d a0(revolveAxis.Location().X(), revolveAxis.Location().Y(), revolveAxis.Location().Z());
@@ -2941,7 +2941,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                     continue;
                 }
             }
-            // [FT-3] Sweep: the path as one wire, starting where the profile is.
+            // Sweep: the path as one wire, starting where the profile is.
             TopoDS_Wire pathWire;
             if (sweepFeature) {
                 const Sketch* ps = comp.sketch(f.pathSketch);
@@ -3029,7 +3029,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             TopoDS_Shape result;
             FaceLabelsPtr resultLabels;
             bool first = true, broken = false;
-            std::vector<std::pair<TopoDS_Edge, std::string>> sourceEdges;   // profile curves by sketch entity [LBL-1]
+            std::vector<std::pair<TopoDS_Edge, std::string>> sourceEdges;   // profile curves by sketch entity
             std::vector<std::pair<TopoDS_Edge, FaceLabel>> throughSides;
             const FaceLabel startLabel{"", f.name, "", "start"}, endLabel{"", f.name, "", "end"};
             for (auto* outer : selected) {
@@ -3063,7 +3063,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 TopoDS_Face face = fix.Face();
                 std::vector<std::pair<TopoDS_Edge, FaceLabel>> sides;
                 for (auto& [e, name] : nameProfileEdges(face, sourceEdges)) sides.push_back({e, FaceLabel{"", f.name, name, "side"}});
-                if (through) {   // sized later, from the modifier's target [MOD-4]
+                if (through) {   // sized later, from the modifier's target
                     throughFaces.push_back(face);
                     throughSides.insert(throughSides.end(), sides.begin(), sides.end());
                     first = false;
@@ -3097,7 +3097,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
                 gp_Vec dir(D(plane.z));
                 dir *= f.reverse ? -distance : distance;
                 if (taper != 0) {
-                    // [FT-1] Tapered: prisms from the sketch plane, their sides drafted about it.
+                    // Tapered: prisms from the sketch plane, their sides drafted about it.
                     auto drafted = [&](const gp_Vec& v, const FaceLabel* farLabel, TopoDS_Shape& out, FaceLabelsPtr& outLabels) {
                         BRepPrimAPI_MakePrism pr(face, v);
                         if (!pr.IsDone()) return false;
@@ -3245,8 +3245,8 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
     }
     };
-    // [PERF-20] Independent steps at once. A task is one step, or consecutive cuts of one target (the run of
-    // PERF-18 forms inside it as it would in order). It runs on its own state: the bodies of the layers it reads
+    // Independent steps at once. A task is one step, or consecutive cuts of one target (a batched cut
+    // run forms inside it as it would in order). It runs on its own state: the bodies of the layers it reads
     // and writes, as the steps before it in the build order left them. It waits for the last earlier writer
     // of each; a task with a feature (a fillet may touch up its input's edges) also for the earlier readers
     // of what it replaces, so no shape is read while another step builds from it. Bodies keep the number of the step that made them, so the merged list is in
@@ -3454,7 +3454,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     }
     if (steps.size() > firstStep) storeNode(steps.size() - 1);
 
-    // [CAB-2] The routes' wires, in this Component's frame, after every step: nothing cuts or merges them.
+    // The routes' wires, in this Component's frame, after every step: nothing cuts or merges them.
     if (!comp.routes.empty()) {
         std::lock_guard<std::recursive_mutex> lock(evalMutex());
         for (auto& b : routeBodies(project, cs, Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), res.problems)) {
@@ -3480,7 +3480,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
             }
         std::erase_if(res.bodies, [](const Body& b) { return b.through && !b.shape; });
     }
-    // [MESH-1] Each own body's tolerance: its layer's, else the Component's (children's bodies got
+    // Each own body's tolerance: its layer's, else the Component's (children's bodies got
     // theirs in their own build).
     for (auto& b : res.bodies)
         if (b.instance.empty()) {
@@ -3489,7 +3489,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
         }
     const auto meshStart = std::chrono::steady_clock::now();
     if (opt.tessellate) {
-        // [PERF-19] The bodies' meshes at once, largest first (a mesh is a function of its body alone).
+        // The bodies' meshes at once, largest first (a mesh is a function of its body alone).
         std::vector<Body*> todo;
         for (auto& b : res.bodies)
             if (b.shape && b.mesh.empty()) todo.push_back(&b);
@@ -3503,7 +3503,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
     }
     buildTimer.meshing = std::chrono::duration<double>(std::chrono::steady_clock::now() - meshStart).count();
     if (restored && verifyMode()) {
-        // [BLD-C4, BLD-C8] A restored node must give exactly what building every step gives.
+        // A restored node must give exactly what building every step gives.
         noStepNodes() = true;
         BuildResult fresh = buildUncached(project, cs, opt, memo);
         noStepNodes() = false;
@@ -3522,7 +3522,7 @@ static BuildResult buildUncached(const Project& project, eval::ComponentSystem& 
 }
 
 // ---------------------------------------------------------------------------
-// [BLD-C1..C5] Build cache. A Component's build result is kept, keyed by a hash
+// Build cache. A Component's build result is kept, keyed by a hash
 // of its definition, the solved values and parameters it uses, the materials,
 // the build options, and recursively the same for every instance below it plus
 // each instance's placement. A child is built in its own frame, so a cached
@@ -3579,7 +3579,7 @@ BuildKey keyOf(const Project& project, const eval::ComponentSystem& cs, const Bu
         h.num(u.value);
     }
     for (auto& [qn, m] : project.materials) { h.str(qn); h.str(m ? m->colour : std::string()); }
-    for (auto& r : comp.routes) {   // [CAB-1] the cables the routes lay: their sections
+    for (auto& r : comp.routes) {   // the cables the routes lay: their sections
         h.str(r.cable);
         if (const Component* cc = project.component(r.cable)) {
             h.str(io::componentGeometryText(*cc));
@@ -3617,7 +3617,7 @@ CacheMode cacheMode() {
     return mode;
 }
 
-constexpr size_t kMaxEntries = 2048;   // Component results and step nodes [BLD-C8]
+constexpr size_t kMaxEntries = 2048;   // Component results and step nodes
 constexpr size_t kMaxBytes = size_t(512) << 20;
 
 struct CacheEntry {
@@ -3634,8 +3634,8 @@ constexpr size_t kVersionsPerLineage = 4;
 struct Cache {
     std::mutex mutex;
     std::map<BuildKey, CacheEntry> entries;
-    // [PERF-15] Keys being built now: a second caller waits for the first (the window's scene and its
-    // validation ask for the same first build at once) and then takes the hit. Keys form a DAG [BLD-C7],
+    // Keys being built now: a second caller waits for the first (the window's scene and its
+    // validation ask for the same first build at once) and then takes the hit. Keys form a DAG,
     // so a builder never waits on a key it holds.
     std::set<BuildKey> building;
     std::condition_variable built;
@@ -3730,7 +3730,7 @@ std::string fingerprint(const BuildResult& r) {
 }
 
 // ---------------------------------------------------------------------------
-// [BLD-C8] Step nodes.
+// Step nodes.
 // ---------------------------------------------------------------------------
 bool& noStepNodes() {
     thread_local bool v = false;
@@ -4201,7 +4201,7 @@ std::vector<Problem> checkQueries(const Component& comp, const BuildResult& buil
             p.component = comp.qualifiedName;
             p.message = queryMismatch(a.name, d, found);
             p.hint = "change the selector or its count (count: N or \"any\") if this is intended; otherwise the edit "
-                     "changed the geometry the query names [REF-1]";
+                     "changed the geometry the query names";
             p.guide = "labels";
             p.members = {a.name};
             out.push_back(p);

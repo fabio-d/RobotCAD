@@ -1,4 +1,4 @@
-// A round rod carried along a path of two lines and an arc [FT-3].
+// A round rod carried along a path of two lines and an arc.
 const C = "Main";
 create_material("materials::PLA", "#E0C060", "PLA");
 declare_layer(C, "solid", "material", "materials::PLA", "The handle");

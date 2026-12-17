@@ -90,7 +90,7 @@ std::optional<JointRef> resolveJoint(const Project& project, const Component& co
         JointRef r = *inner;
         r.scale = inner->scale * s;
         r.offset = inner->offset - inner->scale * s * o;
-        // range in exposed units: the inner range mapped, narrowed by the exposure [JX-3]
+        // range in exposed units: the inner range mapped, narrowed by the exposure
         if (inner->bounded) {
             double a = s * inner->lo + o, b = s * inner->hi + o;
             r.lo = std::min(a, b);
@@ -241,7 +241,7 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
              std::map<std::string, double>& out, std::vector<Problem>& problems) {
     const Pose* p = comp.pose(poseName);
     if (!p) {
-        // [POSE-9] "instance.pose": a child's pose, the rest at home.
+        // "instance.pose": a child's pose, the rest at home.
         if (auto dot = poseName.find('.'); dot != std::string::npos && depth < 16) {
             const std::string inst = poseName.substr(0, dot), rest = poseName.substr(dot + 1);
             const Instance* in = comp.instance(inst);
@@ -284,7 +284,7 @@ void setFrom(const Project& project, const Component& comp, const std::string& p
             problems.push_back(poseProblem(comp, poseName,
                                            q(e.joint) + " = " + formatJointValue(*r, e.value) + " is outside its range [" +
                                                formatJointValue(*r, r->lo) + ", " + formatJointValue(*r, r->hi) + "]",
-                                           "change the value or the range [POSE-6]"));
+                                           "change the value or the range"));
             problems.back().code = "out_of_range";
         }
         out[r->path()] = r->scale * e.value + r->offset;

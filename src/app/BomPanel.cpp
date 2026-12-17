@@ -23,7 +23,7 @@ namespace rc::app {
 namespace {
 QString q(const std::string& s) { return QString::fromStdString(s); }
 
-// [BOM-9] "Purchased", "Manufactured (FDM)", "None"; "Not declared" in red.
+// "Purchased", "Manufactured (FDM)", "None"; "Not declared" in red.
 QString supplyText(const bom::Part& p) {
     if (p.purchased) return "Purchased";
     if (p.supply.empty()) return "Not declared";
@@ -65,7 +65,7 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
     top->addWidget(laser_);
     l->addLayout(top);
 
-    // [BOM-9] The banner: no snapshot yet, or one that no longer matches the design.
+    // The banner: no snapshot yet, or one that no longer matches the design.
     auto* frame = new QFrame;
     frame->setStyleSheet("QFrame { background: #FFE6A8; border-radius: 4px; }");
     auto* bl = new QHBoxLayout(frame);
@@ -157,7 +157,7 @@ BomPanel::BomPanel(script::Session* session, QWidget* parent) : QWidget(parent),
         });
         w->setFuture(session_->submitInternal("update_bom", QJsonObject{{"root", q(r)}}));
     });
-    // [LASER-1] The laser parts as DXF and SVG: a folder, then the window's own job.
+    // The laser parts as DXF and SVG: a folder, then the window's own job.
     connect(laser_, &QPushButton::clicked, this, [this] {
         const std::string r = root();
         if (r.empty()) return;
@@ -364,7 +364,7 @@ QStringList BomPanel::cutsOf(const bom::Part& p) const {
     return cuts;
 }
 
-// [BOM-9] A Component with several parts: each variant (and body) with what makes it differ.
+// A Component with several parts: each variant (and body) with what makes it differ.
 void BomPanel::showGroup(const std::string& component) {
     clearDetail();
     if (!data_ || !data_->snapshot) return;

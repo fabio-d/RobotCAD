@@ -1,4 +1,4 @@
-// [BLD-1] Steps in order: a block, the cavity cut, a boss added after the cut (it
+// Steps in order: a block, the cavity cut, a boss added after the cut (it
 // fuses with the wall and floor), a pilot hole cut through the boss, and a
 // fillet on the rim of that hole (an edge made by a cut).
 const C = "Main";

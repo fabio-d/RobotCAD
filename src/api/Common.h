@@ -14,7 +14,7 @@ namespace rc::api {
 
 inline std::string q(const std::string& s) { return "`" + s + "`"; }
 
-// [NAME-2] A doc is required for most members.
+// A doc is required for most members.
 inline void requireDoc(script::CallContext& ctx, const std::string& doc, const std::string& what) {
     if (doc.empty() || std::all_of(doc.begin(), doc.end(), ::isspace))
         throw reject("doc_required",
@@ -24,7 +24,7 @@ inline void requireDoc(script::CallContext& ctx, const std::string& doc, const s
                      "pass the doc as the last argument", "glossary");
 }
 
-// [SBX-8] The time limit interrupts JavaScript only; long native work (motion sampling, pose
+// The time limit interrupts JavaScript only; long native work (motion sampling, pose
 // solving) calls this between steps so that it stops too, within one step of the limit.
 inline void checkStopped(script::CallContext& ctx) {
     if (ctx.engine && ctx.engine->isInterrupted())
@@ -32,14 +32,14 @@ inline void checkStopped(script::CallContext& ctx) {
                      "split the work into several smaller calls", "scripts");
 }
 
-// [PLAN-8] The top-level folder `print_plan` holds the print plans: no element or folder in it.
+// The top-level folder `print_plan` holds the print plans: no element or folder in it.
 inline void requireNotReserved(script::CallContext& ctx, const std::string& qn) {
     if (qn.rfind("print_plan::", 0) == 0)
         throw reject("invalid_name", ctx.currentFunction + ": " + "`" + qn + "`: the top-level folder `print_plan` is reserved "
                      "for the print plans (print_plan/<Product>/); choose another folder", {}, "glossary");
 }
 
-// [NAME-1] Names are identifiers, unique per kind of member.
+// Names are identifiers, unique per kind of member.
 inline void requireIdentifier(script::CallContext& ctx, const std::string& name, const std::string& what) {
     if (!isValidIdentifier(name))
         throw reject("invalid_name",
@@ -75,7 +75,7 @@ void applyCommonOptions(const QJSValue& opts, M& m) {
     if (auto n = field(opts, "note")) m.notes.push_back(*n);
 }
 
-// [BLD-1] Position of a new feature or modifier in the build order: the end, or
+// Position of a new feature or modifier in the build order: the end, or
 // {before: "name"} / {after: "name"} another feature or modifier. Renumbers the
 // steps so they stay 1..n. Rejects an unknown name.
 inline int placeStep(script::CallContext& ctx, Component& c, const QJSValue& opts, const std::string& self = {}) {

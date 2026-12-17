@@ -1,4 +1,4 @@
-// Tapered extrudes, lofts and bevels [FT-1, FT-7, FT-8].
+// Tapered extrudes, lofts and bevels.
 create_material("materials::PLA", "#E0C060", "PLA");
 
 // A square frustum: a 20 mm square tapered 10deg over 10 mm.

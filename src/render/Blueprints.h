@@ -1,4 +1,4 @@
-// [BP-*] Blueprints: where a Component's reference images lie, and their pixels.
+// Blueprints: where a Component's reference images lie, and their pixels.
 // Shared by the window, render_view and list_blueprints.
 #pragma once
 

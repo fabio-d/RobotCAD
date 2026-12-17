@@ -1,5 +1,5 @@
 // References between members of a Component: who refers to a member, and
-// rewriting all references on rename [NAME-5, REF-1].
+// rewriting all references on rename.
 #pragma once
 
 #include "core/Model.h"

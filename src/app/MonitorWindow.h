@@ -1,4 +1,4 @@
-// The MCP monitor: every MCP call, in memory only [UI-MON*].
+// The MCP monitor: every MCP call, in memory only.
 #pragma once
 
 #include "script/Session.h"

@@ -137,7 +137,7 @@ std::string PrusaSlicer::probeVersion(const Command& command, std::string& why) 
     return {};
 }
 
-// [SLC-10] ASCII G-code, so that it can be read back (toolpaths, figures); the 3MF's own settings otherwise.
+// ASCII G-code, so that it can be read back (toolpaths, figures); the 3MF's own settings otherwise.
 std::vector<std::string> PrusaSlicer::sliceArguments(const std::string& project, const std::string& output) const {
     return {"--export-gcode", "--no-binary-gcode", "--output", output, project};
 }

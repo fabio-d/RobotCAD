@@ -133,7 +133,7 @@ QIcon component(bool isTemplate, const std::string& supply, const std::string& p
                 p.drawEllipse(QPointF(4, 12.3), 1.6, 1.6);
             }
         }
-        if (product) {   // [BOM-1] a factory, top right: saw-tooth roof, a chimney, lit windows
+        if (product) {   // a factory, top right: saw-tooth roof, a chimney, lit windows
             p.setPen(Qt::NoPen);
             p.setBrush(QColor(255, 255, 255, 240));
             p.drawRoundedRect(QRectF(6, 0, 10, 9.5), 1.5, 1.5);
@@ -167,7 +167,7 @@ QIcon material(const QColor& colour) {
     });
 }
 
-// [UI-V9] Tool bar pictures, on a 24 x 24 canvas.
+// Tool bar pictures, on a 24 x 24 canvas.
 namespace {
 QIcon draw24(const std::function<void(QPainter&)>& paint) {
     QIcon icon;
@@ -190,8 +190,8 @@ QIcon draw24(const std::function<void(QPainter&)>& paint) {
 QIcon tool(const std::string& name) {
     static std::map<std::string, QIcon> cache;
     if (auto it = cache.find(name); it != cache.end()) return it->second;
-    // [UI-V9] The View tool bar's projection, fit and standard views are SVG files (src/icons), shared with the HTML
-    // export's page [EXM-7].
+    // The View tool bar's projection, fit and standard views are SVG files (src/icons), shared with the HTML
+    // export's page.
     const std::string file = name == "ortho" || name == "fit" ? name : name.rfind("view:", 0) == 0 ? "view-" + name.substr(5) : "";
     if (!file.empty()) {
         initIconResources();

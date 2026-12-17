@@ -128,7 +128,7 @@ void store(Project& p, const std::string& qn, const ComponentSystem& cs) {
     p.editResolved(qn).values = cs.resolvedValues().values;
 }
 
-// Compares loop orientations before and after a solve [START-3].
+// Compares loop orientations before and after a solve.
 std::vector<std::string> orientationFlips(const std::map<std::string, int>& before,
                                           const std::map<std::string, int>& after) {
     std::vector<std::string> flips;
@@ -148,13 +148,13 @@ std::vector<std::string> orientationFlips(const std::map<std::string, int>& befo
     return flips;
 }
 
-// Free dimensions that moved without being targeted [AMB-6].
+// Free dimensions that moved without being targeted.
 std::vector<std::string> movedFreeDimensions(const ComponentSystem& before, const ComponentSystem& after,
                                              const std::set<std::string>& targets) {
     std::vector<std::string> moved;
     const auto& sys = after.system();
     auto x = sys.values();
-    std::optional<Eigen::MatrixXd> nullspace;   // [PERF-3] only when some dimension moved
+    std::optional<Eigen::MatrixXd> nullspace;   // only when some dimension moved
     for (size_t i = 0; i < sys.unknowns.size(); ++i) {
         const auto& u = sys.unknowns[i];
         if (u.role != solver::UnknownRole::Dimension) continue;
@@ -240,7 +240,7 @@ std::vector<Problem> evaluateChecks(ComponentSystem& cs) {
             continue;
         }
         if (!v.b) {
-            // Report measured values of both sides of the top comparison [CHK-2].
+            // Report measured values of both sides of the top comparison.
             std::string measured;
             if (st.ok() && st.statement->lhs->kind == expr::NodeKind::Binary && st.statement->lhs->args.size() == 2) {
                 std::ostringstream o;
@@ -308,10 +308,10 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
     others.erase(std::remove(others.begin(), others.end(), bc->block), others.end());
     const int nominal = sys.blocks[size_t(bc->block)].nominal;
 
-    // [RED-4] Rank before and after, at the current point and at nearby points.
+    // Rank before and after, at the current point and at nearby points.
     int removedHere = sys.removedBy(x0, others, bc->block);
     int removedGeneric = removedHere;
-    // [PERF-3] Nearby points can only show more removed DOF, and no more than the nominal count.
+    // Nearby points can only show more removed DOF, and no more than the nominal count.
     for (int s = 0; s < 2 && removedGeneric < nominal; ++s)
         removedGeneric = std::max(removedGeneric, sys.removedBy(solver::perturbed(x0, s, 1e-3), others, bc->block));
     if (removedGeneric < nominal) {
@@ -341,7 +341,7 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
     }
     if (removedHere < removedGeneric)
         out.flags.push_back("count unreliable here: at the current geometry the new constraint looks partly "
-                            "redundant; it is independent nearby [RED-7, DIAG-6]");
+                            "redundant; it is independent nearby");
     out.removed = removedGeneric;
 
     auto orientBefore = base.loopOrientations();
@@ -398,14 +398,14 @@ ChangeOutcome addConstraint(Project& project, const std::string& qn, const std::
         if (!sketch.empty()) c.geometry = trial.sketchGeometry();
         else c.view3d = true;
         c.keyPoints = keyPointText(trial, sketch);
-        // A result that flipped or moved something needs confirmation [AMB-6].
+        // A result that flipped or moved something needs confirmation.
         if (!flips.empty() || !moved.empty()) reconciled = true;
         cands.push_back(c);
     }
     if (cands.empty()) {
         std::string m = "no solution found after adding " + q(con.name);
         if (bc->branchCount > 1) m += " on either branch";
-        throw componentRejection(qn, "no_solution", m + ". This does not prove that no solution exists [START-5]",
+        throw componentRejection(qn, "no_solution", m + ". This does not prove that no solution exists",
                                  "move free elements closer to the intended shape with set_start_value and retry, or "
                                  "check the values of the constraints involved",
                                  "constraints", {con.name});
@@ -455,7 +455,7 @@ ChangeOutcome moveUnknown(Project& project, const std::string& qn, const std::st
     auto& sys = cs.system();
     auto x0 = sys.values();
     int pin = cs.addPin(idx, value);
-    // [START-4] Only free elements can be moved: the pin must remove one DOF.
+    // Only free elements can be moved: the pin must remove one DOF.
     std::vector<int> others = designBlocks(sys);
     if (sys.removedBy(x0, others, pin) < 1)
         throw componentRejection(qn, "not_free",
@@ -467,7 +467,7 @@ ChangeOutcome moveUnknown(Project& project, const std::string& qn, const std::st
     if (!r.converged)
         throw componentRejection(qn, "no_solution",
                                  "no solution found with " + q(path) + " moved to " + expr::formatNumber(value) +
-                                     ". This does not prove that no solution exists [START-5]",
+                                     ". This does not prove that no solution exists",
                                  "try a smaller move", "constraints", {path});
     // Re-solve without the pin from the moved values: the result must be a solution on its own.
     Project moved = project;
@@ -531,7 +531,7 @@ ChangeOutcome moveInstance(Project& project, const std::string& qn, const std::s
     if (!r.converged)
         throw componentRejection(qn, "no_solution",
                                  "no solution found with " + q(instance) + " moved. This does not prove that no solution "
-                                 "exists [START-5]",
+                                 "exists",
                                  "try a smaller move", "constraints", {instance});
     Eigen::Matrix3d R1;
     Eigen::Vector3d t1;
@@ -649,7 +649,7 @@ ChangeOutcome resolveComponent(Project& project, const std::string& qn, const Ch
 }
 
 namespace {
-// [RED-5, PERF-14] The generic rank of the design blocks, cached by the system's content key (its unknowns
+// The generic rank of the design blocks, cached by the system's content key (its unknowns
 // with exact values, blocks and expression graph: everything the rank depends on). An edit that leaves the
 // constraint system as it was (a doc, a feature, a layer) does not compute it again: on the dog it is three
 // sparse ranks of the whole assembly, about 0.5 s. ROBOTCAD_ANALYSIS_CACHE=off|verify, like the DOF report.
@@ -719,7 +719,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
                                   {}, "move free elements with set_start_value and retry", "constraints"});
             return out;
         }
-        // [RED-5] A constraint that has become redundant (e.g. after a parameter change).
+        // A constraint that has become redundant (e.g. after a parameter change).
         auto blocks = designBlocks(sys);
         auto x = sys.values();
         int nominal = 0;
@@ -745,11 +745,11 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             }
         }
         for (auto& p : evaluateChecks(cs)) out.push_back(p);
-        // [JNT-6, LNK-5] Joints relate two different links, in open chains.
+        // Joints relate two different links, in open chains.
         {
             auto mech = analyzeMechanism(cs);
             for (auto& p : mech.problems) withComponent(p);
-            // [POSE-2, POSE-6] Every pose resolves and stays in range; an articulated Component has `home`.
+            // Every pose resolves and stays in range; an articulated Component has `home`.
             for (auto& ps : comp->poses) {
                 std::vector<Problem> pp;
                 poseValues(project, *comp, ps.name, pp);
@@ -758,10 +758,10 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             if (!comp->joints.empty() && !comp->pose("home"))
                 withComponent(Problem{Severity::Warning, "missing_home",
                                       q(qn) + " has joints but no pose `home`; geometry is evaluated with its joints at 0 "
-                                              "(or the nearest range end) [POSE-2]",
+                                              "(or the nearest range end)",
                                       {}, "define_pose(\"" + qn + "\", \"home\", {...}, \"...\")", "joints"});
         }
-        // Anchors and sketch planes evaluate [ANC-*, SK-1].
+        // Anchors and sketch planes evaluate.
         {
             AnchorEvaluator ae(cs);
             for (auto& a : comp->anchors) {
@@ -774,12 +774,12 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
                 try { ae.sketchPlane(s.name); } catch (const Rejection& r) { withComponent(r.problem); }
             }
         }
-        // Geometry: every feature builds and every body is valid [KRN-6].
+        // Geometry: every feature builds and every body is valid.
         geom::BuildOptions bo;
         bo.tessellate = false;
         auto built = geom::build(project, cs, bo);
         for (auto& p : built.problems) withComponent(p);
-        // [MESH-2] A curved face far larger than the body's mesh tolerance: its mesh would be enormous
+        // A curved face far larger than the body's mesh tolerance: its mesh would be enormous
         // (flat faces never are). Refused, with the tolerance to set (the default suits small parts only).
         for (auto& b : built.bodies) {
             if (!b.instance.empty() || !b.shape) continue;   // an instance's bodies: its own Component's check
@@ -805,7 +805,7 @@ std::vector<Problem> validateComponent(const Project& project, const std::string
             p.members = {b.layer};
             withComponent(p);
         }
-        // [REF-1] Query anchors still find what they expect.
+        // Query anchors still find what they expect.
         if (std::none_of(built.problems.begin(), built.problems.end(), [](const Problem& p) { return p.severity == Severity::Error; }))
             for (auto& p : geom::checkQueries(*comp, built)) withComponent(p);
         auto dof = cs.dofReport();

@@ -1,6 +1,6 @@
-// [SDF-*] Export as a Gazebo model (SDF 1.9, for Gazebo Harmonic): a folder with model.config, model.sdf, the meshes
+// Export as a Gazebo model (SDF 1.9, for Gazebo Harmonic): a folder with model.config, model.sdf, the meshes
 // (meshes/*.stl, metres) and _example/demo.world, a world that includes the model. A direct tool and a UI action, as the
-// mesh export [EXM-1]: nothing here changes the project.
+// mesh export: nothing here changes the project.
 #pragma once
 
 #include "api/Export.h"
@@ -21,10 +21,10 @@ struct SdfExportRequest {
     const bom::Store* bom = nullptr;         // the products' print plans: the masses of printed parts (sliced G-code)
 };
 
-// [SDF-1] Links are the mechanism's links (rigidly mated instances), joints its joints, parent towards the fixed link;
-// every link floats (no joint to the world). [SDF-3] Joints with several variables become a chain of one-variable joints
-// through small helper links; a free joint is no joint. [SDF-4] Every body's mass must be known (mass_properties):
-// otherwise nothing is written. [SDF-5] Visuals and collisions are the full meshes.
+// Links are the mechanism's links (rigidly mated instances), joints its joints, parent towards the fixed link;
+// every link floats (no joint to the world). Joints with several variables become a chain of one-variable joints
+// through small helper links; a free joint is no joint. Every body's mass must be known (mass_properties):
+// otherwise nothing is written. Visuals and collisions are the full meshes.
 MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req);
 
 } // namespace rc::api

@@ -107,7 +107,7 @@ QJsonObject McpServer::toolsList() const {
         QJsonObject o{{"name", QString::fromStdString(t.name)},
                       {"description", QString::fromStdString(t.description)},
                       {"inputSchema", t.inputSchema}};
-        // Read-only tools can be auto-approved by clients [TOOL-1, TOOL-3].
+        // Read-only tools can be auto-approved by clients.
         o["annotations"] = QJsonObject{{"readOnlyHint", t.readOnly}, {"destructiveHint", false},
                                        {"idempotentHint", t.readOnly}, {"openWorldHint", false}};
         tools.append(o);

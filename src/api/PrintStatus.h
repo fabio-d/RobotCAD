@@ -1,4 +1,4 @@
-// [PLAN-11] The state of a print plan's files, never saved: per group, its slicer project (3MF) and its output
+// The state of a print plan's files, never saved: per group, its slicer project (3MF) and its output
 // (G-code). A file that is not there is "not exported". The project file is "out of date" when an export would
 // change it (a dry run of the update: meshes to 1 micron, parts added or removed, copies, renamed parts); that
 // needs the product built, so it runs in the background ("checking..." meanwhile). The output goes by file times,
@@ -35,7 +35,7 @@ std::vector<GroupStatus> quickStatus(const Project& project, const RootData& dat
 std::vector<GroupStatus> checkStatus(const Project& project, const RootData& data, const std::string& root,
                                      std::vector<GroupStatus> quick);
 // The output's state by file times.
-// [SLC-14] `beds`: how many the project has (-1: not known, then only the beds' G-codes that are there count).
+// `beds`: how many the project has (-1: not known, then only the beds' G-codes that are there count).
 FileState outputState(const std::string& projectFile, FileState project, const std::string& outputFile, int beds = -1);
 
 } // namespace rc::bom

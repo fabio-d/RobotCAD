@@ -91,7 +91,7 @@ Fingerprint fingerprintOf(const TopoDS_Shape& s) {
     return f;
 }
 
-// [BOM-10] Volume, area and principal moments do not change under reflection: a part and its mirror image (from a
+// Volume, area and principal moments do not change under reflection: a part and its mirror image (from a
 // mirrored instance, or from a parameter that moves a feature to the other side) have the same fingerprint. Copies
 // whose fingerprints match are compared as shapes (geom::congruent). When that cannot tell (axes not defined: a
 // round part, or two equal moments), the mirrored flag decides, as before.
@@ -272,13 +272,13 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
         const geom::Body* body;
         Fingerprint fp;
         std::vector<std::string> extra;   // modifiers from outside the Component
-        mutable std::optional<std::pair<geom::SolidMesh, geom::ShapeFrame>> shape;   // [BOM-10] made when first compared
+        mutable std::optional<std::pair<geom::SolidMesh, geom::ShapeFrame>> shape;   // made when first compared
     };
     std::map<std::tuple<std::string, std::string, std::string>, std::vector<Copy>> groups;
     std::map<std::tuple<std::string, std::string, std::string>, const Component*> owners;
     if (root->supplyMethod != "purchased")
         for (auto& b : built.bodies) {
-            if (b.construction || b.reference || !b.shape || b.through || !b.route.empty()) continue;   // [CAB-2] no cables
+            if (b.construction || b.reference || !b.shape || b.through || !b.route.empty()) continue;   // no cables
             if (!b.instance.empty() && inSkipped(b.instance)) continue;
             const eval::ComponentSystem* os = b.instance.empty() ? &cs : cs.systemAt(b.instance);
             const Component& oc = os ? os->component() : *root;
@@ -310,13 +310,13 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
             const auto& [my, fy] = shapeOf(y);
             auto r = geom::congruent(mx, fx, my, fy);
             if (r) return *r;
-            return x.body->mirrored == y.body->mirrored;   // [MIR-1] axes not defined: the instance's mirror decides
+            return x.body->mirrored == y.body->mirrored;   // axes not defined: the instance's mirror decides
         };
         std::vector<std::vector<const Copy*>> clusters;
         for (auto& c : copies) {
             bool placed = false;
             for (auto& cl : clusters)
-                // [MIR-1] A mirror image has the same volume, area and moments but is another part to make.
+                // A mirror image has the same volume, area and moments but is another part to make.
                 if (cl.front()->fp.same(c.fp) && sameShape(*cl.front(), c)) {
                     cl.push_back(&c);
                     placed = true;
@@ -404,7 +404,7 @@ Snapshot compute(const Project& project, const std::string& rootName, bool thumb
     std::sort(s.parts.begin(), s.parts.end(), [](const Part& a, const Part& b) {
         return std::tie(a.purchased, a.component, a.body, a.id) < std::tie(b.purchased, b.component, b.body, b.id);
     });
-    // [BOM-6] The fingerprint cross-check: different parts that look the same (a duplicated Component?).
+    // The fingerprint cross-check: different parts that look the same (a duplicated Component?).
     for (size_t i = 0; i < s.parts.size(); ++i)
         for (size_t j = i + 1; j < s.parts.size(); ++j) {
             const Part &a = s.parts[i], &b = s.parts[j];
@@ -522,7 +522,7 @@ QVariantMap toVariant(const Snapshot* s, const std::string& root, bool stale, co
 
 
 // ---------------------------------------------------------------------------------------------------
-// [PLAN-*] Print plans and the plan file.
+// Print plans and the plan file.
 
 std::string planFilePath(const std::string& root) {
     std::string p = root;
@@ -580,7 +580,7 @@ std::string toJson(const RootData& d, const std::string& root) {
                            {"colour", qs(p.colour)},  {"quantity", p.quantity},       {"copies", strings(p.copies)},
                            {"cut_by", strings(p.cutBy)}, {"volume", p.volume},        {"area", p.area},
                            {"moments", numbers3(p.moments)}, {"size", numbers3(p.size)}, {"doc", qs(p.doc)}};
-            if (!p.thumbnail.empty()) cacheThumbnail(thumbnailKey(p, sn.componentKeys), p.thumbnail);   // [PLAN-10]
+            if (!p.thumbnail.empty()) cacheThumbnail(thumbnailKey(p, sn.componentKeys), p.thumbnail);
             parts.push_back(po);
         }
         so["parts"] = parts;
@@ -653,7 +653,7 @@ std::optional<RootData> fromJson(const std::string& text, std::string* error) {
             p.moments = numbers3(po.value("moments"));
             p.size = numbers3(po.value("size"));
             p.doc = ss(po.value("doc"));
-            p.thumbnail = cachedThumbnail(thumbnailKey(p, sn.componentKeys));   // [PLAN-10] not in the file
+            p.thumbnail = cachedThumbnail(thumbnailKey(p, sn.componentKeys));   // not in the file
             sn.parts.push_back(std::move(p));
         }
         for (auto v : so.value("problems").toArray()) {
@@ -726,7 +726,7 @@ std::map<std::string, std::string> renamedParts(const Snapshot& before, const Sn
         for (const Part* o2 : gone) back += pairs(*o2, *match);
         if (back == 1) out[o->id] = match->id;
     }
-    // [BOM-10] A part split into several (copies found to differ, e.g. mirror images): it follows the new part that
+    // A part split into several (copies found to differ, e.g. mirror images): it follows the new part that
     // has its first copy, whose shape it was (the one exported for printing); the others are new parts.
     for (const Part* o : gone) {
         if (out.count(o->id) || o->purchased || o->copies.empty()) continue;
@@ -872,7 +872,7 @@ std::string applyPlanOperations(RootData& d, const QVariantList& operations,
     auto sameIgnoringCase = [](const std::string& a, const std::string& b) {
         return QString::fromStdString(a).compare(QString::fromStdString(b), Qt::CaseInsensitive) == 0;
     };
-    // [PLAN-8] A group's name is its files' name.
+    // A group's name is its files' name.
     auto validGroupName = [&](const std::string& n, const PlanGroup* self) {
         if (n.empty()) throw reject("invalid_argument", at + "needs `name`", {}, "bom");
         std::string why;

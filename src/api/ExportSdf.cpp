@@ -1,4 +1,4 @@
-// [SDF-*] The Gazebo export: model.config, model.sdf, meshes/*.stl and _example/demo.world (see ExportSdf.h).
+// The Gazebo export: model.config, model.sdf, meshes/*.stl and _example/demo.world (see ExportSdf.h).
 #include "api/ExportSdf.h"
 
 #include "api/Bom.h"
@@ -263,7 +263,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
             return res;
         }
 
-    // [SDF-1] The mechanism: a tree of links (open chains).
+    // The mechanism: a tree of links (open chains).
     eval::Mechanism mech = eval::analyzeMechanism(*cs);
     for (auto& p : mech.problems)
         if (p.code == "closed_loop" || p.code == "joint_within_link") {
@@ -272,7 +272,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
             return res;
         }
 
-    // [SDF-4] Masses: every body's must be known.
+    // Masses: every body's must be known.
     std::vector<bom::MassBody> massBodies;
     for (auto& b : built.bodies) {
         const eval::ComponentSystem* owner = b.instance.empty() ? cs.get() : cs->systemAt(b.instance);
@@ -343,12 +343,12 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
     std::map<std::string, eval::JointRef> refs;
     for (auto& j : eval::allJoints(project, *comp)) refs[j.path()] = j;
 
-    // [SDF-1] The tree outward from the fixed link (else the first); links no joint reaches float on their own.
+    // The tree outward from the fixed link (else the first); links no joint reaches float on their own.
     struct SdfJoint {
         std::string text;
         std::string name;
         bool motor = false;
-        double torque = 0;      // [JNT-11] N m or N; 0 = not known
+        double torque = 0;      // N m or N; 0 = not known
         bool rotation = true;
     };
     std::vector<SdfJoint> joints;
@@ -367,7 +367,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
                 const int other = mj.link[0] == cur ? mj.link[1] : mj.link[0];
                 if (reached[size_t(other)]) continue;
                 const std::string& type = mj.joint->decl.type;
-                if (type == "free") continue;   // [SDF-3] the other link floats
+                if (type == "free") continue;   // the other link floats
                 reached[size_t(other)] = true;
                 queue.push_back(other);
                 const bool forward = mj.link[0] == cur;   // parent is anchor a's link
@@ -375,9 +375,9 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
                 F.col(0) = mj.frameX;
                 F.col(1) = mj.frameY;
                 F.col(2) = mj.axis;
-                const double hand = F.determinant() < 0 ? -1 : 1;   // [MIR-3] a left-handed frame turns the other way
+                const double hand = F.determinant() < 0 ? -1 : 1;   // a left-handed frame turns the other way
                 const std::string base = sdfName(mj.exposedAs.empty() ? mj.path : mj.exposedAs);
-                if (mj.joint->pinnedByParent) {   // [JX-4] held by its parent: rigid
+                if (mj.joint->pinnedByParent) {   // held by its parent: rigid
                     std::string name = unique(used, base);
                     links[size_t(other)].frame = links[size_t(cur)].frame;
                     std::ostringstream o;
@@ -453,7 +453,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
                     if (const std::string& doc = mj.joint->decl.doc; !doc.empty()) o << "      <!-- " << xmlEscape(doc) << " -->\n";
                     o << "      <parent>" << links[size_t(parent)].name << "</parent>\n      <child>" << links[size_t(child)].name << "</child>\n";
                     o << "      <axis>\n        <xyz expressed_in=\"__model__\">" << vec3(axis.normalized()) << "</xyz>\n";
-                    const double torque = mj.joint->decl.motor ? mj.joint->decl.torque : 0;   // [JNT-11]
+                    const double torque = mj.joint->decl.motor ? mj.joint->decl.torque : 0;
                     if (bounded || !p.s.rotation || torque > 0) {
                         o << "        <limit>\n";
                         if (bounded) o << "          <lower>" << fmt(lo) << "</lower>\n          <upper>" << fmt(hi) << "</upper>\n";
@@ -505,7 +505,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
         linkOfBody[bi] = li;
         SdfLink& L = links[size_t(li)];
         Frame inst{massBodies[bi].R, massBodies[bi].t};
-        if (inst.R.determinant() < 0) inst.R.col(2) = -inst.R.col(2);   // [MIR-1] mirrored: the mesh holds the mirror image
+        if (inst.R.determinant() < 0) inst.R.col(2) = -inst.R.col(2);   // mirrored: the mesh holds the mirror image
         inst.R = rightHanded(inst.R);
         const geom::Mesh& m = b.mesh;
         const size_t nv = m.positions.size() / 3;
@@ -547,7 +547,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
         return res;
     }
 
-    // [SDF-4] Inertia: each known mass spread over its bodies' volume, moved rigidly onto its known centre.
+    // Inertia: each known mass spread over its bodies' volume, moved rigidly onto its known centre.
     std::vector<Moments> bodyMoments(built.bodies.size());
     std::vector<bool> haveMoments(built.bodies.size(), false);
     for (auto& item : mass.known) {
@@ -613,7 +613,7 @@ MeshExportResult exportSdf(const Project& project, const SdfExportRequest& req) 
     }
     for (auto& j : joints) sdf << j.text;
     // Motor joints: a position controller each (target 0 = the exported pose), and the joint states published.
-    // [JNT-11] With the motor's torque: full torque at 0.05 rad (or 2 mm) off target, limited to it. Without: a guess
+    // With the motor's torque: full torque at 0.05 rad (or 2 mm) off target, limited to it. Without: a guess
     // for small servos (gain 2, at most 1 N m), and a warning.
     int motors = 0;
     std::vector<std::string> noTorque;

@@ -15,7 +15,7 @@ struct BuilderSpec {
     const char* name;
     std::vector<const char*> refs;   // reference argument names
     const char* valueUnit;           // nullptr: no value; "mm" or "deg"
-    const char* dof;                 // DOF removed, as documented [MATE-2]
+    const char* dof;                 // DOF removed, as documented
     const char* summary;
     const char* description;
     const char* example;
@@ -105,7 +105,7 @@ const char* kBuilderReply = "a description to pass to add_constraint (wrap sketc
 void registerConstraintFunctions(Registry& r) {
     std::vector<BuilderSpec> specs = {
         {"coincident", {"a", "b"}, nullptr, "2", "Two points at the same place",
-         "Joins two points. Formulated as two coordinate equations, never as distance = 0 [DIAG-6]. Refs are points "
+         "Joins two points. Formulated as two coordinate equations, never as distance = 0. Refs are points "
          "such as \"line1.end\", \"circle1.centre\", \"bez.p2\" or \"origin\". To put a point on a curve use point_on_curve.",
          "return sketch(\"profile\", coincident(\"base_edge.end\", \"side_edge.start\"));", nullptr},
         {"point_on_curve", {"point", "curve"}, nullptr, "1", "A point lies on a line, circle, arc or curve",
@@ -129,7 +129,7 @@ void registerConstraintFunctions(Registry& r) {
          "circles only) or {affinity} to add_constraint.",
          "return sketch(\"profile\", tangent(\"top_edge\", \"hub\"));", nullptr},
         {"equal", {"a", "b"}, nullptr, "1", "Two lines of equal length, or two circles/arcs of equal radius",
-         "Equal lengths (lines) or equal radii (circles, arcs; then one shared unknown, bit-identical [DIM-4]).",
+         "Equal lengths (lines) or equal radii (circles, arcs; then one shared unknown, bit-identical).",
          "return sketch(\"profile\", equal(\"left_edge\", \"right_edge\"));", nullptr},
         {"symmetric", {"point_a", "point_b", "about"}, nullptr, "2", "Two points symmetric about a line or a point",
          "Point b is the mirror image of point a about a line (the line is the perpendicular bisector) or a point "
@@ -154,8 +154,8 @@ void registerConstraintFunctions(Registry& r) {
          "Two lines: parallel at a signed distance (positive: b on the left of a). Two circles/arcs: concentric, "
          "b's radius = a's radius + value.", "return sketch(\"profile\", offset(\"outer_edge\", \"inner_edge\", \"-wall\"));", nullptr},
     };
-    // [MATE-*] Mates: Component-level constraints between anchors of instances
-    // (or an instance and this Component). Each documents the DOF it removes [MATE-2].
+    // Mates: Component-level constraints between anchors of instances
+    // (or an instance and this Component). Each documents the DOF it removes.
     const char* mateSetup =
         "create_component(\"parts::Peg\", \"A peg. Origin at the bottom centre, Z up.\", {supply_method: \"manufactured\", manufacturing_process: \"fdm\"});\n"
         "declare_anchor(\"parts::Peg\", \"base_frame\", \"frame\", \"origin\", \"Bottom centre, Z up, X the spin reference\");\n"
@@ -164,8 +164,8 @@ void registerConstraintFunctions(Registry& r) {
     std::vector<BuilderSpec> mates = {
         {"mate_fixed", {"a_frame", "b_frame"}, nullptr, "6", "Two frames coincide (the simplest rigid attachment)",
          "Frame a coincides with frame b: same origin and same axes. The simplest rigid attachment: expose frames "
-         "and use one fixed mate [MATE-1]. The first frame's instance is the one that moves. A mirrored "
-         "(left-handed) frame cannot be fixed to an ordinary one [MIR-2a]: mate it to mirror(frame, plane) "
+         "and use one fixed mate. The first frame's instance is the one that moves. A mirrored "
+         "(left-handed) frame cannot be fixed to an ordinary one: mate it to mirror(frame, plane) "
          "(guide \"mirroring\").",
          "return mate_fixed(\"peg.base_frame\", \"origin\");", mateSetup},
         {"mate_offset_frame", {"a_frame", "b_frame"}, "vec3", "6", "Frame a = frame b moved by (dx, dy, dz) along b's axes",
@@ -184,7 +184,7 @@ void registerConstraintFunctions(Registry& r) {
         {"mate_coaxial", {"a_axis", "b_axis"}, nullptr, "4", "Two axes on one line (has two branches)",
          "The axes lie on one line, pointing the same way (branch \"same_direction\") or opposite ways "
          "(\"opposite_direction\"); choose up front with add_constraint(..., {branch: \"same_direction\"}). Leaves the slide "
-         "along and the spin about the axis: both are design DOF until constrained [NOAUTO-2].",
+         "along and the spin about the axis: both are design DOF until constrained.",
          "return mate_coaxial(\"peg.base_frame.z\", \"origin.z\");", mateSetup},
         {"mate_point_on_line", {"point", "axis"}, nullptr, "2", "A point lies on an axis line",
          "The point lies on the (infinite) line of the axis.",
@@ -204,7 +204,7 @@ void registerConstraintFunctions(Registry& r) {
         {"mate_angle_about_axis", {"a_direction", "b_direction", "axis"}, "deg", "1", "Angle from direction b to direction a about an axis",
          "The angle, measured about the axis (right hand), from b's direction to a's, both projected onto the plane "
          "normal to the axis. Directions are axes such as \"frame.x\". This is how a spin left free by a coaxial "
-         "mate is removed [NOAUTO-2].",
+         "mate is removed.",
          "return mate_angle_about_axis(\"peg.base_frame.x\", \"origin.x\", \"origin.z\", 0);", mateSetup},
         {"mate_tangent", {"a", "b"}, nullptr, "1", "A surface tangent to a plane or another surface (has two branches)",
          "Surfaces are anchors of type surface: cylinder(axis, r) or sphere(point, r). Cylinder or sphere to plane: "
@@ -213,7 +213,7 @@ void registerConstraintFunctions(Registry& r) {
          "return mate_tangent(\"peg.side\", \"origin.xz\");", mateSetup},
         {"mate_symmetric", {"a", "b", "plane"}, nullptr, "3 (points, planes) or 4 (axes)", "b is the mirror image of a about a plane",
          "Places b at the mirror image of a: two points (3 DOF), two planes (3) or two axes (4; as lines, the "
-         "direction sign is not used). No geometry is mirrored [MIR-5]; frames are not accepted because a mirrored "
+         "direction sign is not used). No geometry is mirrored; frames are not accepted because a mirrored "
          "frame is left-handed.",
          "return mate_symmetric(\"peg.base_frame.origin\", \"origin.origin\", \"origin.yz\");", mateSetup},
     };
@@ -242,7 +242,7 @@ void registerConstraintFunctions(Registry& r) {
         f.returns = "ConstraintDescription";
         f.summary = std::string(s.summary) + " (removes " + s.dof + " DOF)";
         f.description = std::string(s.description) + " Removes " + s.dof +
-                        " design DOF; a mate that removes fewer is rejected as redundant [RED-2]. Add it with "
+                        " design DOF; a mate that removes fewer is rejected as redundant. Add it with "
                         "add_constraint (not inside sketch()).";
         f.reply = "a description to pass to add_constraint.";
         f.guides = {"mates", "redundancy"};
@@ -267,7 +267,7 @@ void registerConstraintFunctions(Registry& r) {
         f.returns = "ConstraintDescription";
         f.summary = std::string(s.summary) + " (removes " + s.dof + " DOF)";
         f.description = std::string(s.description) + " Removes " + s.dof + " design DOF; a constraint that removes "
-                                                                             "fewer is rejected as redundant [RED-1].";
+                                                                             "fewer is rejected as redundant.";
         f.reply = kBuilderReply;
         f.guides = {"constraints", "redundancy"};
         f.example = s.example;
@@ -284,7 +284,7 @@ void registerConstraintFunctions(Registry& r) {
            .returns = "ConstraintDescription",
            .summary = "An equation over dimensions and sketch quantities",
            .description = "Equations use the expression language (guide \"expressions\"); every literal has a unit. "
-                          "`a = b` between two plain values makes them one shared unknown, bit-identical [DIM-4]. "
+                          "`a = b` between two plain values makes them one shared unknown, bit-identical. "
                           "Inside a sketch, names are the sketch's entities (\"outline.radius\") and the Component's "
                           "dimensions and parameters.",
            .reply = kBuilderReply,
@@ -341,10 +341,10 @@ void registerConstraintFunctions(Registry& r) {
            .description =
                "Adds a constraint and solves. Every accepted constraint must remove exactly its nominal DOF; a "
                "fully or partly redundant one is rejected, saying how much was redundant and with which "
-               "constraint [RED-*]. A constraint with several solutions (tangent side, signed distance side) "
+               "constraint. A constraint with several solutions (tangent side, signed distance side) "
                "stops the script with candidates and preview images; rerun with {candidate: \"A\"} or an "
-               "affinity [AMB-*]. If the solve moves a free dimension that this constraint does not mention, or "
-               "mirrors a loop, that also needs confirmation [AMB-6]. The chosen branch is kept by the stored "
+               "affinity. If the solve moves a free dimension that this constraint does not mention, or "
+               "mirrors a loop, that also needs confirmation. The chosen branch is kept by the stored "
                "values, not by a hidden constraint.",
            .reply = "{ name: the constraint's name (generated from its type and references unless given), removed: DOF "
                     "removed, design_dof: design DOF of the Component afterwards, free: up to 3 "
@@ -422,8 +422,8 @@ void registerConstraintFunctions(Registry& r) {
            .returns = "{ ok: true, holds: boolean }",
            .summary = "Declare a check (an inequality or test; removes no DOF)",
            .description = "A declared check is evaluated on every edit; an edit that would violate it is rejected "
-                          "with the check's name and the measured values [CHK-2]. It removes no DOF. Use it to "
-                          "catch a wrongly assembled branch: \"these two points are on the same side\" [CHK-4]. "
+                          "with the check's name and the measured values. It removes no DOF. Use it to "
+                          "catch a wrongly assembled branch: \"these two points are on the same side\". "
                           "The check must hold when the script ends.",
            .reply = "{ ok: true, holds: whether it holds at the current values }.",
            .errors = {"duplicate name", "not a true/false test", "unit mismatch"},
@@ -457,12 +457,11 @@ void registerConstraintFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false}},
            .returns = "{ design_dof: number, joint_dof: number, free?: string[], unreliable?: string, text: string }",
            .summary = "Design DOF and joint DOF, by primitive path",
-           .description = "Reports the remaining freedom [DIAG-1..4]: design DOF (must reach zero for a finished "
+           .description = "Reports the remaining freedom: design DOF (must reach zero for a finished "
                           "design) and joint DOF (deliberate motion left by joints) separately. Free "
                           "design DOF are named by primitive path, coupled freedom as a group (\"1 free DOF among "
                           "`a`, `b`\"). Counts come from a numeric rank and are estimates: near special "
-                          "configurations (tangent, collinear, zero-size) the reply says \"count unreliable here\" "
-                          "[DIAG-6].",
+                          "configurations (tangent, collinear, zero-size) the reply says \"count unreliable here\".",
            .reply = "{ design_dof, joint_dof, free: one text per independent group of free unknowns, unreliable: "
                     "the reason when the count may be wrong, text: the whole report as text }.",
            .errors = {"unknown Component", "the Component cannot be solved (named)"},
@@ -483,8 +482,8 @@ void registerConstraintFunctions(Registry& r) {
            .summary = "Accept a branch retry proposed at the end of a script",
            .description = "When the nearest solution of a Component is rejected after building (a query anchor that "
                           "vanished or split, a failed check, a kernel failure), the engine tries other branches of the "
-                          "constraints that can affect the failure [START-6..10] and proposes what it finds; nothing is "
-                          "applied until you confirm [START-11, AMB-6]. Add this call to the same script and run it "
+                          "constraints that can affect the failure and proposes what it finds; nothing is "
+                          "applied until you confirm. Add this call to the same script and run it "
                           "again: the search is deterministic, so the candidate comes back with the same id and is "
                           "applied. The reply's flags say which branches were flipped.",
            .reply = "{ ok: true } (the choice is used when the script ends).",
@@ -503,11 +502,11 @@ void registerConstraintFunctions(Registry& r) {
            .category = "checks",
            .readOnly = true,
            .args = {{"component", "string", "qualified name", false},
-                    {"options", "{ pose?: string | object }", "check at a pose (default home) [CD-1]", true}},
+                    {"options", "{ pose?: string | object }", "check at a pose (default home)", true}},
            .returns = "{ design_dof, joint_dof, bodies, parts, problems: Problem[], not_checked: string }",
            .summary = "Aggregate soundness report (compile plus lint)",
            .description = "Solves, builds and checks a Component and lists every problem with severity, members, "
-                          "measured values and a hint [CD-*]. It covers: solving, redundancy, references, body validity "
+                          "measured values and a hint. It covers: solving, redundancy, references, body validity "
                           "(valid, positive volume), layer merges and modifiers (misses, slivers, gaps, line contact), "
                           "keep-out volumes (no part from outside the declaring instance may enter one), interference "
                           "(two different parts sharing volume; touching is fine), declared checks, joints, poses and DOF, at "
@@ -528,7 +527,7 @@ void registerConstraintFunctions(Registry& r) {
                    if (!o.isUndefined()) targetPose(ctx, comp, o.property("pose"));   // rejects an unknown pose or joint
                }
                for (auto& p : eval::validateComponent(ctx.project, comp)) problems.push_back(toVariant(p));
-               for (auto& p : eval::supplyProblems(ctx.project, comp)) problems.push_back(toVariant(p));   // [BOM-1]
+               for (auto& p : eval::supplyProblems(ctx.project, comp)) problems.push_back(toVariant(p));
                QVariantMap m;
                try {
                    QJSValue opts = argObject(ctx, a, 1, "options");

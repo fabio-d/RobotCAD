@@ -1,4 +1,4 @@
-// Grammar of the RobotCAD expression language [EXPR-*].
+// Grammar of the RobotCAD expression language.
 // Bison 3.8, C++ skeleton (lalr1.cc), typed values, locations.
 %require "3.8"
 %language "c++"

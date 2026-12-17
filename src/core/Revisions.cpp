@@ -54,7 +54,7 @@ std::optional<Revision> RevisionStack::undo(int callId) {
     r.id = int(revisions_.size()) + 1;
     r.label = "undo to #" + std::to_string(target.id);
     r.callId = callId;
-    r.project = target.project;   // the exact snapshot, resolved values included [US-48]
+    r.project = target.project;   // the exact snapshot, resolved values included
     revisions_.push_back(r);
     currentId_ = r.id;
     return r;

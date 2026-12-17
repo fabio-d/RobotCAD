@@ -85,7 +85,7 @@ private slots:
         QCOMPARE(out.dof.designDof, 1);
         QCOMPARE(int(out.dof.groups.size()), 1);
         QVERIFY2(QString::fromStdString(out.dof.groups[0].text).contains("radius"), out.dof.groups[0].text.c_str());
-        // Shared unknown: bit-identical [DIM-4]; the dimension's value wins as representative.
+        // Shared unknown: bit-identical; the dimension's value wins as representative.
         QCOMPARE(val(p, "section.outline.radius"), val(p, "radius"));
         QCOMPARE(val(p, "radius"), 10.0);
     }
@@ -99,7 +99,7 @@ private slots:
     }
 
     void partlyRedundantNamesTheOther() {
-        // [RED-2, RED-3] "removes 1 of 2; 1 already fixed by ..."
+        // "removes 1 of 2; 1 already fixed by ..."
         Project p = baseProject();
         addEntity(p, "a", EntityKind::Point, {0, 0});
         addEntity(p, "b", EntityKind::Point, {5, 1});
@@ -155,7 +155,7 @@ private slots:
         QCOMPARE(QString::fromStdString(first.candidates[0].id), QString("A"));
         // Nothing applied.
         QVERIFY(p.resolvedFor("Main") == before.resolvedFor("Main"));
-        // Ids are stable across runs [SCR-6].
+        // Ids are stable across runs.
         try { add(p, con("touch", "tangent", {"edge", "hub"})); } catch (const ProposalAbort& a) {
             QCOMPARE(a.proposal.candidates[1].description, first.candidates[1].description);
         }
@@ -164,7 +164,7 @@ private slots:
         add(p, con("touch", "tangent", {"edge", "hub"}), ch);
         double y = val(p, "section.edge.start.y");
         QVERIFY(std::abs(std::abs(y) - 10) < 1e-9);
-        // The chosen branch persists through later solves [AMB-8]: re-solve keeps it.
+        // The chosen branch persists through later solves: re-solve keeps it.
         resolveComponent(p, "Main");
         QCOMPARE(val(p, "section.edge.start.y"), y);
     }
@@ -201,7 +201,7 @@ private slots:
     }
 
     void unreliableCountAtTangentCircles() {
-        // [DIAG-6] A point on two circles that happen to be tangent.
+        // A point on two circles that happen to be tangent.
         Project p = baseProject();
         addEntity(p, "c1", EntityKind::Circle, {-5, 0, 5});
         addEntity(p, "c2", EntityKind::Circle, {5, 0, 5});
@@ -271,7 +271,7 @@ private slots:
     }
 
     void freeDimensionMovedNeedsConfirmation() {
-        // [AMB-6] Moving a free dimension that the edit did not target.
+        // Moving a free dimension that the edit did not target.
         Project p = baseProject();
         addDimension(p, "a", 10);
         addDimension(p, "b", 20);
@@ -315,7 +315,7 @@ private slots:
         par.defaultText = "length / 10mm";
         c.parameters.push_back(par);
         auto m = msgOf([&] { bindParameters(*p.component("Main")); });
-        QVERIFY2(m.contains("EVAL-2"), qPrintable(m));
+        QVERIFY2(m.contains("only on other parameters"), qPrintable(m));
     }
 };
 

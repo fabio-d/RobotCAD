@@ -1,4 +1,4 @@
-// [SLC-5] Edit > Preferences: global settings (not per project). One tab per slicer brand: how to launch it and
+// Edit > Preferences: global settings (not per project). One tab per slicer brand: how to launch it and
 // its templates (project files the print plan's first export or a reset starts from).
 #pragma once
 

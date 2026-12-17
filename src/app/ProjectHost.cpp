@@ -26,7 +26,7 @@ QString ProjectHost::open(const QString& dirIn) {
     QDir().mkpath(dir);
     std::vector<Problem> problems;
     Project project = io::loadProject(dir.toStdString(), problems);
-    // [PRJ-10] A file that did not load as it is: the project does not open, so nothing can save over it.
+    // A file that did not load as it is: the project does not open, so nothing can save over it.
     if (std::string why = io::openRefusal(problems); !why.empty())
         return QString("The project %1 cannot be opened: some of its files did not load as they are. Opening it anyway "
                        "could lose or overwrite them on the next save. Fix them and open the project again.\n\n%2")

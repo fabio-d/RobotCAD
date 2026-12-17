@@ -1,4 +1,4 @@
-// Problems: rejections, flags and failed checks [PRI-4, REP-4].
+// Problems: rejections, flags and failed checks.
 #pragma once
 
 #include <stdexcept>

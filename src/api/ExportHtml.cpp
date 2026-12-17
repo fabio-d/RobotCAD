@@ -1,4 +1,4 @@
-// [EXM-7] The HTML export: one standalone page (WebGL) with the Component's parts, its joints as sliders and its
+// The HTML export: one standalone page (WebGL) with the Component's parts, its joints as sliders and its
 // named poses, and its cables laid again at every pose. The page is the template in src/export/webgl (Qt
 // resources), its placeholders filled with the model as JSON.
 #include "api/Export.h"
@@ -119,7 +119,7 @@ QJsonObject htmlModel(const Project& project, const Component& comp, eval::Compo
     };
     std::vector<Shared> shared;
     for (auto& b : built.bodies) {
-        if (b.construction || b.reference || b.through || b.mesh.empty() || !b.route.empty()) continue;   // as STL and OBJ [EXM-5]
+        if (b.construction || b.reference || b.through || b.mesh.empty() || !b.route.empty()) continue;   // as STL and OBJ
         Eigen::Matrix3d R;
         Eigen::Vector3d t;
         worldOf(cs, b.instance, R, t);
@@ -165,7 +165,7 @@ QJsonObject htmlModel(const Project& project, const Component& comp, eval::Compo
     model["bodies"] = bodies;
     meshCount = int(meshes.size());
 
-    // Links and joints; the tree outward from the fixed link (open chains [JNT-6]).
+    // Links and joints; the tree outward from the fixed link (open chains).
     QJsonArray links, joints, tree;
     for (auto& l : mech.links) links.append(QJsonObject{{"name", QString::fromStdString(l.name)}, {"fixed", l.fixed}});
     std::vector<int> jointIndex(mech.joints.size(), -1);
@@ -330,7 +330,7 @@ bool htmlPage(const QJsonObject& model, QByteArray& out, std::string& error) {
     QString json = QString::fromUtf8(QJsonDocument(model).toJson(QJsonDocument::Compact));
     json.replace("</", "<\\/");   // never ends the script element
     if (!replaceOnce(page, "/*$model$*/null", json, error)) return false;
-    // [UI-V9] The tool bar's icons: the app's own SVG files.
+    // The tool bar's icons: the app's own SVG files.
     initIconResources();
     QJsonObject icons;
     for (const char* name : {"ortho", "fit", "view-iso", "view-front", "view-back", "view-left", "view-right", "view-top", "view-bottom"}) {

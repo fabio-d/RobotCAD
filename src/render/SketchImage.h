@@ -1,5 +1,5 @@
-// 2D images of sketches, for candidate previews [AMB-3] and render_sketch.
-// The model sees through images; numbers establish correctness [PRI-5].
+// 2D images of sketches, for candidate previews and render_sketch.
+// The model sees through images; numbers establish correctness.
 #pragma once
 
 #include "eval/ComponentSystem.h"

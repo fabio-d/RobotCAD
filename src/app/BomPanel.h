@@ -1,4 +1,4 @@
-// [BOM-9] The Bill of Materials tab: the stored BOM snapshot of a product (PLAN_BOM.md, section 5). A root
+// The Bill of Materials tab: the stored BOM snapshot of a product. A root
 // picker on top, the parts as a sortable tree on the left, the selected row's details on the right (the 3D
 // preview on top, everything else in one scroll area). The snapshot is shown even when stale, with a banner
 // and an Update button (the update_bom job, run as the window's own job).
@@ -52,7 +52,7 @@ private:
     QWidget* banner_ = nullptr;
     QLabel* bannerText_ = nullptr;
     QPushButton* update_ = nullptr;
-    QPushButton* laser_ = nullptr;   // [LASER-1] Export laser parts
+    QPushButton* laser_ = nullptr;   // Export laser parts
     QTreeWidget* tree_ = nullptr;
     View3D* view_ = nullptr;
     QLabel* numbers_ = nullptr;

@@ -13,7 +13,7 @@ Materials are elements, one file each, with a name and a colour only (create_mat
 data exists; nothing physical is computed. Changing a colour rebuilds nothing.
 
 ## Build order
-A Component is built in this order [BLD-1]:
+A Component is built in this order:
 1. Instances, each built completely (its own cuts included) and placed.
 2. Layer merges (below): child bodies join this Component's layers.
 3. Features and modifiers, in ONE sequence, in the order you added them. Each step works on the geometry left by the

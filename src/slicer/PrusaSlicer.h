@@ -1,4 +1,4 @@
-// [SLC-*] PrusaSlicer: project files are 3MF with Metadata/Slic3r_PE.config, output is G-code.
+// PrusaSlicer: project files are 3MF with Metadata/Slic3r_PE.config, output is G-code.
 #pragma once
 
 #include "slicer/Slicer.h"

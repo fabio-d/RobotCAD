@@ -1,4 +1,4 @@
-// [UI-R1] Background work for the window, newest request first. At most one job runs; a request
+// Background work for the window, newest request first. At most one job runs; a request
 // made meanwhile waits, and a newer one replaces it (only the latest state matters). Results are
 // applied on the GUI thread in request order, so the window only ever moves forward, and keeps
 // showing the previous state while a job runs.

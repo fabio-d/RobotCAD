@@ -90,7 +90,7 @@ const std::vector<std::string>& jointTypes() {
     return t;
 }
 
-// [JNT-2] b = a * T(variables). Rotations are about a's axes, applied in the listed order.
+// b = a * T(variables). Rotations are about a's axes, applied in the listed order.
 const std::vector<JointVariable>* jointVariables(const std::string& type) {
     static const std::map<std::string, std::vector<JointVariable>> vars = {
         {"revolute", {{"", true, "rotation about a's Z axis"}}},

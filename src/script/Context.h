@@ -40,37 +40,37 @@ struct TraceEntry {
     std::string resultFull; // the whole result as indented JSON (capped), or the error
 };
 
-// Caps on images per call and on their resolution [REP-7].
+// Caps on images per call and on their resolution.
 inline constexpr int kMaxImagesPerCall = 8;
 inline constexpr int kMaxImageSide = 1600;
 
 struct CallContext {
     QJSEngine* engine = nullptr;
     bool editMode = false;
-    Project project;                        // working copy: an edit's, or a query's own (never kept) [SCR-11]
-    bool queryChanged = false;              // [SCR-11] a query called a function that changes the design
-    std::set<std::string> touched;          // Components to validate at the end [SCR-4]
-    std::vector<TraceEntry> trace;          // functions called, in order [UI-MON2]
+    Project project;                        // working copy: an edit's, or a query's own (never kept)
+    bool queryChanged = false;              // a query called a function that changes the design
+    std::set<std::string> touched;          // Components to validate at the end
+    std::vector<TraceEntry> trace;          // functions called, in order
     std::vector<Image> rendered;            // render handles
-    std::vector<Image> attached;            // returned to the caller [REP-6]
+    std::vector<Image> attached;            // returned to the caller
     std::vector<std::string> flags;         // notices for the change report
     std::string currentFunction;
     std::optional<Problem> failure;         // the last rejection (cleared when the script catches it)
     bool fatal = false;                     // an internal error: not catchable
-    // [SCR-4] Checks that need the script's final state (e.g. remove_member's references), run before
+    // Checks that need the script's final state (e.g. remove_member's references), run before
     // the full validation; each returns a problem when the final state is still wrong.
     std::vector<std::function<std::optional<Problem>(const Project&)>> endChecks;
     std::optional<eval::Proposal> proposal; // the proposal that stopped the script
     std::vector<Image> proposalImages;
     int failureLine = 0;
     int nextImage = 1;
-    // [START-11] Retry candidates confirmed in the script: Component -> candidate id.
+    // Retry candidates confirmed in the script: Component -> candidate id.
     std::map<std::string, std::string> retryChoices;
     const RevisionStack* revisions = nullptr;
-    const bom::Store* bomStore = nullptr;   // [BOM-8] the session's BOM data (bom(), print_plan())
-    std::optional<ShowRequest> show;        // [Q-8] the last show_pose of the script
+    const bom::Store* bomStore = nullptr;   // the session's BOM data (bom(), print_plan())
+    std::optional<ShowRequest> show;        // the last show_pose of the script
 
-    // Lookups that reject with "did you mean" [REP-5].
+    // Lookups that reject with "did you mean".
     const Component& component(const std::string& qn) const;
     // Copy-on-write access for edits; marks the Component for final validation.
     Component& editComponent(const std::string& qn);

@@ -94,7 +94,7 @@ const KindInfo kKinds[] = {
      "at them; double click one to look at it."}};
 
 
-// [UI-L1] A template Component shows its parameters as C++ does: "Bolt<length, diameter>", or with
+// A template Component shows its parameters as C++ does: "Bolt<length, diameter>", or with
 // the defaults "Bolt<length=30mm, diameter=6mm>".
 std::string signature(const std::string& name, const Component& c, bool withDefaults) {
     if (c.parameters.empty()) return name;
@@ -128,7 +128,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     setWindowTitle("RobotCAD - " + q(session_->revisions().current().project->root) + "[*]");
     resize(1400, 900);
 
-    // Outline on the left; project tree and favourites on the right [UI-L1..4].
+    // Outline on the left; project tree and favourites on the right.
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -136,7 +136,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* ol = new QVBoxLayout(outlineBox);
     ol->setContentsMargins(0, 0, 0, 0);
     auto* bar = new QHBoxLayout;
-    // [UI-L*] The outline's filter: one toggle per kind of member. Off: those rows leave
+    // The outline's filter: one toggle per kind of member. Off: those rows leave
     // the tree and those things leave the view. Default: parts only.
     for (auto& k : kKinds) {
         if (std::string(k.key) == "instance") continue;
@@ -184,12 +184,12 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     tabs_ = new QTabWidget;
     tabs_->setTabsClosable(true);
     tabs_->setDocumentMode(true);
-    // [UI-T3] The tab widget's minimum would be the largest of its pages' (a special tab's tree and
+    // The tab widget's minimum would be the largest of its pages' (a special tab's tree and
     // details): with the docks around it, more than the screen, and the window grew on a tab switch.
     tabs_->setMinimumSize(320, 240);
     setCentralWidget(tabs_);
 
-    // Problems panel [UI-P1, UI-P2].
+    // Problems panel.
     problems_ = new QTreeWidget;
     problems_->setHeaderLabels({"Severity", "Problem", "Members"});
     problems_->setColumnWidth(0, 80);
@@ -218,7 +218,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     tabifyDockWidget(pd, id);   // Problems and Inspector share the bottom area as tabs
     pd->raise();
 
-    // Motion: named poses and one slider per joint variable. View state only [UI-M4].
+    // Motion: named poses and one slider per joint variable. View state only.
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     motion_ = new QWidget;
@@ -229,7 +229,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     // Below the outline, as the favourites are below the project tree.
     splitDockWidget(outlineDock, md, Qt::Vertical);
     resizeDocks({outlineDock, md}, {660, 330}, Qt::Vertical);
-    {   // [PLAN-12] The 3D print preview: what of the toolpaths the Component views show (As printed only).
+    {   // The 3D print preview: what of the toolpaths the Component views show (As printed only).
         auto* w = new QWidget;
         auto* l = new QVBoxLayout(w);
         auto* hint = new QLabel("Sliced parts are shown as their toolpaths (View > As printed). By default only the part "
@@ -293,7 +293,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     }
     poseTimer_ = new QTimer(this);
     poseTimer_->setSingleShot(true);
-    // [UI-R2] While a slider moves, previews follow it (each from the pose on screen; the job
+    // While a slider moves, previews follow it (each from the pose on screen; the job
     // queue keeps only the newest). When it rests, the exact pose, solved from home.
     poseTimer_->setInterval(300);
     connect(poseTimer_, &QTimer::timeout, this, [this] {
@@ -301,7 +301,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         publishViewerState();
     });
 
-    monitor_ = new MonitorWindow(session_, this);   // children: they go with the window, before its session [PRJ-11]
+    monitor_ = new MonitorWindow(session_, this);   // children: they go with the window, before its session
     monitor_->setWindowFlags(Qt::Widget);
     monitor_->hide();
     bomPage_ = new BomPanel(session_, this);
@@ -312,7 +312,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     planPage_ = new PrintPlanPanel(session_, this);
     planPage_->hide();
-    // [PLAN-5, PLAN-8] Export a group into the print plan folder: the window's own job (not an MCP call). Every
+    // Export a group into the print plan folder: the window's own job (not an MCP call). Every
     // warning of the export stays among the Problems until that group is exported again (never dropped).
     connect(planPage_, &PrintPlanPanel::exportRequested, this, [this](QString root, QString group, QString templateName, bool reset) {
         auto* w = new QFutureWatcher<script::ToolReply>(this);
@@ -335,7 +335,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     });
     connect(planPage_, &PrintPlanPanel::problemsChanged, this, [this] {
         if (tabs_->currentWidget() == planPage_) refreshProblems();
-        refreshAsPrinted();   // [PLAN-12] a G-code or 3MF may have changed (only reads again when so)
+        refreshAsPrinted();   // a G-code or 3MF may have changed (only reads again when so)
     });
     connect(session_, &script::Session::revisionChanged, this, [this] { refreshAsPrinted(); }, Qt::QueuedConnection);
 
@@ -359,16 +359,16 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
     auto* edit = menuBar()->addMenu("&Edit");
-    // [SLC-5] Global settings, not per project: the slicers and their templates.
+    // Global settings, not per project: the slicers and their templates.
     edit->addAction("&Preferences...", QKeySequence("Ctrl+,"), this, [this] {
         PreferencesDialog dlg(this);
         dlg.exec();
     });
     auto* view = menuBar()->addMenu("&View");
-    // [UI-T1] Special tabs: opened, or focused when open.
+    // Special tabs: opened, or focused when open.
     view->addAction("MCP &Monitor", QKeySequence("Ctrl+M"), this, &MainWindow::showMonitor);
     view->addAction("&Bill of Materials", this, [this] {
-        if (Tab* t = currentTab()) bomPage_->preselect(t->component);   // [BOM-9] the current design's product
+        if (Tab* t = currentTab()) bomPage_->preselect(t->component);   // the current design's product
         showSpecial(bomPage_, "Bill of Materials");
     });
     view->addAction("&Print Plan", this, &MainWindow::showPrintPlan);
@@ -378,7 +378,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     auto* fitAct = view->addAction("Fit all", QKeySequence("F"), this, [this] { if (auto* t = currentTab()) t->view->fitAll(); });
     fitAction_ = fitAct;
     fitAct->setToolTip("Frame the whole Component (F); a row's context menu has Find in 3D view for one item");
-    // [UI-V9] Standard views; the one shown is checked (none after orbiting).
+    // Standard views; the one shown is checked (none after orbiting).
     auto* viewGroup = new QActionGroup(this);
     viewGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
     for (auto [name, key, label] : {std::tuple{"iso", "1", "Iso"}, {"front", "2", "Front"}, {"back", "Ctrl+2", "Back"},
@@ -405,7 +405,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         for (auto& t : tabList_) t->view->setOrtho(on);
     });
     view->addSeparator();
-    // [UI-X1] X-ray: view state for every tab.
+    // X-ray: view state for every tab.
     auto* xray = xrayAction_ = view->addAction("&X-ray", QKeySequence("X"));
     xray->setCheckable(true);
     xray->setToolTip("X-ray: every body translucent (X)");
@@ -414,7 +414,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         for (auto& t : tabList_) t->view->setXRay(on);
         publishViewerState();
     });
-    // [PLAN-12] As printed: sliced parts as their toolpaths, in the Component views and the Print Plan's bed view.
+    // As printed: sliced parts as their toolpaths, in the Component views and the Print Plan's bed view.
     auto* ap = asPrintedAction_ = view->addAction("As &printed");
     ap->setCheckable(true);
     ap->setIconText("As printed");
@@ -444,7 +444,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (on) refreshAsPrinted();
         for (auto& t : tabList_) applyAsPrinted(*t);
     });
-    // [MASS-3] Centre of mass: of what is selected, else of the active parts; known masses only.
+    // Centre of mass: of what is selected, else of the active parts; known masses only.
     auto* ma = massAction_ = view->addAction("Centre of &mass");
     ma->setCheckable(true);
     ma->setIconText("Centre of mass");
@@ -470,7 +470,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         if (on) refreshAsPrinted();   // the printed parts' masses come from the G-code
         for (auto& t : tabList_) applyCentreOfMass(*t);
     });
-    // [UI-S1, UI-V5] Select or measure; [UI-S2] back and home after entering an instance.
+    // Select or measure; back and home after entering an instance.
     view->addSeparator();
     auto* modes = new QActionGroup(this);
     selectAction_ = view->addAction("&Select", QKeySequence("S"), this, [this] { setMode(View3D::Mode::Select); });
@@ -480,7 +480,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         modes->addAction(a);
     }
     selectAction_->setChecked(true);
-    // [UI-SH1] Screenshot: the current view freezes into a picture to draw on and copy.
+    // Screenshot: the current view freezes into a picture to draw on and copy.
     screenshotAction_ = view->addAction("Screens&hot", QKeySequence("P"), this, [this](bool on) {
         Tab* t = currentTab();
         if (!t) {
@@ -506,7 +506,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     homeAction_->setToolTip("Back to the whole Component (Alt+Home)");
     backAction_->setIconText("Back");
     homeAction_->setIconText("Home");
-    // [UI-V9] Pictures for the tool bars (the names are the tooltips and the menus' text).
+    // Pictures for the tool bars (the names are the tooltips and the menus' text).
     for (auto [a, n] : {std::pair{newProjectAction_, "new"}, {openProjectAction_, "open"}, {saveAct, "save"}, {selectAction_, "select"}, {measureAction_, "measure"},
                         {screenshotAction_, "screenshot"}, {backAction_, "back"}, {homeAction_, "home"},
                         {xrayAction_, "xray"}, {orthoAction_, "ortho"}, {fitAction_, "fit"}})
@@ -535,7 +535,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     tb->addAction(openProjectAction_);
     tb->addSeparator();
     tb->addAction(saveAct);
-    // [UI-V9] The view's state as buttons: mode, X-ray, projection, standard views.
+    // The view's state as buttons: mode, X-ray, projection, standard views.
     auto* vb = addToolBar("View");
     vb->setObjectName("view_toolbar");
     vb->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -567,7 +567,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
     connect(session_, &script::Session::revisionChanged, this, &MainWindow::onRevisionChanged, Qt::QueuedConnection);
     connect(session_, &script::Session::savedChanged, this, &MainWindow::refreshStatus, Qt::QueuedConnection);
     connect(session_, &script::Session::staleFilesFound, this, &MainWindow::askAboutStaleFiles, Qt::QueuedConnection);
-    // [Q-8] The model shows the user a pose: open the Component, set the pose, with its note.
+    // The model shows the user a pose: open the Component, set the pose, with its note.
     connect(session_, &script::Session::showRequested, this,
             [this](QString comp, QString pose, QVariantMap values, QString note) {
                 openComponent(comp);
@@ -599,7 +599,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
             if (it->second == page) { materialTabs_.erase(it); break; }
         page->deleteLater();
     });
-    // Every element opens in a tab: a Component in a 3D view, a material in its panel [UI-MAT1].
+    // Every element opens in a tab: a Component in a 3D view, a material in its panel.
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
         openElement(it->data(0, Qt::UserRole).toString(), it->data(0, Qt::UserRole + 1).toString());
     });
@@ -614,13 +614,13 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         }
         m.exec(tree_->viewport()->mapToGlobal(p));
     });
-    // [UI-S1] Clicking a row selects what it stands for in the view.
+    // Clicking a row selects what it stands for in the view.
     connect(outline_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
         Tab* t = currentTab();
         if (!t) return;
         std::string id = it->data(0, Qt::UserRole).toString().toStdString();
         t->view->setSelected(id == "root" ? "" : id);
-        applyCentreOfMass(*t);   // [MASS-3] of the selection
+        applyCentreOfMass(*t);   // of the selection
     });
     connect(outline_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
         Tab* t = currentTab();
@@ -631,7 +631,7 @@ MainWindow::MainWindow(script::Session* session, mcp::McpServer* server, QWidget
         t->contextStack.push_back(id.mid(9).toStdString());   // "instance:a/b" -> "a/b"
         applyContext(*t);
     });
-    // [UI-L4] A favourite's menu: open it, or take it off the list.
+    // A favourite's menu: open it, or take it off the list.
     favourites_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(favourites_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
         QListWidgetItem* it = favourites_->itemAt(p);
@@ -722,7 +722,7 @@ void MainWindow::openComponent(const QString& qn) {
     });
     connect(tab->view, &View3D::selected, this, [this](const QString& id) {
         selectInOutline(id.toStdString());
-        if (Tab* t = currentTab()) applyCentreOfMass(*t);   // [MASS-3] of the selection
+        if (Tab* t = currentTab()) applyCentreOfMass(*t);   // of the selection
     });
     connect(tab->view, &View3D::enterRequested, this, &MainWindow::enterInstance);
     connect(tab->view, &View3D::measured, this, [this](const QString& t) {
@@ -742,7 +742,7 @@ void MainWindow::openElement(const QString& qn, const QString& kind) {
     else if (kind == "material") openMaterial(qn);
 }
 
-// [UI-MAT1] A material in a tab of its own: properties, where it is used, a preview.
+// A material in a tab of its own: properties, where it is used, a preview.
 void MainWindow::openMaterial(const QString& qn) {
     auto found = materialTabs_.find(qn.toStdString());
     if (found != materialTabs_.end()) {
@@ -758,7 +758,7 @@ void MainWindow::openMaterial(const QString& qn) {
     tabs_->setCurrentWidget(panel);
 }
 
-// [UI-L4] Favourites are view state, not design: favouriteList_ is the user's list, written to favourites.json in
+// Favourites are view state, not design: favouriteList_ is the user's list, written to favourites.json in
 // the project root by Save (with the design; no revision of their own). The list widget shows the entries whose
 // element is in the current revision: one deleted or renamed is hidden, not forgotten, so undoing the change
 // brings it back; Save writes only the entries the saved project has, so the file forgets it then.
@@ -831,7 +831,7 @@ void MainWindow::saveFavourites() {
     favouritesDirty_ = false;
 }
 
-// [UI-SH1] While the current tab shows a screenshot, the actions that would change the view behind
+// While the current tab shows a screenshot, the actions that would change the view behind
 // it are off (only Esc or the Screenshot button leave).
 void MainWindow::refreshScreenshotState() {
     Tab* t = currentTab();
@@ -861,7 +861,7 @@ void MainWindow::setBusy(bool on) {
 }
 
 void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
-    // [UI-R1] Built on a pool thread from an immutable revision; applied here when done.
+    // Built on a pool thread from an immutable revision; applied here when done.
     if (!keepCamera) t.fitPending = true;
     if (!t.sceneJob) {
         Tab* tp = &t;
@@ -871,7 +871,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
                 const bool keep = !tp->fitPending;
                 tp->fitPending = false;
                 tp->view->setScene(std::move(r.scene), keep);
-                applyAsPrinted(*tp);   // [PLAN-12] the toolpaths follow the bodies' frames at this pose
+                applyAsPrinted(*tp);   // the toolpaths follow the bodies' frames at this pose
                 applyCentreOfMass(*tp);
                 solver::timing::mark("scene " + tp->component);
                 if (currentTab() == tp) applyVisibility();
@@ -900,7 +900,7 @@ void MainWindow::refreshTab(Tab& t, bool keepCamera, bool preview) {
     auto project = projectFor(t);
     std::string comp = t.component;
     auto pose = t.pose;
-    // [UI-R2] Where to move from: an exact pose already solved here (a no-op move), else for a
+    // Where to move from: an exact pose already solved here (a no-op move), else for a
     // drag preview the solution on screen, else home. The exact result is what scripts compute.
     std::vector<double> start;
     bool exact = !preview;
@@ -965,7 +965,7 @@ void MainWindow::onRevisionChanged() {
 void MainWindow::onTabChanged() {
     applyDockMode();
     exportMenu_->setEnabled(currentTab() != nullptr);   // not on a special tab (BOM, print plan, monitor)
-    refreshScreenshotState();   // [UI-SH1] each tab keeps its own screenshot
+    refreshScreenshotState();   // each tab keeps its own screenshot
     if (Tab* t = currentTab()) applyContext(*t);
     else {
         backAction_->setEnabled(false);
@@ -991,7 +991,7 @@ void MainWindow::publishViewerState() {
     script::setViewerState(s);
 }
 
-// [UI-M2, UI-M3] Pose buttons and joint sliders for the Component in the current tab.
+// Pose buttons and joint sliders for the Component in the current tab.
 void MainWindow::refreshMotion() {
     if (auto* old = motion_->layout()) {
         while (auto* item = old->takeAt(0)) {
@@ -1015,7 +1015,7 @@ void MainWindow::refreshMotion() {
     auto home = eval::poseValues(*project, *c, "home", ignored);
     auto current = home;
     for (auto& [k, v] : t->pose) current[k] = v;
-    // [Q-8] What the model asked the user to look at.
+    // What the model asked the user to look at.
     // Checked here from the values shown, not taken from the request.
     bool outside = false;
     for (auto& j : joints) {
@@ -1036,7 +1036,7 @@ void MainWindow::refreshMotion() {
         note->setStyleSheet(outside ? "color: #B00020; font-weight: bold;" : "font-weight: bold;");
         form->addRow(note);
     }
-    // [UI-M2] One pose chooser: home first, then the named poses; shows the pose last applied.
+    // One pose chooser: home first, then the named poses; shows the pose last applied.
     std::vector<std::string> names{"home"};   // then own poses, then the instances' ("head.look_left_up")
     for (auto& n : eval::reachablePoses(*project, *c))
         if (n != "home") names.push_back(n);
@@ -1140,7 +1140,7 @@ void MainWindow::showSource() {
         auto* l = new QVBoxLayout(sourceWindow_);
         l->setContentsMargins(0, 0, 0, 0);
         source_ = new QPlainTextEdit;
-        source_->setReadOnly(true);   // the UI does not edit the design [PRI-1]
+        source_->setReadOnly(true);   // the UI does not edit the design
         source_->setFont(QFont("monospace"));
         source_->setLineWrapMode(QPlainTextEdit::NoWrap);
         l->addWidget(source_);
@@ -1187,7 +1187,7 @@ void MainWindow::refreshTree() {
         folders[path] = it;
         return it;
     };
-    for (auto& f : project->folders) folderItem(q(f));   // [PRJ-9] empty folders too
+    for (auto& f : project->folders) folderItem(q(f));   // empty folders too
     auto add = [&](const std::string& qn, QTreeWidgetItem* it) {
         QTreeWidgetItem* parent = folderItem(q(folderOf(qn)));
         if (parent) parent->addChild(it);
@@ -1195,9 +1195,9 @@ void MainWindow::refreshTree() {
     };
     for (auto& [qn, c] : project->components) {
         auto* it = new QTreeWidgetItem({q(signature(leafOf(qn), *c, false))});
-        // Template Components look different from non-template ones and list their parameters [UI-L1, US-23].
+        // Template Components look different from non-template ones and list their parameters.
         it->setIcon(0, icons::component(c->isTemplate(), c->supplyMethod, c->manufacturingProcess, c->willGenerateBom));
-        // [BOM-1] How it is obtained, in words.
+        // How it is obtained, in words.
         std::string supply = c->supplyMethod.empty() ? "Supply method not declared (a problem: set_supply_method)."
                              : c->supplyMethod == "purchased" ? "Purchased."
                              : c->supplyMethod == "none" ? "Supply: none (an assembly)."
@@ -1238,7 +1238,7 @@ void MainWindow::refreshOutline() {
     const Component* c = project->component(t->component);
     if (!c) { updatingOutline_ = false; return; }
     const auto& rv = project->resolvedFor(t->component);
-    // [UI-L5] A Component with nothing but construction layers (a cutter such as a cable route) shows them:
+    // A Component with nothing but construction layers (a cutter such as a cable route) shows them:
     // with the default filter it would look empty.
     const bool onlyConstruction = constructionOnly(*c);
     auto shown = [&](const std::string& kind) {
@@ -1285,7 +1285,7 @@ void MainWindow::refreshOutline() {
                     if (e.kind == kind && e.member == n) s += (s.empty() ? "  exposed as " : ", ") + e.as;
                 return q(s);
             };
-            // [UI-L2] A template's parameters come first, in bold, whatever the filter: they are what an
+            // A template's parameters come first, in bold, whatever the filter: they are what an
             // instance chooses.
             if (top)
                 for (auto& p2 : comp.parameters) {
@@ -1302,7 +1302,7 @@ void MainWindow::refreshOutline() {
                 QString detail = q(instanceCall(in, cc)) + (in.reference ? " (reference)" : "") +
                                  (in.mirror.empty() ? QString() : q(" mirrored across its " + in.mirror));
                 auto* it = item(parent, "instance", in.name, detail, in.doc, "instance:" + ipath, top);
-                // [MIR-1] The mirror mark: a mirror image, a different part; its frames are left-handed.
+                // The mirror mark: a mirror image, a different part; its frames are left-handed.
                 it->setIcon(0, icons::instance(cc && cc->isTemplate(), !in.mirror.empty()));
                 if (!in.mirror.empty())
                     it->setToolTip(0, it->toolTip(0) + q("\nMirror image of " + in.component + " across its own " + in.mirror +
@@ -1331,7 +1331,7 @@ void MainWindow::refreshOutline() {
                     item(parent, kind, l.name, detail, l.doc, id, top);
                 }
             }
-            if (shown("route"))   // [CAB-2]
+            if (shown("route"))
                 for (auto& r : comp.routes) {
                     std::string via;
                     for (auto& v : r.via) via += (via.empty() ? " via " : ", ") + v.anchor + " (r " + v.bendRadius + ")";
@@ -1387,7 +1387,7 @@ void MainWindow::refreshOutline() {
                          j.doc, "", top);
             if (shown("pose"))
                 for (auto& p : comp.poses) item(parent, "pose", p.name, q("pose"), p.doc, "", top);
-            // [BP-2] Only the open Component's own blueprints are drawn (an instance's are not).
+            // Only the open Component's own blueprints are drawn (an instance's are not).
             if (top && shown("blueprint"))
                 for (auto& b : comp.blueprints) {
                     const double mm = b.mmPerPixel();
@@ -1430,7 +1430,7 @@ void MainWindow::onOutlineMenu(const QPoint& pos) {
     QTreeWidgetItem* it = outline_->itemAt(pos);
     if (!it) return;
     QMenu menu;
-    // [UI-S3] A row with something drawn: find it in the 3D view (selected and framed).
+    // A row with something drawn: find it in the 3D view (selected and framed).
     {
         const std::string id = it->data(0, Qt::UserRole).toString().toStdString();
         Tab* t = currentTab();
@@ -1492,7 +1492,7 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
     return QMainWindow::eventFilter(obj, e);
 }
 
-// [UI-L5] Nothing but construction layers: no material layer, no instance, no route.
+// Nothing but construction layers: no material layer, no instance, no route.
 bool MainWindow::constructionOnly(const Component& c) {
     if (!c.instances.empty() || !c.routes.empty()) return false;
     bool any = false;
@@ -1541,7 +1541,7 @@ std::vector<Problem> MainWindow::asPrintedProblems() const {
 }
 
 void MainWindow::refreshProblems() {
-    // [PLAN-*] The Print Plan tab's problems: its plan, its files, its exports' warnings.
+    // The Print Plan tab's problems: its plan, its files, its exports' warnings.
     if (planPage_ && tabs_->currentWidget() == planPage_) {
         problems_->clear();
         std::vector<Problem> planProblems = planPage_->problems();
@@ -1558,7 +1558,7 @@ void MainWindow::refreshProblems() {
         }
         return;
     }
-    // [UI-R1] Validation and the DOF report run on a pool thread; both panes update together.
+    // Validation and the DOF report run on a pool thread; both panes update together.
     Tab* t = currentTab();
     if (!t) {
         applyPanes(PanesResult{});
@@ -1567,7 +1567,7 @@ void MainWindow::refreshProblems() {
     if (!panesJob_)
         panesJob_ = std::make_unique<LatestJob<PanesResult>>(
             this, [this](PanesResult r) { applyPanes(r); }, [this](bool on) { setBusy(on); });
-    // [PERF-17] Render first: until a tab shows its first scene, validation and the DOF report wait for it, so
+    // Render first: until a tab shows its first scene, validation and the DOF report wait for it, so
     // the first build has the machine to itself (and they then find it in the build cache). Later refreshes
     // (edits, poses) run beside the scene as before.
     if (!t->shownProject) {
@@ -1585,7 +1585,7 @@ void MainWindow::refreshProblems() {
         // The edit that made this revision validated it already (when it changed this Component).
         if (auto kept = eval::recallValidation(project, comp)) r.problems = std::move(*kept);
         else r.problems = eval::validateComponent(*project, comp);
-        for (auto& p : eval::supplyProblems(*project, comp)) r.problems.push_back(p);   // [BOM-1]
+        for (auto& p : eval::supplyProblems(*project, comp)) r.problems.push_back(p);
         try {
             eval::ComponentSystem cs(*project, *c, project->resolvedFor(comp));
             auto d = cs.dofReport();
@@ -1632,7 +1632,7 @@ void MainWindow::applyPanes(const PanesResult& r) {
         problems_->addTopLevelItem(it);
     };
     for (auto& p : session_->loadProblems()) add(p);
-    for (auto& p : asPrintedProblems()) add(p);   // [SLC-14, BOM-10] what As printed could not show, and why
+    for (auto& p : asPrintedProblems()) add(p);   // what As printed could not show, and why
     Tab* t = currentTab();
     // A result for another tab (switched meanwhile) is not shown; that tab's own request follows.
     if (!t || t->component != r.component) {
@@ -1662,7 +1662,7 @@ void MainWindow::highlightInView(const std::string& id) {
 }
 
 void MainWindow::onProblemClicked(QTreeWidgetItem* item) {
-    // [UI-P2] Highlight the members involved.
+    // Highlight the members involved.
     Tab* t = currentTab();
     if (!t) return;
     QStringList members = item->data(0, Qt::UserRole).toString().split(", ", Qt::SkipEmptyParts);
@@ -1686,7 +1686,7 @@ void MainWindow::onProblemClicked(QTreeWidgetItem* item) {
 }
 
 void MainWindow::refreshInspector() {
-    // Filled with the Problems pane, from the same background job [UI-R1].
+    // Filled with the Problems pane, from the same background job.
 }
 
 void MainWindow::refreshStatus() {
@@ -1704,7 +1704,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
 bool MainWindow::confirmLeave(const QString& doing) {
     if (!session_->unsaved() && !favouritesDirty_) return true;
-    // [PLAN-6] Two sources: the design (a revision not saved) and the plans (BOM, notes, print plans).
+    // Two sources: the design (a revision not saved) and the plans (BOM, notes, print plans).
     const bool design = !session_->revisions().isSaved(), plans = session_->planUnsaved();
     const QString what = design && plans ? "The design and the print plans have changes"
                          : plans           ? "The bills of materials or print plans have changes"
@@ -1735,7 +1735,7 @@ void MainWindow::setProjectSwitcher(std::function<QString(const QString&)> switc
 
 bool MainWindow::slicing() const { return planPage_ && planPage_->slicing(); }
 
-// [PRJ-11] The user's only: the model cannot switch projects. Refused while a call runs or a group is slicing
+// The user's only: the model cannot switch projects. Refused while a call runs or a group is slicing
 // (asked before the dialogs and again after them: a call may have started meanwhile).
 void MainWindow::switchProject(bool isNew) {
     if (!switcher_) return;
@@ -1762,7 +1762,7 @@ void MainWindow::takeLayoutFrom(MainWindow& old) {
     if (printDock_) printDock_->setVisible(asPrintedAction_ && asPrintedAction_->isChecked());
 }
 
-// [SAVE-7] A save never deletes files by itself: the files of elements that no longer exist are listed, and the
+// A save never deletes files by itself: the files of elements that no longer exist are listed, and the
 // user deletes them or keeps them (kept, they are read again as elements at the next start).
 void MainWindow::askAboutStaleFiles() {
     if (askingStale_) return;
@@ -1826,7 +1826,7 @@ void MainWindow::refreshViewButtons() {
     for (auto& [n, a] : viewActions_) a->setChecked(n == name);
 }
 
-// [BP-2] Orthographic, looking straight at the blueprint (the standard view when it is one).
+// Orthographic, looking straight at the blueprint (the standard view when it is one).
 void MainWindow::lookAtBlueprint(const std::string& name) {
     Tab* t = currentTab();
     if (!t || t->view->screenshotting()) return;
@@ -1850,7 +1850,7 @@ void MainWindow::showSpecial(QWidget* page, const QString& title) {
     tabs_->setCurrentWidget(page);
 }
 
-// [UI-T2] Docks per kind of tab. The Bill of Materials, Print Plan and MCP Monitor take the whole window:
+// Docks per kind of tab. The Bill of Materials, Print Plan and MCP Monitor take the whole window:
 // every dock is hidden there. A material tab has no outline and no motion: those two are hidden. Each mode
 // keeps its own layout (a dock reopened in a mode is remembered for that mode), and returning to a design
 // tab restores the design layout.
@@ -1861,13 +1861,13 @@ void MainWindow::applyDockMode() {
     const int mode = page && page == planPage_ ? 3 : page && (page == bomPage_ || page == monitor_) ? 1 : material ? 2 : 0;
     if (mode == dockMode_) return;
     layouts_[size_t(dockMode_)] = saveState();
-    const QSize keep = size();   // [UI-T3] a layout never resizes the window
+    const QSize keep = size();   // a layout never resizes the window
     dockMode_ = mode;
     if (!layouts_[size_t(mode)].isEmpty()) {
         restoreState(layouts_[size_t(mode)]);
     } else if (mode == 1) {
         for (auto* d : findChildren<QDockWidget*>()) d->hide();
-    } else if (mode == 3) {   // [PLAN-*] the Print Plan: only the Problems dock (its plan's problems)
+    } else if (mode == 3) {   // the Print Plan: only the Problems dock (its plan's problems)
         for (auto* d : findChildren<QDockWidget*>()) d->setVisible(d->objectName() == "problems");
     } else if (mode == 2) {
         if (!layouts_[0].isEmpty()) restoreState(layouts_[0]);   // as the design tabs, less outline and motion
@@ -1878,7 +1878,7 @@ void MainWindow::applyDockMode() {
     if (!isMaximized() && !isFullScreen() && size() != keep) resize(keep);
 }
 
-// [UI-X4, EXM-*] The Component in the current tab, at the pose shown.
+// The Component in the current tab, at the pose shown.
 void MainWindow::exportMesh(const QString& format) {
     Tab* t = currentTab();
     if (!t) return;   // the menu is disabled without a Component tab
@@ -1904,7 +1904,7 @@ void MainWindow::exportMesh(const QString& format) {
     else statusBar()->showMessage(q(r.text).section('\n', 0, 0), 8000);
 }
 
-// [SDF-1] The Component in the current tab, at home (joint positions are 0 there), into a folder named after the model.
+// The Component in the current tab, at home (joint positions are 0 there), into a folder named after the model.
 void MainWindow::exportSdf() {
     Tab* t = currentTab();
     if (!t) return;
@@ -1964,7 +1964,7 @@ void MainWindow::selectInOutline(const std::string& id) {
     if (auto it = rows.find("root"); it != rows.end()) outline_->setCurrentItem(it->second);
 }
 
-// [UI-S2] A double click on something inside an instance enters the next instance level down
+// A double click on something inside an instance enters the next instance level down
 // toward it; the rest of the Component is ghosted.
 void MainWindow::enterInstance(const QString& qid) {
     Tab* t = currentTab();
@@ -1986,7 +1986,7 @@ void MainWindow::enterInstance(const QString& qid) {
     selectInOutline("instance:" + next);
 }
 
-// [UI-S3] Find in 3D view (outline rows, the BOM's copies): as if double-clicked down to the item, so
+// Find in 3D view (outline rows, the BOM's copies): as if double-clicked down to the item, so
 // the rest is ghosted; the item selected and framed. An instance is entered itself; a body or anchor
 // inside one enters the instances that hold it. Before the tab's scene is there, done when it arrives.
 void MainWindow::findInView(const std::string& id, bool instance) {
@@ -2035,7 +2035,7 @@ void MainWindow::goHome() {
 
 void MainWindow::applyContext(Tab& t) {
     t.view->setContext(t.contextStack.empty() ? "" : t.contextStack.back());
-    applyAsPrinted(t);   // [PLAN-12] only the active parts are as printed
+    applyAsPrinted(t);   // only the active parts are as printed
     applyCentreOfMass(t);
     backAction_->setEnabled(!t.contextStack.empty());
     homeAction_->setEnabled(!t.contextStack.empty());
@@ -2055,7 +2055,7 @@ void MainWindow::refreshAsPrinted() {
         if (!d || !d->snapshot || d->plan.groups.empty() || !project->component(root) || project->root.empty()) continue;
         roots.push_back(root);
         for (auto& g : d->plan.groups)
-            for (int f = -1; f < 64; ++f) {   // the 3MF, then each bed's G-code [SLC-14]
+            for (int f = -1; f < 64; ++f) {   // the 3MF, then each bed's G-code
                 const std::string out = bom::groupFile(*project, root, g.name, sl.outputExtension());
                 const QFileInfo fi(q(f < 0 ? bom::groupFile(*project, root, g.name, sl.projectExtension()) : slicer::bedOutputFile(out, f)));
                 key += "|" + fi.filePath().toStdString() + "@" + std::to_string(fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0);
@@ -2123,7 +2123,7 @@ void MainWindow::applyAsPrinted(Tab& t) {
         auto it = parts.find(b.owner + "|" + b.layer + "|" + b.name);
         if (it == parts.end()) continue;
         const bom::PrintedPart* pp = nullptr;
-        // [BOM-10] Only on a body of the shape that was sliced (not, say, its mirror image: a stale BOM).
+        // Only on a body of the shape that was sliced (not, say, its mirror image: a stale BOM).
         auto isSliced = [&](const bom::PrintedPart& cand) {
             auto key = std::make_pair(b.id, &cand);
             auto c = slicedShapes_.find(key);

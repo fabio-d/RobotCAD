@@ -1,5 +1,5 @@
-// [UI-MAT1] A material selected in the project tree: its properties, where it is used, and a
-// preview on simple shapes. View only: materials are edited by the model [PRI-1].
+// A material selected in the project tree: its properties, where it is used, and a
+// preview on simple shapes. View only: materials are edited by the model.
 #pragma once
 
 #include "app/View3D.h"

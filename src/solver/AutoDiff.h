@@ -45,7 +45,7 @@ public:
                   std::vector<double>& row) const;
     // Unknown indices that `node` depends on.
     void dependencies(int node, std::vector<int>& unknowns) const;
-    // [PERF-7] The nodes `node` depends on (itself included), in descending order. Cached: a node
+    // The nodes `node` depends on (itself included), in descending order. Cached: a node
     // never changes once added. Not thread safe (a Graph belongs to one System, used by one thread).
     const std::vector<int>& cone(int node) const;
     // The same derivatives as gradient(), sweeping only cone(node): (unknown, d) terms in the order

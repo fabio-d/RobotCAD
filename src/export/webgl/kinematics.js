@@ -1,4 +1,4 @@
-// RobotCAD HTML export: how the links move with the joint values (an open chain, LOOP-* not supported yet).
+// RobotCAD HTML export: how the links move with the joint values (open chains only; closed loops are not supported yet).
 // No DOM: the WebGL test (tests/sandbox) runs this file in QJSEngine against the C++ solver.
 //
 // Keep in sync with the joint composition in ComponentSystem::addJoint (src/eval/ComponentSystem.cpp):

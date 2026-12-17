@@ -25,7 +25,7 @@ FileState outputState(const std::string& projectFile, FileState project, const s
     const QFileInfo out(QString::fromStdString(outputFile)), in(QString::fromStdString(projectFile));
     if (!out.exists()) return FileState::NotExported;
     if (!in.exists() || out.lastModified() < in.lastModified()) return FileState::OutOfDate;
-    // [SLC-14] Every bed's G-code: those there must be newer than the project; with `beds` known, all must be there.
+    // Every bed's G-code: those there must be newer than the project; with `beds` known, all must be there.
     for (int b = 1; b < (beds > 0 ? beds : 64); ++b) {
         const QFileInfo o(QString::fromStdString(slicer::bedOutputFile(outputFile, b)));
         if (!o.exists()) {

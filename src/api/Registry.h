@@ -1,7 +1,7 @@
-// One registration per script function [API-1]. From it come the script
+// One registration per script function. From it come the script
 // binding, list_api / describe_api, the query/edit split and the reference
-// part of the guides [API-2]. api_lint fails the build when a function lacks
-// a description or an example [API-3].
+// part of the guides. api_lint fails the build when a function lacks
+// a description or an example.
 #pragma once
 
 #include <QJSValue>
@@ -27,16 +27,16 @@ using Impl = std::function<QJSValue(script::CallContext&, const std::vector<QJSV
 struct FunctionDef {
     std::string name;
     std::string category;      // "project", "components", "sketches", "constraints", "anchors", "views", "maths", ...
-    bool readOnly = true;      // R: query and edit; E: edit only [SCR-11]
+    bool readOnly = true;      // R: query and edit; E: edit only
     std::vector<Arg> args;
     std::string returns;       // TypeScript-style type of the reply
     std::string summary;       // one line for list_api
     std::string description;   // what it does
-    std::string reply;         // the reply, field by field, with units [INSTR-13]
+    std::string reply;         // the reply, field by field, with units
     std::vector<std::string> errors;
     std::vector<std::string> guides;
     std::string setup;         // optional edit script run before the example
-    std::string example;       // a script that runs; tested on every build [TEST-4]
+    std::string example;       // a script that runs; tested on every build
     Impl impl;
 };
 
@@ -49,7 +49,7 @@ public:
     std::vector<std::string> categories() const;
 
     std::string signature(const FunctionDef& f) const;
-    std::string describe(const FunctionDef& f) const;          // describe_api text [API-4]
+    std::string describe(const FunctionDef& f) const;          // describe_api text
     std::string list(const std::string& filter) const;          // list_api text
     std::vector<std::string> lint() const;                       // empty when complete
 

@@ -24,7 +24,7 @@ struct Projector {
     Eigen::Vector2d centre{0, 0};      // ortho: world (right, up) at the image centre
     double focal = 1.0;                // perspective: pixels at unit depth
     int w = 640, h = 480;
-    double zoomK = 1.0;                // perspective [RV-11]: magnification about zoomC (pixels of the unzoomed image)
+    double zoomK = 1.0;                // perspective: magnification about zoomC (pixels of the unzoomed image)
     Eigen::Vector2d zoomC{320, 240};
 
     // Screen x, y and depth (distance along the view direction). false if behind the camera.
@@ -101,7 +101,7 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
     for (auto& r : rulers) { grow(r.a); grow(r.b); }
     for (auto& o : opt.overlays)
         for (auto& m : o.marks) grow(m);
-    // [BP-4] Blueprints this camera shows: orthographic and looking the same way. They count for framing.
+    // Blueprints this camera shows: orthographic and looking the same way. They count for framing.
     std::vector<const BlueprintDraw*> bps;
     if (!pr.cam.perspective)
         for (auto& b : opt.blueprints)
@@ -125,11 +125,11 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         double spanR = std::max(maxR - minR, 1e-3), spanU = std::max(maxU - minU, 1e-3);
         pr.scale = std::min(W * 0.8 / spanR, (H - 60) * 0.8 / spanU);
         pr.centre = Eigen::Vector2d((minR + maxR) / 2, (minU + maxU) / 2);
-        if (auto& w = pr.cam.window) {   // [BP-7] an explicit window (a region of a blueprint)
+        if (auto& w = pr.cam.window) {   // an explicit window (a region of a blueprint)
             const double wr = std::max((*w)[1] - (*w)[0], 1e-3), wu = std::max((*w)[3] - (*w)[2], 1e-3);
             pr.scale = std::min(W / wr, (H - 60) / wu);
             pr.centre = Eigen::Vector2d(((*w)[0] + (*w)[1]) / 2, ((*w)[2] + (*w)[3]) / 2);
-        } else if (auto& z = pr.cam.zoom) {   // [RV-11] the window of that part of the image as fitted
+        } else if (auto& z = pr.cam.zoom) {   // the window of that part of the image as fitted
             auto r = [&](double px) { return pr.centre.x() + (px - W / 2.0) / pr.scale; };
             auto u = [&](double py) { return pr.centre.y() - (py - H / 2.0) / pr.scale; };
             const double r0 = r((*z)[0] * W), r1 = r((*z)[2] * W), u0 = u((*z)[3] * H), u1 = u((*z)[1] * H);
@@ -160,7 +160,7 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         }
         proj.perspective(float(pr.cam.fovDeg), float(W) / float(H), float(std::max(1e-3 * size, 0.01)),
                          float(std::max(far, 0.0) + size));
-        if (pr.zoomK != 1.0) {   // [RV-11] the same magnification in normalised device coordinates
+        if (pr.zoomK != 1.0) {   // the same magnification in normalised device coordinates
             const float k = float(pr.zoomK), cx = float(2 * pr.zoomC.x() / W - 1), cy = float(1 - 2 * pr.zoomC.y() / H);
             QMatrix4x4 z;
             z(0, 0) = k;
@@ -258,7 +258,7 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         double lum = 0.2126 * fg.red() + 0.7152 * fg.green() + 0.0722 * fg.blue();
         return lum > 140 ? QColor(28, 28, 28, 235) : QColor(255, 255, 255, 235);
     };
-    // [RV-5] Anchors.
+    // Anchors.
     double L = 0.08 * size;
     for (auto& a : anchors) {
         bool ok;
@@ -297,7 +297,7 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         p.drawEllipse(o, 3, 3);
         if (!a.label.empty()) labels.push_back({o, QString::fromStdString(a.label), QColor(20, 20, 90), QColor(255, 255, 255, 215), false});
     }
-    // [RV-6] Rulers, in the colour the caller chose; their numbers are in the reply's
+    // Rulers, in the colour the caller chose; their numbers are in the reply's
     // table, where no geometry can hide them. Only the label is drawn.
     for (auto& r : rulers) {
         Eigen::Vector3d d = r.b - r.a;
@@ -314,7 +314,7 @@ QImage renderView(const std::vector<ViewBody>& bodies, const std::vector<ViewAnc
         p.drawEllipse(b, 3.5, 3.5);
         labels.push_back({(a + b) / 2, QString::fromStdString(r.label), r.colour, contrastBackground(r.colour), true});
     }
-    // [QRY-6] Highlighted queries: edges as thick lines in the chosen colour, a letter at each match.
+    // Highlighted queries: edges as thick lines in the chosen colour, a letter at each match.
     for (auto& o : opt.overlays) {
         p.setPen(QPen(o.colour, 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         for (auto& line : o.lines) {

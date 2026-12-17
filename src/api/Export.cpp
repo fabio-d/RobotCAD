@@ -22,7 +22,7 @@ struct Part {
     std::string name;       // "base/frame" (instance path / body), unique
     std::string material;   // qualified name, may be empty
     std::string colour;
-    bool mirrored = false;  // [MIR-1] the mirror image of its Component: a different manufactured part
+    bool mirrored = false;  // the mirror image of its Component: a different manufactured part
     const geom::Mesh* mesh;
 };
 
@@ -128,7 +128,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     }
     auto dof = cs->dofReport();
     if (dof.designDof > 0) {
-        // [EXM-2] Not fully constrained: export anyway, with the current values, and say what is free.
+        // Not fully constrained: export anyway, with the current values, and say what is free.
         std::string w = "`" + req.component + "` is not fully constrained (" + std::to_string(dof.designDof) +
                         " design DOF); the current values were used:";
         for (auto& g : dof.groups) w += "\n  - " + g.text;
@@ -149,7 +149,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     std::vector<Part> parts;
     int skipped = 0;
     for (auto& b : built.bodies) {
-        if (b.construction || b.reference || b.through || b.mesh.empty() || !b.route.empty()) {   // [EXM-5] [CAB-2]
+        if (b.construction || b.reference || b.through || b.mesh.empty() || !b.route.empty()) {
             ++skipped;
             continue;
         }
@@ -172,7 +172,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
     std::string error;
     int meshes = 0, cables = 0;
     if (suffix == "html") {
-        // [EXM-7] One page: the parts, the joints, the poses and the cables.
+        // One page: the parts, the joints, the poses and the cables.
         QByteArray page;
         auto model = detail::htmlModel(project, *comp, *cs, built, req.poseLabel, meshes, cables);
         if (!detail::htmlPage(model, page, error) || !writeFile(path, page, error)) {
@@ -181,7 +181,7 @@ MeshExportResult exportMesh(const Project& project, const MeshExportRequest& req
         }
         res.files.push_back(path.toStdString());
     } else if (suffix == "stl") {
-        // [EXM-4] No names, no materials: one file per part.
+        // No names, no materials: one file per part.
         QFileInfo fi(path);
         for (auto& p : parts) {
             QString file = parts.size() == 1 ? path

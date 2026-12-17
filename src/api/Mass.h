@@ -1,5 +1,5 @@
-// [MASS-*] Mass and centre of mass of what is shown: only known masses are counted, never guessed [MASS-1].
-// - printed parts (fdm, resin): from their print group's sliced G-code (plastic fed, no supports) [MASS-2];
+// Mass and centre of mass of what is shown: only known masses are counted, never guessed.
+// - printed parts (fdm, resin): from their print group's sliced G-code (plastic fed, no supports);
 // - purchased Components, and any other Component with a declared mass (set_mass): that mass, at its centre-of-mass
 //   anchor or the centre of its bodies' volume; a purchased Component is one item (nothing inside it is looked at);
 // - anything else is unknown, and listed.
@@ -33,7 +33,7 @@ struct MassItem {
     double grams = 0;
     Eigen::Vector3d centre = Eigen::Vector3d::Zero();
     std::string source;      // "G-code of `OneTestLeg`", "declared", "declared, centre at anchor `x`"
-    std::vector<size_t> bodies;   // [SDF-4] indices into the bodies given to massProperties: what the mass is of
+    std::vector<size_t> bodies;   // indices into the bodies given to massProperties: what the mass is of
 };
 struct MassResult {
     double grams = 0;                           // of the known items

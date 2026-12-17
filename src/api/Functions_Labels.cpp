@@ -1,4 +1,4 @@
-// Labels and query anchors [LBL-*, ANC-4, QRY-*]: list_labels, faces(), edges(),
+// Labels and query anchors: list_labels, faces(), edges(),
 // declare_query.
 #include "api/Common.h"
 #include "geom/Build.h"
@@ -96,12 +96,12 @@ void registerLabelFunctions(Registry& r) {
            .returns = "{ body, faces: { labels: string[], type, area, centre, normal? }[], edges?: { label, type, "
                       "length, centre }[] }[]",
            .summary = "Provenance labels of the faces (and edges) of built bodies",
-           .description = "Every face of a built body carries labels saying where it came from [LBL-1]: "
+           .description = "Every face of a built body carries labels saying where it came from: "
                           "`[instance/]feature:entity:role`, where role is side (made by a profile curve, the curve is "
                           "the entity), start or end (the profile at either end), fillet or chamfer. A face split by a "
                           "later operation keeps its label on every piece; faces merged into one keep all their "
                           "labels. An edge is labelled by its two faces, `A | B`, with `#2`... when the same faces "
-                          "meet more than once [LBL-2]. Read this before writing a faces() or edges() query.",
+                          "meet more than once. Read this before writing a faces() or edges() query.",
            .reply = "array per body of { body, construction?: true for operands and keep-outs (queries never match "
                     "these), faces: [{ labels, type: plane | cylinder | cone | sphere | torus | "
                     "freeform | other, area mm2, centre [x,y,z] mm, normal (planes, pointing out of the body) }], "
@@ -180,10 +180,10 @@ void registerLabelFunctions(Registry& r) {
                     {"options", "{ count?: number | \"any\" }", "expected count: default exactly 1", true}},
            .returns = "{ query: \"faces\", name, definition }",
            .summary = "Describe a faces query for declare_query",
-           .description = "Selects faces by their provenance labels (list_labels shows them) [QRY-1]. role is "
+           .description = "Selects faces by their provenance labels (list_labels shows them). role is "
                           "side, start, end, fillet or chamfer; instance selects faces that come from a child instance "
-                          "(\"lid\", \"arm/lid\"). The count is strict on purpose [QRY-3]: exactly 1 unless you say "
-                          "otherwise, so a face that splits or vanishes after an edit is caught [REF-1].",
+                          "(\"lid\", \"arm/lid\"). The count is strict on purpose: exactly 1 unless you say "
+                          "otherwise, so a face that splits or vanishes after an edit is caught.",
            .reply = "{ query: \"faces\", name, definition: the stored text }.",
            .errors = {"unknown selector field", "invalid role", "invalid count"},
            .guides = {"labels"},
@@ -199,7 +199,7 @@ void registerLabelFunctions(Registry& r) {
                     {"options", "{ count?: number | \"any\" }", "expected count: default exactly 1", true}},
            .returns = "{ query: \"edges\", name, definition }",
            .summary = "Describe an edges query for declare_query",
-           .description = "Selects edges by the faces that meet there [QRY-2]: `between` gives the edges where two "
+           .description = "Selects edges by the faces that meet there: `between` gives the edges where two "
                           "faces meet; `of` gives the whole boundary of a face (the usual \"round the top rim\"). "
                           "Seam edges of round faces are never included. The count is exactly 1 by default.",
            .reply = "{ query: \"edges\", name, definition: the stored text }.",
@@ -218,10 +218,10 @@ void registerLabelFunctions(Registry& r) {
            .returns = "{ ok: true, expected: string, found: number, matches: { label, body, type, centre }[] }",
            .summary = "Declare a query anchor: faces or edges of the built geometry, found by label",
            .description = "A query anchor is an anchor found on built geometry by provenance label, with an expected "
-                          "count [ANC-4]. It is re-checked after every edit, in this Component and every Component "
+                          "count. It is re-checked after every edit, in this Component and every Component "
                           "that uses it: an edit that makes it vanish, split or change count is rejected with what "
-                          "happened [REF-1, REF-2]. Use it in fillet and chamfer, measure and render_view highlight. "
-                          "It cannot place things (no mates, no sketch planes) [ORD-3]: use analytic anchors for that.",
+                          "happened. Use it in fillet and chamfer, measure and render_view highlight. "
+                          "It cannot place things (no mates, no sketch planes): use analytic anchors for that.",
            .reply = "{ ok, expected: \"exactly 1\" | \"at least one\" ..., found: matches now, matches: up to 20 of "
                     "{ label, body, type, centre, area | length } } (a count mismatch is an error when the script ends).",
            .errors = {"duplicate name", "not a faces() or edges() value", "count mismatch (at the end of the script)"},

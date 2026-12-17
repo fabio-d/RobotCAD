@@ -45,7 +45,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
                          "name an instance path (\"cyl\"), a layer (\"solid\"), or \"instance/layer\"", "views");
         }
     }
-    // [QRY-6] Highlighted queries: matched faces are drawn as their own pieces of
+    // Highlighted queries: matched faces are drawn as their own pieces of
     // mesh in the chosen colour (no z-fighting); matched edges as overlay lines.
     std::map<std::string, std::map<int, QColor>> faceColour;   // body key -> face index -> colour
     std::vector<Overlay> overlays;
@@ -121,7 +121,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             }
         }
         vb.colour = QColor(QString::fromStdString(b.colour));
-        if (b.reference || b.construction) vb.style.transparency = 0.6;   // ghosted [INS-4]
+        if (b.reference || b.construction) vb.style.transparency = 0.6;   // ghosted
         if (b.construction && !req.showConstruction) vb.style.hidden = true;   // unless named in items
         // Later (more specific) items win: apply in order of key length.
         std::vector<std::pair<std::string, const ItemStyle*>> hits;
@@ -129,7 +129,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             if (matches(b, item)) hits.push_back({item, &style});
         std::sort(hits.begin(), hits.end(), [](auto& a, auto& c) { return a.first.size() < c.first.size(); });
         for (auto& h : hits) vb.style = *h.second;
-        // [PLAN-12] Drawn as something else (as printed), placed with the body's instance.
+        // Drawn as something else (as printed), placed with the body's instance.
         if (req.replace && !b.construction && !b.reference && !vb.style.hidden) {
             const eval::ComponentSystem* owner = b.instance.empty() ? &cs : cs.systemAt(b.instance);
             const ViewRequest::Replacement* rp = owner ? req.replace(owner->component().qualifiedName, b.layer, b.name, b.instance, b.mesh) : nullptr;
@@ -218,7 +218,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
         vo.section = SectionPlane{pl.origin, pl.z};
     }
     std::vector<std::string> drawn;
-    // [BP-4] The Component's blueprints, on their planes at this pose.
+    // The Component's blueprints, on their planes at this pose.
     std::vector<BlueprintDraw> allBlueprints = blueprintDraws(cs.component(), ae);
     if (req.blueprints)
         for (auto d : allBlueprints) {
@@ -231,7 +231,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
     std::vector<QImage> images;
     auto cams = req.cameras;
     if (cams.empty()) cams.push_back(CameraSpec{"iso"});
-    // [RV-10] A point of a camera: an anchor expression (its origin) or coordinates.
+    // A point of a camera: an anchor expression (its origin) or coordinates.
     auto point = [&](const std::string& expr, const std::optional<Eigen::Vector3d>& xyz, const std::string& what) {
         if (xyz) return *xyz;
         return ae.evaluate(expr, what + " " + q(expr)).origin;
@@ -270,7 +270,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             cam.up = up;
             cam.fovDeg = spec.fovDeg;
         } else if (spec.view.rfind("blueprint:", 0) == 0) {
-            // [BP-4] Straight at a blueprint, orthographic: it shows the way it was drawn.
+            // Straight at a blueprint, orthographic: it shows the way it was drawn.
             const std::string name = spec.view.substr(10);
             auto it = std::find_if(allBlueprints.begin(), allBlueprints.end(), [&](auto& d) { return d.id == name; });
             if (it == allBlueprints.end()) {
@@ -284,7 +284,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             cam.forward = -it->back;
             cam.up = it->up;
             cam.name = "blueprint " + name;
-            if (req.region) {   // [BP-7] zoom on a region of the image (normalised coordinates of the whole file)
+            if (req.region) {   // zoom on a region of the image (normalised coordinates of the whole file)
                 const Blueprint* b = cs.component().blueprint(name);
                 const BlueprintPlane pl = blueprintPlane(*b, ae);
                 const auto& g = *req.region;
@@ -302,7 +302,7 @@ ViewResult renderComponent(const Project& project, eval::ComponentSystem& cs, co
             }
             cam = *c;
         }
-        // [RV-11] Zoom on part of the view (a blueprint view's region is of its image, above).
+        // Zoom on part of the view (a blueprint view's region is of its image, above).
         if (req.region && spec.view.rfind("blueprint:", 0) != 0) {
             cam.zoom = *req.region;
             cam.name += " (region)";

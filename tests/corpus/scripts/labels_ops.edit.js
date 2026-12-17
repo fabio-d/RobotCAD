@@ -1,4 +1,4 @@
-// Labels through every supported operation [LBL-6]: extrude (plain, symmetric,
+// Labels through every supported operation: extrude (plain, symmetric,
 // reverse), revolve (full, partial), fusing in a layer, instance placement,
 // merging instance layers, cut and intersect modifiers, through operands.
 create_material("materials::PLA", "#E0C060", "PLA");

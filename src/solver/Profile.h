@@ -1,4 +1,4 @@
-// [PERF-2] Counters and timers for finding where solving time goes. ROBOTCAD_PROFILE=1 makes the
+// Counters and timers for finding where solving time goes. ROBOTCAD_PROFILE=1 makes the
 // session print them to stderr after every tool call (then resets them). Off: a relaxed atomic add.
 #pragma once
 
@@ -40,10 +40,10 @@ enum Counter : int {
     SolveLineSearch,
     InterferencePairs,
     InterferenceHits,
-    MotionSamplesMoved,  // [PERF-11] check_motion samples placed by moving the home bodies
-    InterferenceCacheHits,   // [PERF-12] pairs whose common volume was known
-    MeshCacheHits,       // [PERF-13] display meshes reused by shape identity
-    SceneLevelsMoved,    // [UI-M3] levels whose anchors and sketches were placed from home
+    MotionSamplesMoved,  // check_motion samples placed by moving the home bodies
+    InterferenceCacheHits,   // pairs whose common volume was known
+    MeshCacheHits,       // display meshes reused by shape identity
+    SceneLevelsMoved,    // levels whose anchors and sketches were placed from home
     Tessellations,       // display meshes made (OCCT mesher and edge sampling)
     BooleanBuilds,       // modifier booleans: the kernel's Build()
     BooleanSimplify,     // SimplifyResult (unify same domain)
@@ -120,7 +120,7 @@ inline void report(const char* what) {
 
 namespace rc::solver::timing {
 
-// [PERF-B1] ROBOTCAD_TIMING=1: "[timing] <seconds since start> <event>" on stderr, for tools/bench.py
+// ROBOTCAD_TIMING=1: "[timing] <seconds since start> <event>" on stderr
 // (first view shown, panes filled). Off: one static bool test.
 inline bool enabled() {
     static const bool on = [] { const char* e = std::getenv("ROBOTCAD_TIMING"); return e && *e && *e != '0'; }();

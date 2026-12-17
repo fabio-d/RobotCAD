@@ -20,7 +20,7 @@ namespace {
 
 QString qs(const std::string& s) { return QString::fromStdString(s); }
 
-// [SLC-3] Per-user settings: <config>/RobotCAD/slicers.json, { "<slicer id>": { "executable", "default_template" } }.
+// Per-user settings: <config>/RobotCAD/slicers.json, { "<slicer id>": { "executable", "default_template" } }.
 QString settingsFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/RobotCAD/slicers.json";
 }
@@ -89,7 +89,7 @@ const char* featureName(Feature f) {
     return names[int(f)];
 }
 
-// [PLAN-12] The colours of the toolpaths, by feature (close to the slicer's own preview).
+// The colours of the toolpaths, by feature (close to the slicer's own preview).
 std::array<float, 3> featureColour(Feature f) {
     switch (f) {
     case Feature::OuterWall: return {1.00f, 0.49f, 0.22f};

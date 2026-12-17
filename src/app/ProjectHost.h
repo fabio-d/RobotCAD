@@ -1,4 +1,4 @@
-// [PRJ-11] The open project: its session and its window. File > New Project and Open Project switch it in the
+// The open project: its session and its window. File > New Project and Open Project switch it in the
 // running program: a new Session and a new window for the new project (nothing of the old one carries over), the
 // MCP server answers for it on the same port, and the old window and session go.
 #pragma once

@@ -47,7 +47,7 @@ std::string exposedAs(const Component& c, const std::string& kind, const std::st
 }
 
 void requireMemberExists(script::CallContext& ctx, const Component& c, const std::string& kind, const std::string& name) {
-    // A child instance's exposed member: "cyl.radius" [EXP-2].
+    // A child instance's exposed member: "cyl.radius".
     if (auto dot = name.find('.'); dot != std::string::npos) {
         std::string inst = name.substr(0, dot), rest = name.substr(dot + 1);
         if (const Instance* in = c.instance(inst)) {
@@ -59,7 +59,7 @@ void requireMemberExists(script::CallContext& ctx, const Component& c, const std
                                  (kind == "layer" && cc->layer(rest));
             if (privateMember)
                 m += "; it is private there: expose it in " + in->component + " first, or use expose_through to do "
-                     "both levels in one call [EXP-6, EXP-8]";
+                     "both levels in one call";
             throw reject("private_member", m, {}, "exposure");
         }
         // A layer path naming an instance the script adds later: checked when the
@@ -118,7 +118,7 @@ Impl exposeImpl(const std::string& kind) {
 } // namespace
 
 namespace {
-// [BOM-1] A supply method and process that go together.
+// A supply method and process that go together.
 void checkSupply(script::CallContext& ctx, const std::string& method, const std::optional<std::string>& process) {
     if (!isSupplyMethod(method))
         throw badArgument(ctx, "supply_method is \"purchased\", \"manufactured\" or \"none\", not " + q(method));
@@ -140,7 +140,7 @@ void registerComponentFunctions(Registry& r) {
            .args = {{"name", "string", "qualified name, e.g. \"shapes::Cylinder\"; folders are created as needed", false},
                     {"doc", "string", "what it is; where its origin is and which way its axes point", false},
                     {"properties", "{ supply_method: string, manufacturing_process?: string, will_generate_bom?: boolean }",
-                     "how it is obtained [BOM-1]: supply_method \"purchased\" (bought: a screw, a servo), \"manufactured\" "
+                     "how it is obtained: supply_method \"purchased\" (bought: a screw, a servo), \"manufactured\" "
                      "(made: then manufacturing_process \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\") or \"none\" "
                      "(an assembly or holder with no material bodies of its own); will_generate_bom: true for a product "
                      "(it gets a bill of materials and a print plan)", false}},
@@ -149,7 +149,7 @@ void registerComponentFunctions(Registry& r) {
            .description = "Creates a new, empty Component. A Component is a definition, not a physical part: it may "
                           "hold geometry, other Components' instances, or both. Its doc must say where its origin is "
                           "and which way its axes point. Its properties say how it is obtained, for the bill of "
-                          "materials [BOM-1]; set_supply_method and set_will_generate_bom change them later.",
+                          "materials; set_supply_method and set_will_generate_bom change them later.",
            .reply = "{ ok: true }.",
            .errors = {"name already used", "invalid qualified name", "missing doc", "missing or invalid supply_method",
                       "manufacturing_process missing (manufactured) or given (purchased, none)"},
@@ -189,8 +189,8 @@ void registerComponentFunctions(Registry& r) {
                     {"supply_method", "string", "\"purchased\", \"manufactured\" or \"none\"", false},
                     {"manufacturing_process", "string", "manufactured only: \"fdm\", \"resin\", \"laser\", \"cnc\" or \"other\"", true}},
            .returns = "{ ok: true }",
-           .summary = "How a Component is obtained: bought, made (and how), or neither (an assembly) [BOM-1]",
-           .description = "Sets the Component's supply method for the bill of materials [BOM-1]. \"purchased\": a "
+           .summary = "How a Component is obtained: bought, made (and how), or neither (an assembly)",
+           .description = "Sets the Component's supply method for the bill of materials. \"purchased\": a "
                           "bought part (a screw, a servo); the BOM lists it and does not look inside. \"manufactured\": "
                           "made, by manufacturing_process (fdm and resin parts go to the print plan). \"none\": an "
                           "assembly or a holder with no material bodies of its own. A Component without one is a "
@@ -227,8 +227,8 @@ void registerComponentFunctions(Registry& r) {
                     {"grams", "number", "its mass in grams (a datasheet's); 0 or null: unknown again", false},
                     {"options", "{ centre?: string }", "centre: an anchor at its centre of mass (a point or frame); default: the centre of its bodies' volume", true}},
            .returns = "{ ok: true }",
-           .summary = "Declare a Component's mass (and centre of mass), for mass_properties [MASS-1]",
-           .description = "A Component's mass is unknown until declared: nothing is guessed from a density [MASS-1]. Declare "
+           .summary = "Declare a Component's mass (and centre of mass), for mass_properties",
+           .description = "A Component's mass is unknown until declared: nothing is guessed from a density. Declare "
                           "it for purchased parts (servos, screws, boards: from their datasheet) and other parts that are not "
                           "printed. Printed parts (fdm, resin) get theirs from their print group's sliced G-code instead, so "
                           "they are refused here. The centre of mass is the centre of the Component's bodies' volume unless "
@@ -268,9 +268,9 @@ void registerComponentFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false},
                     {"on", "boolean", "true: this Component is a product, with a bill of materials and a print plan", false}},
            .returns = "{ ok: true }",
-           .summary = "Mark a Component as a product: it gets a bill of materials and a print plan [BOM-2]",
+           .summary = "Mark a Component as a product: it gets a bill of materials and a print plan",
            .description = "A product (a BOM root) gets a bill of materials (update_bom, bom) and a print plan "
-                          "(print_plan, edit_print_plan) [BOM-2]. Templates (Components with parameters) cannot be "
+                          "(print_plan, edit_print_plan). Templates (Components with parameters) cannot be "
                           "products: make a Component that instances one with its arguments. Roots are "
                           "list_elements().filter(e => e.will_generate_bom).",
            .reply = "{ ok: true }.",
@@ -296,8 +296,8 @@ void registerComponentFunctions(Registry& r) {
                     {"layer", "string", "one of its material layers", false},
                     {"anchor", "string", "a faces anchor of the Component that finds one planar face; omit to go back to the default", true}},
            .returns = "{ ok: true }",
-           .summary = "The face a printed part lies on the bed with [BOM-4]",
-           .description = "For the print plan and 3MF export [BOM-4]: the parts of this layer are turned so that this "
+           .summary = "The face a printed part lies on the bed with",
+           .description = "For the print plan and 3MF export: the parts of this layer are turned so that this "
                           "face lies on the bed. Name a faces anchor (declare_anchor with a faces query) that finds "
                           "one planar face. Without one, the largest planar face the part can stand on is used.",
            .reply = "{ ok: true }.",
@@ -377,7 +377,7 @@ void registerComponentFunctions(Registry& r) {
                    for (auto& in : c->instances)
                        if (in.component == qn) users.push_back(cn + "." + in.name);
                    for (auto& rt : c->routes)
-                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);   // [CAB-2]
+                       if (rt.cable == qn) users.push_back(cn + "." + rt.name);
                }
                if (!users.empty()) {
                    std::string list;
@@ -414,7 +414,7 @@ void registerComponentFunctions(Registry& r) {
                     {"xml", "string", "the whole definition, as get_component_text returns it", false}},
            .returns = "{ ok: true, design_dof: number }",
            .summary = "Replace a whole Component definition from XML (bulk route)",
-           .description = "Replaces the whole definition in one call [SCR-12]: the efficient route for bulk geometry "
+           .description = "Replaces the whole definition in one call: the efficient route for bulk geometry "
                           "such as many gear teeth. Stored resolved values are kept for unknowns that still exist. "
                           "Unlike add_constraint, constraints arriving this way are not offered as candidates: each "
                           "solves to the branch nearest its starting values. The final validation of the script "
@@ -436,7 +436,7 @@ void registerComponentFunctions(Registry& r) {
                if (c->qualifiedName != qn)
                    throw reject("name_mismatch", "apply_component_text: the XML declares " + q(c->qualifiedName) + ", not " + q(qn),
                                 {}, "scripts");
-               // [BP-1] Blueprint images are not in the text: each keeps the image it had, by name.
+               // Blueprint images are not in the text: each keeps the image it had, by name.
                const Component* before = ctx.project.component(qn);
                for (auto& b : c->blueprints) {
                    const Blueprint* was = before ? before->blueprint(b.name) : nullptr;
@@ -470,9 +470,9 @@ void registerComponentFunctions(Registry& r) {
                                                                                              "values of an enum", true}},
            .returns = "{ ok: true }",
            .summary = "Declare a parameter (a template value bound at instantiation)",
-           .description = "A parameter is fixed before solving and flows down from the parent [PAR-*]. Anything that "
+           .description = "A parameter is fixed before solving and flows down from the parent. Anything that "
                           "changes structure (whether a member exists) must be a parameter. A parameter may depend "
-                          "only on other parameters, never on a dimension [EVAL-2]. A Component with parameters is "
+                          "only on other parameters, never on a dimension. A Component with parameters is "
                           "a Template Component.",
            .reply = "{ ok: true }.",
            .errors = {"duplicate name", "default depends on a dimension", "unit mismatch", "unknown enum value"},
@@ -507,7 +507,7 @@ void registerComponentFunctions(Registry& r) {
                if ((type == "enum" || type == "enum_set") && p.values.empty())
                    throw badArgument(ctx, "an enum needs options.values");
                c.parameters.push_back(p);   // declaration order: Bolt<length, diameter> as declared
-               eval::bindParameters(c);   // cheap check: rejects bad defaults now, at the right line [SCR-4]
+               eval::bindParameters(c);   // cheap check: rejects bad defaults now, at the right line
                return reply(ctx, {{"ok", true}});
            }});
 
@@ -517,14 +517,14 @@ void registerComponentFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false},
                     {"name", "string", "dimension name", false},
                     {"unit", "string", "\"mm\", \"deg\", \"mm^2\", ...", false},
-                    {"default", "number", "required default value, in `unit` [DIM-1]", false},
+                    {"default", "number", "required default value, in `unit`", false},
                     {"doc", "string", "what it measures, from where to where", false},
                     {"options", "{ requires?: string }", "optional `requires` condition over parameters", true}},
            .returns = "{ ok: true }",
            .summary = "Declare a dimension (a value with a unit, determined by solving)",
            .description = "A dimension is an unknown of the solver with a required default, so the Component can be "
-                          "evaluated and rendered at any time [DIM-2]. If nothing constrains it, it keeps its current "
-                          "value and is reported as a design DOF [DIM-3].",
+                          "evaluated and rendered at any time. If nothing constrains it, it keeps its current "
+                          "value and is reported as a design DOF.",
            .reply = "{ ok: true }.",
            .errors = {"duplicate name", "unknown unit", "missing doc"},
            .guides = {"constraints", "expressions"},
@@ -592,8 +592,8 @@ void registerComponentFunctions(Registry& r) {
                     {"options", "{ candidate?: string }", "confirmation, if the move needs one", true}},
            .returns = "{ ok: true, design_dof: number }",
            .summary = "Move a free element, the model's equivalent of dragging",
-           .description = "Moves a free dimension or sketch value and re-solves with it held, then stores the result "
-                          "[START-4]. Only stored values change, never constraints. Use it to set the value of a "
+           .description = "Moves a free dimension or sketch value and re-solves with it held, then stores the result. "
+                          "Only stored values change, never constraints. Use it to set the value of a "
                           "free dimension, to bring geometry near the intended branch before adding a constraint, or "
                           "to help a solve that did not converge. Determined values cannot be moved.",
            .reply = "{ ok: true, design_dof: design DOF afterwards }.",
@@ -633,7 +633,7 @@ void registerComponentFunctions(Registry& r) {
                      "merge: instances' exposed layers whose bodies join this layer and fuse with it (\"cyl.solid\")", true}},
            .returns = "{ ok: true }",
            .summary = "Declare a material or construction layer",
-           .description = "A layer is a named set of bodies in a Component [LAY-*]. Geometry added to the same layer "
+           .description = "A layer is a named set of bodies in a Component. Geometry added to the same layer "
                           "fuses; different layers never fuse. A material layer's bodies are parts made of its "
                           "material. A construction layer holds operands (for modifiers) or keep-out volumes (that "
                           "must stay empty; check_design tests them), and never appears in the product. Bodies of "
@@ -697,15 +697,15 @@ void registerComponentFunctions(Registry& r) {
                      "name in place (its op, operand, targets, doc), keeping its place in the build order", true}},
            .returns = "{ ok: true }",
            .summary = "Cut (or intersect) target layers with an operand layer",
-           .description = "A modifier is a step in the build order shared with features [BLD-1, MOD-3]: it cuts what the "
+           .description = "A modifier is a step in the build order shared with features: it cuts what the "
                           "targets hold at that step, after instances and layer merges; features added later are not "
                           "cut (so bosses added after a cavity cut stand). The operand is usually a construction layer, often from a child instance "
                           "(a servo's screw clearance): holes then line up by construction (the \"several outputs\" "
-                          "pattern, guide \"layers\"). The material of what remains does not change [MOD-2]. A "
+                          "pattern, guide \"layers\"). The material of what remains does not change. A "
                           "target in a child instance changes that instance only; the same Component used elsewhere "
-                          "is untouched [MOD-5]. An operand made with extent \"through\" has no length: the engine "
-                          "sizes it to pass right through the targets [MOD-4]; never make operands longer \"to be "
-                          "safe\". Layers deep in a child must be exposed up to this level [MOD-8]. To change a modifier (add a "
+                          "is untouched. An operand made with extent \"through\" has no length: the engine "
+                          "sizes it to pass right through the targets; never make operands longer \"to be "
+                          "safe\". Layers deep in a child must be exposed up to this level. To change a modifier (add a "
                           "target, say), call add_modifier again with the same name, the whole new definition and "
                           "{replace: true}: it keeps its place in the build order.",
            .reply = "{ ok: true }. The cut is built when the script ends; problems (a cut that misses, a sliver, a "
@@ -734,7 +734,7 @@ void registerComponentFunctions(Registry& r) {
                QJSValue opts = argObject(ctx, a, 6, "options");
                Component& c = ctx.editComponent(comp);
                requireIdentifier(ctx, name, "a modifier");
-               // {replace: true} [BLD-1]: the modifier of that name changes in place, keeping its step and notes.
+               // {replace: true}: the modifier of that name changes in place, keeping its step and notes.
                const bool replace = boolField(opts, "replace");
                int oldIndex = -1;
                for (size_t i = 0; i < c.modifiers.size(); ++i)
@@ -783,7 +783,7 @@ void registerComponentFunctions(Registry& r) {
                     {"position", "{ before: string } | { after: string }", "another feature or modifier", false}},
            .returns = "{ ok: true, order: string[] }",
            .summary = "Move a feature or modifier to another place in the build order",
-           .description = "Features and modifiers are built in one order [BLD-1]; each works on the geometry left by "
+           .description = "Features and modifiers are built in one order; each works on the geometry left by "
                           "the steps before it. This moves one step without removing and re-adding it (removing would "
                           "also remove what refers to it). Query anchors a fillet uses are evaluated at the fillet's new "
                           "place.",
@@ -834,10 +834,10 @@ void registerComponentFunctions(Registry& r) {
            .returns = "{ ok: true, tolerance, layer? }",
            .summary = "How finely a Component's (or one layer's) bodies are meshed for views and export",
            .description = "Views, render_view and export_mesh show bodies as triangle meshes; the tolerance is how far a "
-                          "mesh may be from the true surface [MESH-1]. The default, 0.05 mm, suits SMALL parts only "
+                          "mesh may be from the true surface. The default, 0.05 mm, suits SMALL parts only "
                           "(a few cm to a few dm). A big body at that tolerance needs millions of triangles: minutes "
                           "of meshing and gigabytes of memory, for detail no screen shows. So a body with a curved "
-                          "face more than 20000 times its tolerance across is refused when the script ends [MESH-2], "
+                          "face more than 20000 times its tolerance across is refused when the script ends, "
                           "and the error says which tolerance to set (flat faces mesh to a few triangles at any size). Set one for the Component, or for one layer (a car "
                           "body coarse, its badge fine). It applies to the Component's own bodies; each instance's "
                           "bodies use their own Component's. Geometry, measurements and checks are exact and never "
@@ -908,7 +908,7 @@ void registerComponentFunctions(Registry& r) {
            .returns = "{ analytic: string }",
            .summary = "Build an analytic anchor definition for declare_anchor",
            .description = "Wraps an anchor expression. Analytic anchors are computed from dimensions and sketch "
-                          "entities, never from the built solid, so they survive when faces fuse away [ANC-2].",
+                          "entities, never from the built solid, so they survive when faces fuse away.",
            .reply = "{ analytic: the definition text }.",
            .errors = {},
            .guides = {"anchors"},
@@ -930,10 +930,10 @@ void registerComponentFunctions(Registry& r) {
                      "keeping its exposure and everything that refers to it", true}},
            .returns = "{ ok: true, origin: number[3], direction?: number[3] }",
            .summary = "Declare a named geometric reference (anchor)",
-           .description = "An anchor is a named point, axis, plane or frame used for referencing [ANC-*]. It is NOT a "
+           .description = "An anchor is a named point, axis, plane or frame used for referencing. It is NOT a "
                           "Bezier control point. Components that should be attachable expose frames. "
                           "A Component with rotational symmetry must expose a frame or reference direction, not only "
-                          "its axis [ANC-7]. To move or turn an anchor, declare it again with {replace: true}: "
+                          "its axis. To move or turn an anchor, declare it again with {replace: true}: "
                           "it keeps its name, type and exposure, so mates, routes and exposures on it follow.",
            .reply = "{ ok: true, origin: [x, y, z] in mm, direction: the axis direction or plane normal (axes and "
                     "planes only) } at the current values, with replaced: true when it replaced an anchor.",
@@ -981,7 +981,7 @@ void registerComponentFunctions(Registry& r) {
                an.definition = def;
                an.doc = doc;
                an.requires_ = field(opts, "requires").value_or("");
-               if (old) *old = an;   // [ANC-8] in place: its exposure and everything that names it stay
+               if (old) *old = an;   // in place: its exposure and everything that names it stay
                else insertSorted(c.anchors, an);
                eval::ComponentSystem cs(ctx.project, *ctx.project.component(comp), ctx.project.resolvedFor(comp));
                eval::AnchorEvaluator ae(cs);
@@ -1052,7 +1052,7 @@ void registerComponentFunctions(Registry& r) {
                        m["y"] = vec(pl.y);
                        m["z"] = vec(pl.z);
                    }
-                   if (pl.mirrored) m["mirrored"] = true;   // [MIR-2] a left-handed frame, reported as such
+                   if (pl.mirrored) m["mirrored"] = true;   // a left-handed frame, reported as such
                    auto ex = exposedAs(c, "anchor", an.name);
                    if (!ex.empty()) m["exposed_as"] = QString::fromStdString(ex);
                    out.push_back(m);
@@ -1068,9 +1068,9 @@ void registerComponentFunctions(Registry& r) {
                     {"options", "{ as?: string, requires?: string }", "public name (default: the same name)", true}},
            .returns = "{ ok: true, exposed_as: string }",
            .summary = "Make a dimension public to parents (optionally renamed)",
-           .description = "Nothing is public unless exposed [EXP-1]. A parent can constrain only exposed members. "
-                          "Exposure may rename, is selective, and the same member may be exposed several times "
-                          "[EXP-3..5]. A child instance's exposed member is written \"instance.member\" [EXP-2].",
+           .description = "Nothing is public unless exposed. A parent can constrain only exposed members. "
+                          "Exposure may rename, is selective, and the same member may be exposed several times. "
+                          "A child instance's exposed member is written \"instance.member\".",
            .reply = "{ ok: true, exposed_as: the public name }.",
            .errors = {"unknown dimension", "public name already used"},
            .guides = {"anchors", "glossary"},
@@ -1087,8 +1087,8 @@ void registerComponentFunctions(Registry& r) {
            .returns = "{ ok: true, exposed_as: string }",
            .summary = "Make an anchor public to parents (optionally renamed)",
            .description = "Exposes an anchor so that parents can mate to it. The simplest rigid attachment is one "
-                          "fixed mate between two exposed frames [MATE-1]. Of two coincident child anchors, expose one "
-                          "and drop the other [EXP-4]. The implicit `origin` frame (and origin.xy, origin.z, ...) can be "
+                          "fixed mate between two exposed frames. Of two coincident child anchors, expose one "
+                          "and drop the other. The implicit `origin` frame (and origin.xy, origin.z, ...) can be "
                           "exposed directly, e.g. expose_anchor(C, \"origin\", {as: \"mount_frame\"}).",
            .reply = "{ ok: true, exposed_as: the public name }.",
            .errors = {"unknown anchor", "public name already used"},
@@ -1168,7 +1168,7 @@ void registerComponentFunctions(Registry& r) {
                     {"name", "string", "the member; for an entity write \"sketch.entity\"", false}},
            .returns = "{ ok: true }",
            .summary = "Remove a member (refused if anything still refers to it when the script ends)",
-           .description = "Removes one member. Anything that is referenced must exist [REF-1], so removal is refused "
+           .description = "Removes one member. Anything that is referenced must exist, so removal is refused "
                           "while other members refer to it. The references are checked when the script ends, so "
                           "several members can be removed in one script in any order; anything still referring to "
                           "a removed member then is named. Removing a "
@@ -1206,7 +1206,7 @@ void registerComponentFunctions(Registry& r) {
                        sk->constraints.erase(std::remove_if(sk->constraints.begin(), sk->constraints.end(), on),
                                              sk->constraints.end());
                    }
-               // [SCR-4] References are checked when the script ends, so members can be removed in any order:
+               // References are checked when the script ends, so members can be removed in any order:
                // what still refers to this one then must have been removed or changed too.
                if (!referrers(c, kind, name, sketch).empty()) {
                    std::string call = "remove_member(" + q(comp) + ", " + q(kind) + ", " +
@@ -1265,7 +1265,7 @@ void registerComponentFunctions(Registry& r) {
                }
                else if (kind == "pose") done = eraseNamed(c.poses);
                else if (kind == "blueprint") done = eraseNamed(c.blueprints);
-               else if (kind == "route") done = eraseNamed(c.routes);   // [CAB-2]
+               else if (kind == "route") done = eraseNamed(c.routes);
                else if (kind == "instance") {
                    done = eraseNamed(c.instances);
                    // Its stored placement and values go with it.
@@ -1347,7 +1347,7 @@ void registerComponentFunctions(Registry& r) {
            .summary = "Members of a Component with docs (what the UI outline shows)",
            .description = "The structure of a Component: parameters, dimensions (with current values), anchors, "
                           "layers, sketches with their entities and constraints, features, Component-level "
-                          "constraints, checks and exposures. Read this before working on a Component [INSTR-8].",
+                          "constraints, checks and exposures. Read this before working on a Component.",
            .reply = "{ name, doc, template, notes?, parameters[], dimensions[] (name, unit, value in that unit, "
                     "default, doc, exposed_as?), anchors[] (name, type, definition, doc), layers[] (name, kind, "
                     "material or role, doc), sketches[] (name, plane, entities[] (name, kind, construction?, doc?), "
@@ -1369,7 +1369,7 @@ void registerComponentFunctions(Registry& r) {
                out["name"] = QString::fromStdString(c.qualifiedName);
                out["doc"] = QString::fromStdString(c.doc);
                out["template"] = c.isTemplate();
-               if (c.mass > 0) out["mass_g"] = c.mass;   // [MASS-1]
+               if (c.mass > 0) out["mass_g"] = c.mass;
                if (!c.massCentre.empty()) out["mass_centre"] = QString::fromStdString(c.massCentre);
                if (!c.notes.empty()) out["notes"] = toVariant(c.notes);
                QVariantList params, dims, anchors, layers, sketches, features, cons, checks, exps;
@@ -1479,7 +1479,7 @@ void registerComponentFunctions(Registry& r) {
                        }
                        m["exposes"] = ex;
                        if (showHidden) {
-                           // [EXP-9] Privacy limits what can be constrained, not what can be seen.
+                           // Privacy limits what can be constrained, not what can be seen.
                            QVariantList priv;
                            for (auto& d : cc->dimensions) priv.push_back(QString::fromStdString("dimension " + d.name));
                            for (auto& an : cc->anchors) priv.push_back(QString::fromStdString("anchor " + an.name));
@@ -1510,7 +1510,7 @@ void registerComponentFunctions(Registry& r) {
                    if (!e.remap.empty()) em["remap"] = QString::fromStdString(e.remap);
                    exps.push_back(em);
                }
-               // [JNT-*, POSE-*] Joints with their ranges, poses with their entries.
+               // Joints with their ranges, poses with their entries.
                QVariantList joints, poses;
                for (auto& j : c.joints) {
                    auto m = memberMap(j);
@@ -1576,7 +1576,7 @@ void registerComponentFunctions(Registry& r) {
            .args = {{"component", "string", "qualified name", false}},
            .returns = "{ values: { [path: string]: number }, units: string }",
            .summary = "Current solved values of every unknown (read them from .values)",
-           .description = "The resolved values are part of the design [START-2]: they carry the chosen branch of "
+           .description = "The resolved values are part of the design: they carry the chosen branch of "
                           "every constraint. Paths are those used by set_start_value and the DOF report. The values "
                           "are under `values`, not at the top level: get_resolved_values(C).values[\"wall\"].",
            .reply = "{ values: path -> value (dimensions in their declared unit, sketch lengths in mm, angles in "
